@@ -12,9 +12,14 @@ const files = @import("../core/files.zig");
 const memory = @import("../core/memory.zig");
 const proc = @import("../core/proc.zig");
 const kimpanel_mod = @import("../services/kimpanel.zig");
+const tray_mod = @import("../services/tray.zig");
+const ime_prereq = @import("../services/ime_prereq.zig");
+const caps_gate = @import("caps_gate.zig");
 const ui_mod = @import("../ui/ui.zig");
 const widgets = @import("widgets.zig");
+const model_mod = @import("model.zig");
 const app_mod = @import("app.zig");
+const pages_sys = @import("pages_sys.zig");
 const pages_ime_rules = @import("pages_ime_rules.zig");
 
 const App = app_mod.App;
@@ -29,6 +34,7 @@ pub const max_avail: usize = 24;
 pub const ImItem = struct {
     id: config.FixedText(64) = .{},
     name: config.FixedText(64) = .{},
+    icon: config.FixedText(64) = .{},
     layout: config.FixedText(32) = .{},
 };
 
@@ -42,7 +48,9 @@ pub const ImeState = struct {
     group_n: usize = 0,
     avail_ims: [max_avail]ImItem = @splat(.{}),
     avail_n: usize = 0,
-    status: config.FixedText(96) = .{},
+    overrides: tray_mod.Overrides = .{},
+    prereq: ime_prereq.Report = .{},
+    status: config.FixedText(128) = .{},
     rules: pages_ime_rules.Draft = .{},
 
     pub fn hasInGroup(st: *const ImeState, id: []const u8) bool {
@@ -65,6 +73,7 @@ pub const ImeState = struct {
         st.online = false;
         st.group_n = 0;
         st.avail_n = 0;
+        st.overrides.configure(true, "");
         st.current.len = 0;
         var arena: std.heap.ArenaAllocator = .init(gpa);
         defer {
@@ -103,13 +112,17 @@ pub const ImeState = struct {
         if (callFcitx(&bus, a, "FullInputMethodGroupInfo", "s", &.{.{ .string = grp }})) |m| {
             for (m.arg(4).items()) |row| {
                 const f = row.items();
-                if (f.len < 3) continue;
+                if (f.len < 4) continue;
                 const id = f[0].str() orelse continue;
                 const nm = f[1].str() orelse "";
                 const nat = f[2].str() orelse "";
+                const ic = f[3].str() orelse "";
                 const nice = if (nat.len > 0) nat else if (nm.len > 0) nm else id;
                 for (st.group_ims[0..st.group_n]) |*it| {
-                    if (it.id.eqlStr(id)) it.name.set(nice);
+                    if (it.id.eqlStr(id)) {
+                        it.name.set(nice);
+                        it.icon.set(ic);
+                    }
                 }
             }
         }
@@ -117,14 +130,16 @@ pub const ImeState = struct {
             for (m.arg(0).items()) |row| {
                 if (st.avail_n >= max_avail) break;
                 const f = row.items();
-                if (f.len < 3) continue;
+                if (f.len < 4) continue;
                 const id = f[0].str() orelse continue;
                 if (!isSuggestedIm(id)) continue;
                 const nat = f[1].str() orelse "";
                 const nm = f[2].str() orelse "";
+                const ic = f[3].str() orelse "";
                 const nice = if (nat.len > 0) nat else if (nm.len > 0) nm else id;
                 st.avail_ims[st.avail_n].id.set(id);
                 st.avail_ims[st.avail_n].name.set(nice);
+                st.avail_ims[st.avail_n].icon.set(ic);
                 st.avail_ims[st.avail_n].layout.len = 0;
                 st.avail_n += 1;
             }
@@ -261,7 +276,7 @@ pub fn draw(a: *App, f: *Form) void {
     };
 
     f.section(i18n.t("system.ime.status"));
-    _ = f.card(3 * widgets.row_h);
+    _ = f.card(4 * widgets.row_h);
     {
         const sub = if (st.status.len > 0) st.status.slice() else st.currentName();
         const r = f.rowR("Fcitx5", sub, 280);
@@ -279,27 +294,30 @@ pub fn draw(a: *App, f: *Form) void {
         @intFromEnum(a.model.cfg.bar.item_ime),
     );
     {
+        const effective_on = st.prereq.overlayRunnable() and (a.model.cfg.ime.overlay orelse true);
+        f.toggleRow(cid(.ime_overlay), i18n.t("system.ime.overlay"), "", effective_on);
+    }
+    {
         const slimmed = kimpanel_mod.isFcitxConfigSlimmed(null);
-        const r = f.rowR(
-            i18n.t("system.ime.slim"),
-            if (slimmed) i18n.t("system.common.enabled") else "",
-            104,
-        );
-        _ = widgets.pill(
-            ui,
-            cid(.ime_slim),
-            r,
-            if (slimmed) i18n.t("system.common.enabled") else i18n.t("system.common.enable"),
-            !slimmed,
-        );
+        f.toggleRow(cid(.ime_slim), i18n.t("system.ime.slim"), "", slimmed);
     }
     f.space(24);
 
     f.section(i18n.t("system.ime.skin_section"));
-    _ = f.card(widgets.row_h);
+    _ = f.card(2 * widgets.row_h);
     const cur_sh = @intFromEnum(a.model.cfg.appearance.ime_skin);
     f.segRow(chb(.ime_skin), i18n.t("system.ime.skin"), i18n.t("system.ime.skin_sub"),
         &app_mod.shape_style_labels, cur_sh);
+    const ime_sc_sel = pages_sys.findNearF64(
+        &model_mod.ime_scale_choices, a.model.cfg.ime.scale,
+    );
+    f.segRow(
+        chb(.ime_scale),
+        i18n.t("system.ime.scale"),
+        i18n.t("system.ime.scale_sub"),
+        &model_mod.ime_scale_labels,
+        ime_sc_sel,
+    );
     f.space(24);
 
     f.section(i18n.t("system.ime.enabled_list"));
@@ -313,11 +331,27 @@ pub fn draw(a: *App, f: *Form) void {
             _ = f.row(i18n.t("system.ime.empty"), "");
         } else for (st.group_ims[0..st.group_n], 0..) |*it, i| {
             const active = st.current.eqlStr(it.id.slice());
-            const r = f.rowR(
+            const r = f.rowInsetR(
+                28,
                 it.name.slice(),
                 if (active) i18n.t("system.ime.current") else it.id.slice(),
                 176,
             );
+            if (widgets.visible(ui, r.y, r.h)) {
+                const ir: Rect = .{
+                    .x = f.x + widgets.pad, .y = r.y + (r.h - 20) / 2, .w = 20, .h = 20,
+                };
+                a.icons.drawIm(
+                    &st.overrides,
+                    a.gpa,
+                    ui,
+                    it.icon.slice(),
+                    it.id.slice(),
+                    ir,
+                    it.name.slice(),
+                    theme.text_primary,
+                );
+            }
             const idx: u32 = @intCast(i);
             const del_r: Rect = .{
                 .x = r.x + r.w - 28, .y = r.y + (r.h - 28) / 2, .w = 28, .h = 28,
@@ -383,9 +417,25 @@ pub fn draw(a: *App, f: *Form) void {
     f.space(16);
 }
 
-/// Load the page data: fcitx5 state, installed apps and open windows.
+/// Refresh cached compositor & Fcitx5 prerequisite status for the overlay toggle.
+pub fn refreshPrereq(a: *App) void {
+    a.ime.prereq = ime_prereq.check(caps_gate.id, a.comp_sock.slice(), a.ime.online, null);
+}
+
+fn issueText(issue: ime_prereq.Issue) []const u8 {
+    return switch (issue) {
+        .none => "",
+        .no_compositor_caret => i18n.t("system.ime.prereq_no_caret"),
+        .missing_caret_patch => i18n.t("system.ime.prereq_no_patch"),
+        .kimpanel_disabled => i18n.t("system.ime.prereq_kimpanel"),
+        .fcitx_offline => i18n.t("system.ime.prereq_fcitx"),
+    };
+}
+
+/// Load the page data: fcitx5 state, prerequisites, installed apps and open windows.
 pub fn open(a: *App) void {
     a.ime.load(a.gpa);
+    refreshPrereq(a);
     a.apps.load();
     a.ime.rules.pick.loadWindows(a.gpa, a.comp_sock.slice());
 }
@@ -417,17 +467,38 @@ pub fn handleClick(a: *App, id: u32) bool {
 
 pub fn handleControl(a: *App, ctrl: app_mod.Control) bool {
     switch (ctrl) {
+        .ime_overlay => {
+            a.ime.load(a.gpa);
+            refreshPrereq(a);
+            const was_on = a.ime.prereq.overlayRunnable() and (a.model.cfg.ime.overlay orelse true);
+            if (was_on) {
+                a.model.setBool("ime", "overlay", false);
+                a.ime.status.set(i18n.t("system.ime.overlay_disabled"));
+                a.status.set(a.ime.status.slice());
+            } else if (!a.ime.prereq.canEnableManually()) {
+                a.ime.status.set(issueText(a.ime.prereq.issue));
+                a.status.set(a.ime.status.slice());
+            } else {
+                a.model.setBool("ime", "overlay", true);
+                a.ime.status.set(i18n.t("system.ime.overlay_enabled"));
+                a.status.set(a.ime.status.slice());
+            }
+            return true;
+        },
         .ime_toggle => {
             a.ime.toggle(a.gpa);
+            refreshPrereq(a);
             return true;
         },
         .ime_reload => {
             a.ime.reload(a.gpa);
+            refreshPrereq(a);
             return true;
         },
         .ime_restart => {
             _ = proc.launch(&.{ "fcitx5", "-r", "-d" });
             a.ime.status.set(i18n.t("system.ime.restarted"));
+            refreshPrereq(a);
             return true;
         },
         .ime_configtool => {

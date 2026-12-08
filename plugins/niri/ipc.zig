@@ -19,6 +19,33 @@ const text_limit = 64 << 10;
 
 const Ts = struct { secs: u64 = 0, nanos: u64 = 0 };
 
+/// Position and size fields reported in `Window.layout` / `WindowLayoutsChanged`.
+const WindowLayout = struct {
+    window_size: [2]i64 = .{ 0, 0 },
+    tile_pos_in_workspace_view: ?[2]f64 = null,
+    window_offset_in_tile: [2]f64 = .{ 0, 0 },
+
+    fn eql(a: WindowLayout, b: WindowLayout) bool {
+        return std.meta.eql(a.window_size, b.window_size) and
+            std.meta.eql(a.tile_pos_in_workspace_view, b.tile_pos_in_workspace_view) and
+            std.meta.eql(a.window_offset_in_tile, b.window_offset_in_tile);
+    }
+};
+
+/// One tuple element `(window_id, WindowLayout)` of `WindowLayoutsChanged`.
+const LayoutChange = struct {
+    id: u64 = 0,
+    layout: WindowLayout = .{},
+
+    pub fn jsonParse(a: std.mem.Allocator, src: anytype, o: std.json.ParseOptions) !LayoutChange {
+        if (try src.next() != .array_begin) return error.UnexpectedToken;
+        const id = try std.json.innerParse(u64, a, src, o);
+        const layout = try std.json.innerParse(WindowLayout, a, src, o);
+        if (try src.next() != .array_end) return error.UnexpectedToken;
+        return .{ .id = id, .layout = layout };
+    }
+};
+
 /// A window of niri. The fields have the names of the niri JSON.
 const Window = struct {
     id: u64 = 0,
@@ -28,6 +55,7 @@ const Window = struct {
     workspace_id: ?u64 = null,
     is_focused: bool = false,
     is_floating: bool = false,
+    layout: WindowLayout = .{},
     focus_timestamp: ?Ts = null,
 
     fn stamp(w: Window) u64 {
@@ -56,6 +84,7 @@ const Event = struct {
     WindowClosed: ?struct { id: u64 } = null,
     WindowFocusChanged: ?struct { id: ?u64 = null } = null,
     WindowFocusTimestampChanged: ?struct { id: u64, focus_timestamp: ?Ts = null } = null,
+    WindowLayoutsChanged: ?struct { changes: []const LayoutChange } = null,
     KeyboardLayoutsChanged: ?struct {
         keyboard_layouts: struct { names: []const []const u8 },
     } = null,
@@ -283,7 +312,7 @@ pub const Niri = struct {
             const title_only = found != null and before.stamp() == new.stamp() and
                 before.pid == new.pid and before.workspace_id == new.workspace_id and
                 before.is_focused == new.is_focused and before.is_floating == new.is_floating and
-                same(before.app_id, new.app_id);
+                before.layout.eql(new.layout) and same(before.app_id, new.app_id);
             if (title_only) {
                 if (!same(before.title, new.title)) h.head.stale = true;
                 return;
@@ -297,6 +326,10 @@ pub const Niri = struct {
             for (h.windows.items) |*w| w.is_focused = w.id == (e.id orelse 0);
         } else if (ev.WindowFocusTimestampChanged) |e| {
             (h.window(e.id) orelse return).focus_timestamp = e.focus_timestamp;
+        } else if (ev.WindowLayoutsChanged) |e| {
+            for (e.changes) |chg| if (h.window(chg.id)) |w| {
+                w.layout = chg.layout;
+            };
         } else if (ev.KeyboardLayoutsChanged) |e| {
             // The lock screen reads the first letters of each entry. A niri
             // name can contain a comma: the entry ends there.
@@ -445,7 +478,23 @@ pub const Niri = struct {
             };
             if (h.workspace(w.workspace_id)) |s| {
                 c.workspace = .{ .id = s.idx, .name = own(a, s.name) };
-                c.monitor = @intCast(h.outputIndex(s.output) orelse 0);
+                const oi = h.outputIndex(s.output) orelse 0;
+                c.monitor = @intCast(oi);
+                if (w.layout.tile_pos_in_workspace_view) |tp| {
+                    if (w.layout.window_size[0] > 0 and w.layout.window_size[1] > 0) {
+                        var ox: f64 = 0;
+                        var oy: f64 = 0;
+                        if (oi < h.outputs.items.len and same(h.outputs.items[oi].name, s.output)) {
+                            ox = @floatFromInt(h.outputs.items[oi].x);
+                            oy = @floatFromInt(h.outputs.items[oi].y);
+                        }
+                        c.at = .{
+                            @intFromFloat(@round(ox + tp[0] + w.layout.window_offset_in_tile[0])),
+                            @intFromFloat(@round(oy + tp[1] + w.layout.window_offset_in_tile[1])),
+                        };
+                        c.size = w.layout.window_size;
+                    }
+                }
             }
             if (!w.is_focused) continue;
             focus = w.id;
@@ -670,6 +719,18 @@ test "the events of niri make the snapshot" {
     try std.testing.expectEqual(2, head.snapshot.clients[0].workspace.id);
     try std.testing.expect(head.snapshot.clients[0].floating);
     try std.testing.expectEqual(1, head.snapshot.workspace(2).?.windows);
+
+    // WindowLayoutsChanged updates global window geometry for caret/anchor placement.
+    h.apply(
+        "{\"WindowLayoutsChanged\":{\"changes\":[[2,{" ++
+            "\"pos_in_scrolling_layout\":[1,1]," ++
+            "\"tile_size\":[934.0,988.0],\"window_size\":[934,988]," ++
+            "\"tile_pos_in_workspace_view\":[100.0,40.0]," ++
+            "\"window_offset_in_tile\":[2.0,2.0]}]]}}",
+    );
+    h.refresh();
+    try std.testing.expectEqual([2]i64{ 102, 42 }, head.snapshot.clients[0].at);
+    try std.testing.expectEqual([2]i64{ 934, 988 }, head.snapshot.clients[0].size);
 
     h.apply("{\"WindowFocusChanged\":{\"id\":null}}");
     h.apply("{\"WindowClosed\":{\"id\":2}}");

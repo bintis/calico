@@ -27,35 +27,43 @@ pub const Layout = struct {
     sep_y: f32 = -1,
 };
 
+pub fn pillGap() f32 {
+    return @round(pill_island_gap * theme.ime_scale);
+}
+
+pub fn pillHdrH() f32 {
+    return @round(pill_hdr_h * theme.ime_scale);
+}
+
 pub fn padX() f32 {
-    return switch (theme.ime_shape) {
-        .rect => 9,
-        .rounded => 10,
-        .pill => 12,
-    };
+    return @round(switch (theme.ime_shape) {
+        .rect => @as(f32, 9),
+        .rounded => @as(f32, 10),
+        .pill => @as(f32, 12),
+    } * theme.ime_scale);
 }
 
 pub fn padY() f32 {
-    return switch (theme.ime_shape) {
-        .rect => 7,
-        .rounded => 8,
-        .pill => 6,
-    };
+    return @round(switch (theme.ime_shape) {
+        .rect => @as(f32, 7),
+        .rounded => @as(f32, 8),
+        .pill => @as(f32, 6),
+    } * theme.ime_scale);
 }
 
 pub fn headerGap(has_lookup: bool) f32 {
     if (!has_lookup) return 0;
     return switch (theme.ime_shape) {
-        .rect => 6,
-        .rounded => 7,
-        .pill => pill_island_gap,
+        .rect => @round(6 * theme.ime_scale),
+        .rounded => @round(7 * theme.ime_scale),
+        .pill => pillGap(),
     };
 }
 
 pub fn itemRadius(h: f32) f32 {
     return switch (theme.ime_shape) {
         .rect => 0,
-        .rounded => 9,
+        .rounded => @min(h * 0.45, 9 * theme.ime_scale),
         .pill => h * 0.5,
     };
 }
@@ -63,15 +71,15 @@ pub fn itemRadius(h: f32) f32 {
 pub fn badgeRadius() f32 {
     return switch (theme.ime_shape) {
         .rect => 0,
-        .rounded => 5.5,
-        .pill => 9.0,
+        .rounded => 5.5 * theme.ime_scale,
+        .pill => 9.0 * theme.ime_scale,
     };
 }
 
 pub fn controlRadius(btn_h: f32) f32 {
     return switch (theme.ime_shape) {
         .rect => 0,
-        .rounded => 7,
+        .rounded => @min(btn_h * 0.45, 7 * theme.ime_scale),
         .pill => btn_h * 0.5,
     };
 }
@@ -86,14 +94,17 @@ pub fn computeLayout(
     const px = padX();
     const py = padY();
     if (theme.ime_shape == .pill and show_header and has_lookup) {
-        const hw = std.math.clamp(header_pill_w, 132, panel.w);
-        const hh = @min(pill_hdr_h, @max(26, panel.h * 0.45));
-        const by = panel.y + hh + pill_island_gap;
+        const hw = std.math.clamp(header_pill_w, @round(132 * theme.ime_scale), panel.w);
+        const hh = @min(pillHdrH(), @max(26, panel.h * 0.45));
+        const by = panel.y + hh + pillGap();
         const bh = @max(28, panel.y + panel.h - by);
         const hbox: Rect = .{ .x = panel.x, .y = panel.y, .w = hw, .h = hh };
         const bbox: Rect = .{ .x = panel.x, .y = by, .w = panel.w, .h = bh };
         const hi: Rect = .{
-            .x = hbox.x + 12, .y = hbox.y + 3, .w = @max(0, hbox.w - 24), .h = hh - 6,
+            .x = hbox.x + px,
+            .y = hbox.y + @round(3 * theme.ime_scale),
+            .w = @max(0, hbox.w - 2 * px),
+            .h = @max(0, hh - @round(6 * theme.ime_scale)),
         };
         return .{
             .detached = true,
@@ -124,12 +135,15 @@ pub fn computeLayout(
 fn drawCapsuleShell(ui: *Ui, r: Rect, radius: f32) void {
     ui.blur(r, radius);
     var fill = theme.glass_l2;
-    // Keep alpha well above Hyprland's calico-ime ignore_alpha (0.25).
-    fill[3] = @max(fill[3], 0.56);
-    ui.boxEdge(0, r, radius, fill, theme.rim_l1);
+    // Keep alpha opaque enough for crisp candidate legibility over busy code/webpages
+    // and well above Hyprland's calico-ime ignore_alpha (0.25).
+    const min_a: f32 = if (theme.is_light) 0.86 else 0.80;
+    fill[3] = @max(fill[3], min_a);
+    ui.shadow(r, radius, theme.drop_shadow, 18, 6);
+    ui.box(0, r, radius, fill);
     ui.ring(r, radius, 1, &.{
-        .{ .color = theme.rim_top, .position = 0 },
-        .{ .color = theme.rim_bottom, .position = 1 },
+        .{ .color = theme.alpha(theme.rim_top, 0.16), .position = 0 },
+        .{ .color = theme.alpha(theme.rim_bottom, 0.08), .position = 1 },
     });
 }
 
@@ -141,16 +155,16 @@ pub fn drawChrome(ui: *Ui, panel: Rect, lay: Layout, expanded: bool) void {
             ui.box(0, .{ .x = panel.x, .y = panel.y, .w = panel.w, .h = 2 }, 0, theme.accent);
         },
         .rounded => {
-            const rad: f32 = if (expanded) 18 else 14;
-            ui.glass(panel, .l2, rad);
+            const rad: f32 = if (expanded) 18 * theme.ime_scale else 14 * theme.ime_scale;
+            drawCapsuleShell(ui, panel, rad);
         },
         .pill => {
             if (lay.detached) {
                 drawCapsuleShell(ui, lay.hdr_box, lay.hdr_box.h * 0.5);
-                const brad: f32 = if (expanded) 24 else lay.body_box.h * 0.5;
+                const brad: f32 = if (expanded) 24 * theme.ime_scale else lay.body_box.h * 0.5;
                 drawCapsuleShell(ui, lay.body_box, brad);
             } else {
-                const rad: f32 = if (expanded) 24 else panel.h * 0.5;
+                const rad: f32 = if (expanded) 24 * theme.ime_scale else panel.h * 0.5;
                 drawCapsuleShell(ui, panel, rad);
             }
         },
@@ -173,9 +187,9 @@ pub fn drawSelection(ui: *Ui, tag: u32, r: Rect, glide: bool) void {
         null;
     const rad = itemRadius(r.h);
     const edge_a: f32 = switch (theme.ime_shape) {
-        .rect => 0.45,
-        .rounded => 0.72,
-        .pill => 0.80,
+        .rect => 0.35,
+        .rounded => 0.42,
+        .pill => 0.45,
     };
     ui.scene.item(tag, .{ .box = .{
         .rect = r,

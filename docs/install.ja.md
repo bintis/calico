@@ -23,20 +23,7 @@
 
 ## 2. 自分に合ったインストール方法を選ぶ
 
-> **最も簡単な方法：自動インストールスクリプト（`install.sh`）**
->
-> パッケージ選択やキーバインド手書きを省きたい場合は [`install.sh`](../install.sh) を実行してください。OS、導入済みソフト（端末・通知デーモン・Fcitx5・Vulkan）、Wayland コンポジタ（`Hyprland`、`niri`、`COSMIC`、`umbriel`、`sway`）を自動判定し、最適なパッケージ導入・既定プラグイン（`liuguang` ＋ `hyprland` / 検出コンポジタ）設定・標準キーバインド追記まで自動で行います。**書き換える前に既存設定を自動バックアップ**するため、いつでも元通りに戻せます：
->
-> ```bash
-> curl -fsSL https://raw.githubusercontent.com/bintis/calico/main/install.sh | bash
-> # 変更を加えずに検出結果のみ確認：
-> ./install.sh --status
-> # バックアップした元の設定を完全復元（任意でアンインストールも実行）：
-> ./install.sh --restore
-> ./install.sh --restore --uninstall
-> ```
-
-手動でインストールする場合は以下から選択してください：
+以下のいずれかの方法でインストールしてください：
 
 | お使いのシステム | おすすめの方法 |
 |---|---|

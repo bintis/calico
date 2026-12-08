@@ -317,7 +317,8 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
         g_listeners.workspaceActive = ev.workspace.active.listen([](PHLWORKSPACE) { publishIMECursor(); });
         g_listeners.monitorLayout   = ev.monitor.layoutChanged.listen([]() { publishIMECursor(); });
         g_listeners.renderPreChecks = ev.render.preChecks.listen([](PHLMONITOR) {
-            if (g_lastPublished.state != 0)
+            if (g_lastPublished.state != 0 ||
+                (g_pInputManager && g_pInputManager->m_relay.getFocusedTextInput()))
                 publishIMECursor();
         });
     }

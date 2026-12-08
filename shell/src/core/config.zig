@@ -608,10 +608,17 @@ pub const Config = struct {
         command: FixedText(128) = defaultSysMonCmd(),
         /// Show the usage bars under the values of the Bar applet.
         usage_bars: bool = true,
+        /// Show GPU metrics in the Bar, Resources popup, and Dashboard.
+        show_gpu: bool = true,
+        /// Show VRAM metrics inside GPU cards (hidden when false or unavailable).
+        show_vram: bool = true,
     };
-    /// Per-app input methods (core/ime_rules.zig) and the switch indicator.
+    /// Per-app input methods (core/ime_rules.zig), overlay toggle, and switch OSD.
     pub const Ime = struct {
+        /// Custom Calico candidate overlay (`null` = auto: enabled unless Kimpanel is disabled).
+        overlay: ?bool = null,
         osd_enabled: bool = true,
+        scale: f64 = 1.0,
         app_rules: ime_rules.List = .{},
     };
 
@@ -832,6 +839,9 @@ fn applyAuto(s: anytype, key: []const u8, v: Value) !bool {
             if (ftype == bool) {
                 @field(s, fname) = try v.boolean();
                 return true;
+            } else if (ftype == ?bool) {
+                @field(s, fname) = try v.boolean();
+                return true;
             } else if (ti == .@"enum") {
                 @field(s, fname) = try v.choice(ftype);
                 return true;
@@ -967,6 +977,7 @@ fn apply(cfg: *Config, sec: []const u8, key: []const u8, text: []const u8,
         if (eql(u8, key, "items")) wg.items = try parseWidgetList(v);
     } else if (eql(u8, sec, "ime")) {
         if (try applyAuto(&cfg.ime, key, v)) return;
+        if (try applyNum(&cfg.ime, key, v, .{.{ "scale", 0.85, 1.60 }})) return;
         if (eql(u8, key, "app_rules")) cfg.ime.app_rules = try imeRuleList(v);
     } else if (eql(u8, sec, "power")) {
         if (try applyAuto(&cfg.power, key, v)) return;
@@ -1495,6 +1506,11 @@ test "parse every option" {
     try std.testing.expectEqual(@as(u64, 180_000), minutesMs(cfg.lock.screen_off_after_min));
     try std.testing.expect(cfg.appearance.reduce_motion);
     try std.testing.expectEqual(LauncherView.list, cfg.launcher.view);
+    try std.testing.expectEqual(@as(?bool, null), cfg.ime.overlay);
+    try std.testing.expectApproxEqAbs(@as(f64, 1.0), cfg.ime.scale, 0.001);
+    const ime_off = try parse("[ime]\noverlay = false\nscale = 1.3\n", &err);
+    try std.testing.expectEqual(@as(?bool, false), ime_off.ime.overlay);
+    try std.testing.expectApproxEqAbs(@as(f64, 1.3), ime_off.ime.scale, 0.001);
 }
 
 test "an empty pin list and a list over several lines" {
@@ -1900,6 +1916,11 @@ test "resources usage_bars: default on, and the writer and parser agree" {
     // A file without a [resources] section gets one.
     const fresh = try setValue(a, "version = 1\n", "resources", "usage_bars", "false");
     try std.testing.expect(!(try parse(fresh, &err)).resources.usage_bars);
+    try std.testing.expect(old.resources.show_gpu and old.resources.show_vram);
+    const gpu_off = try setValue(a, src, "resources", "show_gpu", "false");
+    const vram_off = try setValue(a, gpu_off, "resources", "show_vram", "false");
+    const pv = try parse(vram_off, &err);
+    try std.testing.expect(!pv.resources.show_gpu and !pv.resources.show_vram);
 }
 
 test "bar islands and style: keys, defaults and old files" {

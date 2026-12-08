@@ -284,24 +284,12 @@ pub const Surface = struct {
         }
         const reg = c.wl_compositor_create_region(s.shell.compositor orelse return) orelse return;
         defer c.wl_region_destroy(reg);
-        for (want) |b| {
-            const x: i32 = b.x; const y: i32 = b.y; const w: i32 = b.w; const h: i32 = b.h;
-            const r: i32 = @min(@as(i32, b.r), @divTrunc(@min(w, h), 2));
-            if (r <= 2) { c.wl_region_add(reg, x, y, w, h); continue; }
-            if (h > 2 * r) c.wl_region_add(reg, x, y + r, w, h - 2 * r);
-            const step: i32 = @max(1, @divTrunc(r, 5));
-            var dy: i32 = 0;
-            while (dy < r) : (dy += step) {
-                const sh = @min(step, r - dy);
-                const d = r - dy;
-                const sq: u32 = @intCast(@max(0, r * r - d * d));
-                const ins = r - @as(i32, @intCast(std.math.sqrt(sq)));
-                if (w <= 2 * ins) continue;
-                c.wl_region_add(reg, x + ins, y + dy, w - 2 * ins, sh);
-                c.wl_region_add(reg, x + ins, y + h - dy - sh, w - 2 * ins, sh);
-            }
-        }
+        for (want) |b| ui_mod.emitBlurRects(b, reg, addBlurRegion);
         c.ext_background_effect_surface_v1_set_blur_region(s.effect, reg);
+    }
+
+    fn addBlurRegion(reg: ?*c.struct_wl_region, x: i32, y: i32, w: i32, h: i32) void {
+        c.wl_region_add(reg, x, y, w, h);
     }
 
     pub fn size(s: *const Surface) zui.Size {

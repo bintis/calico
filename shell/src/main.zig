@@ -17,6 +17,7 @@ const memory = @import("core/memory.zig");
 const legacy = @import("core/legacy.zig");
 const control = @import("core/control.zig");
 const ctl_client = @import("ctl/client.zig");
+const launch = @import("ctl/launch.zig");
 const settings_app = @import("settings/app.zig");
 
 /// Write the panic message with a plain write(2) first (the log can show
@@ -55,6 +56,8 @@ const help =
     \\                      take org.freedesktop.Notifications from the
     \\                      running server
     \\  --no-desktop        no desktop (wallpaper and icons)
+    \\  -h, --help          print this help and exit
+    \\  -V, --version       print version information and exit
     \\       calico-shell settings              open the settings program (a window)
     \\commands:
     \\  state               print the surfaces, item rectangles and services
@@ -99,6 +102,39 @@ pub fn main(init: std.process.Init) !u8 {
     const args = try init.minimal.args.toSlice(arena);
     const env = init.environ_map;
     const runtime = env.get("XDG_RUNTIME_DIR") orelse "/tmp";
+    const action = launch.parse(args[1..]);
+    switch (action) {
+        .help => {
+            writeAll(1, help);
+            return 0;
+        },
+        .version => {
+            writeVersion();
+            return 0;
+        },
+        .bad => |b| {
+            var ebuf: [256]u8 = undefined;
+            const msg = switch (b.kind) {
+                .unknown_option => "error: unknown option",
+                .missing_value => "error: missing value for",
+                .unexpected_arg => "error: unexpected argument",
+            };
+            const out = std.fmt.bufPrint(
+                &ebuf,
+                "{s} \"{s}\"\nRun \"calico-shell --help\" for options.\n",
+                .{ msg, b.arg },
+            ) catch "error: invalid arguments\n";
+            writeAll(2, out);
+            return 2;
+        },
+        .ctl => return ctl_client.run(arena, "calico-shell", runtime, args[1..]),
+        else => {},
+    }
+    _ = legacy.migrate(env);
+    const drv = sdk.detect(sdk.proc.env);
+    if ((drv == .niri or drv == .cosmic) and sdk.proc.env("RADV_DEBUG", "").len == 0) {
+        _ = sdk.cimport.setenv("RADV_DEBUG", "nodcc", 0);
+    }
     var socket_buf: [std.fs.max_path_bytes]u8 = undefined;
     const sep = if (runtime.len == 0 or std.fs.path.isSep(runtime[runtime.len - 1])) "" else "/";
     const socket_path = try std.fmt.bufPrint(
@@ -106,95 +142,80 @@ pub fn main(init: std.process.Init) !u8 {
         "{s}{s}calico-shell.sock",
         .{ runtime, sep },
     );
-    const eql = std.mem.eql;
-    const command: []const u8 = if (args.len > 1) args[1] else "run";
-    // The shell and the settings program move the files of the old name once.
-    if (eql(u8, command, "run") or eql(u8, command, "settings") or
-        std.mem.startsWith(u8, command, "--"))
-    {
-        _ = legacy.migrate(env);
-        const drv = sdk.detect(sdk.proc.env);
-        if ((drv == .niri or drv == .cosmic) and sdk.proc.env("RADV_DEBUG", "").len == 0) {
-            _ = sdk.cimport.setenv("RADV_DEBUG", "nodcc", 0);
-        }
-    }
-    if ((eql(u8, command, "help") or eql(u8, command, "--help")) and args.len <= 2) {
-        _ = linux.write(1, help.ptr, help.len);
-        return 0;
-    }
-    if (eql(u8, command, "settings")) {
-        if (args.len >= 3) {
-            const sub = args[2];
-            if (eql(u8, sub, "state") or eql(u8, sub, "close"))
-                return settings_app.queryIpc(sub);
-            if (eql(u8, sub, "page") and args.len >= 4) {
+    switch (action) {
+        .settings => |sargs| {
+            if (sargs.ipc_sub) |sub| return settings_app.queryIpc(sub);
+            if (sargs.ipc_page) |p| {
                 var ibuf: [256]u8 = undefined;
-                const cmd = std.fmt.bufPrint(&ibuf, "page {s}", .{args[3]}) catch return 1;
+                const cmd = std.fmt.bufPrint(&ibuf, "page {s}", .{p}) catch return 1;
                 return settings_app.queryIpc(cmd);
             }
-        }
-        var page_arg: ?[]const u8 = null;
-        var k: usize = 2;
-        while (k < args.len) : (k += 1) {
-            if (eql(u8, args[k], "--page") and k + 1 < args.len) {
-                k += 1;
-                page_arg = args[k];
-            } else if (!std.mem.startsWith(u8, args[k], "--") and page_arg == null) {
-                page_arg = args[k];
+            memory.tune();
+            return settings_app.run(std.heap.c_allocator, socket_path, sargs.page);
+        },
+        .run => |r| {
+            var options: shell_mod.Options = .{
+                .socket_path = socket_path,
+                .io = std.Io.Threaded.global_single_threaded.io(),
+                .dock = r.dock,
+                .notifications = r.notifications,
+                .replace_notifications = r.replace_notifications,
+                .desktop = r.desktop,
+            };
+            if (r.exclude) |ex| options.exclude = ex;
+            if (r.trace) |p| options.trace_fd = openTrace(p);
+            if (r.exit_after) |v| {
+                options.exit_after_ms = std.fmt.parseInt(u64, v, 10) catch 0;
             }
+            if (r.lock_after) |v| {
+                options.lock.lock_after_ms = minutesMs(v);
+                options.lock.lock_after_cli = true;
+            }
+            if (r.screen_off_after) |v| {
+                options.lock.screen_off_after_ms = minutesMs(v);
+                options.lock.screen_off_cli = true;
+            }
+            options.lock.on_start = r.lock_on_start;
+            memory.tune();
+            const gpa = std.heap.c_allocator;
+            const shell = try gpa.create(shell_mod.Shell);
+            defer gpa.destroy(shell);
+            shell.init(gpa, options) catch |err| {
+                std.debug.print("calico-shell: cannot start: {s}\n", .{@errorName(err)});
+                return 1;
+            };
+            defer shell.deinit();
+            shell.run();
+            return 0;
+        },
+        else => unreachable,
+    }
+}
+
+fn writeAll(fd: i32, bytes: []const u8) void {
+    var off: usize = 0;
+    while (off < bytes.len) {
+        const n = linux.write(fd, bytes[off..].ptr, bytes.len - off);
+        if (linux.errno(n) != .SUCCESS or n == 0) return;
+        off += n;
+    }
+}
+
+fn writeVersion() void {
+    var vbuf: [256]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&vbuf);
+    w.print("calico-shell {s}", .{ctl_client.version}) catch return;
+    var first = true;
+    inline for (std.enums.values(sdk.DriverId)) |d| {
+        if (d != .none and @field(sdk.built, @tagName(d))) {
+            w.writeAll(if (first) " (drivers: " else ", ") catch break;
+            w.writeAll(@tagName(d)) catch break;
+            first = false;
         }
-        memory.tune();
-        return settings_app.run(std.heap.c_allocator, socket_path, page_arg);
     }
-    // "calico-shell COMMAND" is an alias of calicoctl (same client code).
-    const ctl_flag = eql(u8, command, "--json") or eql(u8, command, "--socket");
-    if (ctl_flag or (!eql(u8, command, "run") and !std.mem.startsWith(u8, command, "--"))) {
-        return ctl_client.run(arena, "calico-shell", runtime, args[1..]);
-    }
-    var options: shell_mod.Options = .{ .socket_path = socket_path, .io = std.Io.Threaded.global_single_threaded.io() };
-    var i: usize = if (eql(u8, command, "run")) 2 else 1;
-    while (i < args.len) : (i += 1) {
-        const a = args[i];
-        if (eql(u8, a, "--trace") and i + 1 < args.len) {
-            i += 1;
-            options.trace_fd = openTrace(args[i]);
-        } else if (eql(u8, a, "--exit-after") and i + 1 < args.len) {
-            i += 1;
-            options.exit_after_ms = std.fmt.parseInt(u64, args[i], 10) catch 0;
-        } else if (eql(u8, a, "--no-dock")) {
-            options.dock = false;
-        } else if (eql(u8, a, "--lock-after") and i + 1 < args.len) {
-            i += 1;
-            options.lock.lock_after_ms = minutesMs(args[i]);
-            options.lock.lock_after_cli = true;
-        } else if (eql(u8, a, "--screen-off-after") and i + 1 < args.len) {
-            i += 1;
-            options.lock.screen_off_after_ms = minutesMs(args[i]);
-            options.lock.screen_off_cli = true;
-        } else if (eql(u8, a, "--lock-on-start")) {
-            options.lock.on_start = true;
-        } else if (eql(u8, a, "--no-notifications")) {
-            options.notifications = false;
-        } else if (eql(u8, a, "--replace-notifications")) {
-            options.replace_notifications = true;
-        } else if (eql(u8, a, "--no-desktop")) {
-            options.desktop = false;
-        } else if (eql(u8, a, "--exclude") and i + 1 < args.len) {
-            i += 1;
-            options.exclude = args[i];
-        }
-    }
-    memory.tune();
-    const gpa = std.heap.c_allocator;
-    const shell = try gpa.create(shell_mod.Shell);
-    defer gpa.destroy(shell);
-    shell.init(gpa, options) catch |err| {
-        std.debug.print("calico-shell: cannot start: {s}\n", .{@errorName(err)});
-        return 1;
-    };
-    defer shell.deinit();
-    shell.run();
-    return 0;
+    if (!first) w.writeByte(')') catch {};
+    w.writeByte('\n') catch {};
+    writeAll(1, w.buffered());
 }
 
 /// Minutes (a fraction is allowed, e.g. 0.05 in tests) to milliseconds.

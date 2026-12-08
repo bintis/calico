@@ -15,7 +15,7 @@
 3. **macOS 风格候选条与 `Tab` 网格 (`shell/src/surfaces/ime.zig` + `addons/fcitx5-calico-grid/`)**
    - **默认折叠态**：单行紧凑玻璃候选条（最多展示 7 项窗口，支持页内滑动与 `Tab ▾` 指示）。
    - **展开态（按 `Tab`）**：`≤9` 项按 **3×3 九宫格**排布；`>9` 项按最多 **5×9** 多行网格排布。
-   - `fcitx5-calico-grid` (`libryngrid.so`) 仅在 `candidateList()` 非空且 `org.kde.impanel` 在线时拦截：
+   - `fcitx5-calico-grid` (`libcalicogrid.so`) 仅在 `candidateList()` 非空且 `org.kde.impanel` 在线时拦截：
      - `Tab`：展开 / 收起网格（不干扰未打字时的全局 `Tab`）。
      - 展开态内：`↑↓←→` 网格移动高亮、`Return` / `KP_Enter` / `Space` 上屏选中词、`Esc` / `Tab` 收回折叠态、`Page_Up`/`Page_Down`/`-`/`=` 翻页、`1..9` 选取当前行对应候选词。
 

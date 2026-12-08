@@ -78,6 +78,8 @@ pub const off_choices = [_]f64{ 0, 1, 5, 10, 30 };
 pub var off_labels = textsIn(&off_keys, .en);
 pub const font_scale_choices = [_]f64{ 0.90, 1.00, 1.10, 1.20, 1.30 };
 pub const font_scale_labels = [_][]const u8{ "90%", "100%", "110%", "120%", "130%" };
+pub const ime_scale_choices = [_]f64{ 0.85, 1.00, 1.15, 1.30, 1.50 };
+pub const ime_scale_labels = [_][]const u8{ "85%", "100%", "115%", "130%", "150%" };
 pub const mon_scale_choices = [_]?f64{ null, 1.0, 1.25, 1.5, 1.75, 2.0 };
 pub var mon_scale_labels = [_][]const u8{
     i18n.tIn("settings.model.keep", .en),

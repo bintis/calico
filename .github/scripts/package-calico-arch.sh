@@ -61,6 +61,8 @@ depends=(
 optdepends=(
   'liuguang: live dynamic video wallpaper backend'
   'fcitx5: Kimpanel IME candidate popup support'
+  'calico-fcitx5-grid: Tab 3x3/5x9 nine-grid IME candidate layout'
+  'calico-hypr-ime-cursor: exact native Wayland text-input-v3 caret tracking on stock Hyprland'
 )
 
 build() {

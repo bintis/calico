@@ -257,6 +257,58 @@ pub const @"ime.osd_sub" = Text{
     .en = "Show the new input method in the center of the screen",
     .zh = "在屏幕中央显示新的输入法",
 };
+pub const @"ime.overlay" = Text{
+    .en = "Custom candidate overlay",
+    .zh = "自定义候选浮窗",
+};
+pub const @"ime.overlay_on_default" = Text{
+    .en = "Enabled by default (caret-anchored)",
+    .zh = "默认已开启（支持光标定位）",
+};
+pub const @"ime.overlay_on_manual" = Text{
+    .en = "Enabled manually",
+    .zh = "已手动开启",
+};
+pub const @"ime.overlay_on_limited" = Text{
+    .en = "Enabled (IM module caret & Tab 9-grid; text-input-v3 needs hypr-ime-cursor)",
+    .zh = "已开启（IM 跟随与九宫格；纯 text-input-v3 需 hypr-ime-cursor）",
+};
+pub const @"ime.overlay_off_manual" = Text{
+    .en = "Disabled manually (using native IME UI)",
+    .zh = "已手动关闭（使用原生界面）",
+};
+pub const @"ime.overlay_off_unsupported" = Text{
+    .en = "Default off (WM lacks full IME caret support)",
+    .zh = "默认关闭（当前 WM 不支持完整光标定位）",
+};
+pub const @"ime.overlay_off_no_patch" = Text{
+    .en = "Default off (missing compositor caret patch/plugin)",
+    .zh = "默认关闭（缺少合成器光标补丁或插件）",
+};
+pub const @"ime.overlay_enabled" = Text{
+    .en = "Custom candidate overlay enabled",
+    .zh = "已开启自定义候选浮窗",
+};
+pub const @"ime.overlay_disabled" = Text{
+    .en = "Custom candidate overlay disabled",
+    .zh = "已关闭自定义候选浮窗",
+};
+pub const @"ime.prereq_no_caret" = Text{
+    .en = "Cannot start: current WM does not export IME caret coordinates",
+    .zh = "无法启动：当前窗口管理器未导出输入法光标坐标",
+};
+pub const @"ime.prereq_no_patch" = Text{
+    .en = "Cannot start: compositor caret patch or plugin is missing",
+    .zh = "无法启动：缺少合成器光标定位补丁或插件",
+};
+pub const @"ime.prereq_kimpanel" = Text{
+    .en = "Cannot start: Kimpanel addon is disabled in Fcitx5 config",
+    .zh = "无法启动：Fcitx5 配置中已禁用 kimpanel 插件",
+};
+pub const @"ime.prereq_fcitx" = Text{
+    .en = "Cannot start: Fcitx5 is not running",
+    .zh = "无法启动：Fcitx5 未运行",
+};
 pub const @"ime.reload" = Text{ .en = "Reload", .zh = "重载" };
 pub const @"ime.reloaded" = Text{
     .en = "Configuration reloaded",
@@ -302,6 +354,14 @@ pub const @"ime.rules_empty" = Text{
 pub const @"ime.saved" = Text{
     .en = "Input method list saved",
     .zh = "已保存输入法列表",
+};
+pub const @"ime.scale" = Text{
+    .en = "Candidate window size",
+    .zh = "候选窗大小",
+};
+pub const @"ime.scale_sub" = Text{
+    .en = "Adjust candidate window padding and text scale",
+    .zh = "调节输入法候选窗与文字显示大小",
 };
 pub const @"ime.skin" = Text{ .en = "Candidate window skin", .zh = "候选窗皮肤" };
 pub const @"ime.skin_section" = Text{
@@ -443,6 +503,7 @@ pub const @"plugins.zone" = Text{ .en = "Bar position", .zh = "栏上位置" };
 // res
 pub const @"res.anon" = Text{ .en = "Anon {s}", .zh = "匿名 {s}" };
 pub const @"res.command" = Text{ .en = "Monitor command", .zh = "监控命令" };
+pub const @"res.gpu_card" = Text{ .en = "GPU & VRAM", .zh = "显卡与显存" };
 pub const @"res.no_answer" = Text{
     .en = "The shell did not answer",
     .zh = "外壳没有回答",
@@ -457,6 +518,8 @@ pub const @"res.opener_dashboard" = Text{ .en = "Dashboard", .zh = "仪表盘" }
 pub const @"res.presets" = Text{ .en = "Presets", .zh = "预设" };
 pub const @"res.run" = Text{ .en = "Run", .zh = "运行" };
 pub const @"res.settings" = Text{ .en = "Settings process", .zh = "设置进程" };
+pub const @"res.show_gpu" = Text{ .en = "Show GPU metrics", .zh = "显示 GPU 用量" };
+pub const @"res.show_vram" = Text{ .en = "Show VRAM metrics", .zh = "显示显存用量" };
 pub const @"res.shell" = Text{ .en = "Shell process", .zh = "外壳进程" };
 pub const @"res.sysmon" = Text{ .en = "System monitor", .zh = "系统监控器" };
 pub const @"res.threads" = Text{ .en = "{d} threads", .zh = "{d} 个线程" };

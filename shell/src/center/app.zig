@@ -58,6 +58,8 @@ pub const App = struct {
     tab: layout.Tab = .overview,
     hover: ?layout.Action = null,
     visible: bool = false,
+    show_gpu: bool = true,
+    show_vram: bool = true,
     now_s: i64 = 0,
     today: calendar.Date = .{ .year = 2026, .month = 1, .day = 1 },
     selected_date: calendar.Date = .{ .year = 2026, .month = 1, .day = 1 },
@@ -324,13 +326,18 @@ pub const App = struct {
 
     fn selectedGpu(app: *const App) ?*const devices.Gpu {
         const choice = app.values.gpu.slice();
-        if (std.mem.eql(u8, choice, "off")) return null;
+        if (!app.show_gpu or std.mem.eql(u8, choice, "off")) return null;
+        var fallback: ?*const devices.Gpu = null;
         for (app.gpus[0..app.gpu_count]) |*g| {
+            const drv = g.driver[0..g.driver_len];
             if (std.mem.eql(u8, choice, "auto")) {
-                if (std.mem.eql(u8, g.driver[0..g.driver_len], "amdgpu")) return g;
+                if (!stats.isSupportedGpuDriver(drv)) continue;
+                if (std.mem.eql(u8, drv, "amdgpu") or std.mem.eql(u8, drv, "nvidia") or
+                    std.mem.eql(u8, drv, "xe")) return g;
+                if (fallback == null) fallback = g;
             } else if (std.mem.eql(u8, choice, g.name())) return g;
         }
-        return null;
+        return fallback;
     }
 
     fn sample(app: *App) void {
@@ -445,11 +452,11 @@ pub const App = struct {
         const g = app.selectedGpu() orelse return;
         const gs = sysmon.sampleCardGpu(g.name());
         app.usage.gpu = gs.busy;
-        app.usage.vram = gs.vram_pct;
+        app.usage.vram = if (app.show_vram) gs.vram_pct else null;
         app.usage.gpu_temp = gs.temp;
         app.gpu_power_w = gs.power_w;
-        app.vram_used = gs.vram_used;
-        app.vram_total = gs.vram_total;
+        app.vram_used = if (app.show_vram) gs.vram_used else 0;
+        app.vram_total = if (app.show_vram) gs.vram_total else 0;
         if (gs.busy) |bv| app.gpu_history.push(bv / 100.0);
     }
 
@@ -1069,6 +1076,10 @@ pub const App = struct {
             const drv = g.driver[0..g.driver_len];
             m.usage.gpu_name = if (std.mem.eql(u8, drv, "amdgpu"))
                 "AMD Radeon"
+            else if (std.mem.eql(u8, drv, "nvidia"))
+                "NVIDIA GPU"
+            else if (std.mem.eql(u8, drv, "xe") or std.mem.eql(u8, drv, "i915"))
+                "Intel Graphics"
             else if (drv.len > 0)
                 drv
             else

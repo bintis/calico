@@ -185,16 +185,22 @@ fn usageCardH(bars: bool) f32 {
     return if (bars) 98 else 87;
 }
 
-/// Height of the GPU card. Without usage bars the VRAM row moves up.
-fn gpuCardH(bars: bool) f32 {
-    return if (bars) 108 else 62;
+fn showVramRow(sh: *const Shell) bool {
+    return sh.config.current.resources.show_vram and
+        (sh.sysmon.vram_pct != null or sh.sysmon.vram_total_gib > 0);
+}
+
+/// Height of the GPU card. Collapses smoothly when VRAM is hidden or absent.
+fn gpuCardH(bars: bool, has_vram: bool) f32 {
+    if (has_vram) return if (bars) 108 else 62;
+    return if (bars) 52 else 38;
 }
 
 fn resourcesHeight(sh: *const Shell) f32 {
     const bars = sh.config.current.resources.usage_bars;
     const uh = usageCardH(bars);
     var h: f32 = pad + 32 + uh + 8 + uh + 8 + 54 + pad;
-    if (sh.sysmon.hasGpu()) h += gpuCardH(bars) + 8;
+    if (sh.sysmon.hasGpu()) h += gpuCardH(bars, showVramRow(sh)) + 8;
     return h;
 }
 
@@ -286,7 +292,8 @@ fn resourcesPage(p: *Popup, ui: *Ui, r: Rect) void {
     y += rc.h + 8;
 
     if (m.hasGpu()) {
-        const gc: Rect = .{ .x = body.x, .y = y, .w = body.w, .h = gpuCardH(bars) };
+        const has_vram = showVramRow(p.shell);
+        const gc: Rect = .{ .x = body.x, .y = y, .w = body.w, .h = gpuCardH(bars, has_vram) };
         ui.card(0, gc, theme.r_m);
         const gp = m.gpu_pct orelse 0;
         const gpu_col = theme.usageColor(gp);
@@ -312,28 +319,30 @@ fn resourcesPage(p: *Popup, ui: *Ui, r: Rect) void {
             drawProgressBar(ui, gbar, gp / 100, gpu_col);
         }
 
-        const vp = m.vram_pct orelse 0;
-        const vram_col = theme.usageColor(vp);
-        // Without usage bars the VRAM row takes the place of the GPU bar.
-        const vy: f32 = if (bars) 52 else 34;
-        const vlr: Rect = .{ .x = gc.x + 12, .y = gc.y + vy, .w = 60, .h = 18 };
-        ui.label(
-            vlr,
-            i18n.t("surfaces.pages.vram"),
-            theme.footnote,
-            theme.text_secondary,
-            .medium,
-            .start,
-        );
-        const vram_str: []const u8 = if (m.vram_total_gib > 0)
-            ui.fmt("{d:.1} / {d:.1} GiB ({d:.0}%)", .{ m.vram_used_gib, m.vram_total_gib, vp })
-        else
-            "—";
-        const vsr: Rect = .{ .x = gc.x + 76, .y = gc.y + vy, .w = gc.w - 88, .h = 18 };
-        ui.label(vsr, vram_str, theme.caption, theme.text_secondary, .regular, .end);
-        if (bars) {
-            const vbar: Rect = .{ .x = gc.x + 12, .y = gc.y + 78, .w = gc.w - 24, .h = 4 };
-            drawProgressBar(ui, vbar, vp / 100, vram_col);
+        if (has_vram) {
+            const vp = m.vram_pct orelse 0;
+            const vram_col = theme.usageColor(vp);
+            // Without usage bars the VRAM row takes the place of the GPU bar.
+            const vy: f32 = if (bars) 52 else 34;
+            const vlr: Rect = .{ .x = gc.x + 12, .y = gc.y + vy, .w = 60, .h = 18 };
+            ui.label(
+                vlr,
+                i18n.t("surfaces.pages.vram"),
+                theme.footnote,
+                theme.text_secondary,
+                .medium,
+                .start,
+            );
+            const vram_str: []const u8 = if (m.vram_total_gib > 0)
+                ui.fmt("{d:.1} / {d:.1} GiB ({d:.0}%)", .{ m.vram_used_gib, m.vram_total_gib, vp })
+            else
+                "—";
+            const vsr: Rect = .{ .x = gc.x + 76, .y = gc.y + vy, .w = gc.w - 88, .h = 18 };
+            ui.label(vsr, vram_str, theme.caption, theme.text_secondary, .regular, .end);
+            if (bars) {
+                const vbar: Rect = .{ .x = gc.x + 12, .y = gc.y + 78, .w = gc.w - 24, .h = 4 };
+                drawProgressBar(ui, vbar, vp / 100, vram_col);
+            }
         }
         y += gc.h + 8;
     }
@@ -381,7 +390,7 @@ fn resourcesPage(p: *Popup, ui: *Ui, r: Rect) void {
 fn mediaCard(p: *Popup, ui: *Ui, r: Rect, base: u32) void {
     const m = &p.shell.media;
     if (!m.present()) {
-        ui.icon(.{ .x = r.x, .y = r.y + 2, .w = 18, .h = 18 }, .music, theme.text_tertiary);
+        ui.icon(.{ .x = r.x, .y = r.y + 1, .w = 20, .h = 20 }, .music, theme.text_tertiary);
         ui.label(
             .{ .x = r.x + 28, .y = r.y, .w = r.w - 28, .h = 22 },
             i18n.t("surfaces.pages.no_media"),
@@ -392,7 +401,7 @@ fn mediaCard(p: *Popup, ui: *Ui, r: Rect, base: u32) void {
         );
         return;
     }
-    ui.icon(.{ .x = r.x, .y = r.y + 2, .w = 18, .h = 18 }, .music, theme.accent);
+    ui.icon(.{ .x = r.x, .y = r.y + 1, .w = 20, .h = 20 }, .music, theme.accent);
     ui.fitted(.{ .x = r.x + 28, .y = r.y, .w = r.w - 28, .h = 22 }, m.title(), theme.title3, theme.text_primary, .bold, .start);
     ui.fitted(.{ .x = r.x + 28, .y = r.y + 22, .w = r.w - 28, .h = 18 }, m.artistText(), theme.footnote, theme.text_secondary, .regular, .start);
     const by = r.y + r.h - 40;
@@ -409,7 +418,7 @@ fn mediaCard(p: *Popup, ui: *Ui, r: Rect, base: u32) void {
             ui.box(b.id | 0x8000_0000, br, 20, fill);
         } else _ = ui.button(b.id, br, 20);
         if (i == 1) ui.hit(br, b.id);
-        ui.icon(ui_mod.centered(br, 18, 18), b.icon, theme.text_primary);
+        ui.icon(ui_mod.centered(br, 22, 22), b.icon, theme.text_primary);
     }
 }
 
@@ -434,10 +443,20 @@ fn volumeContentHeight(a: *const audio_mod.Audio, st: *const State) f32 {
 }
 
 fn headerGear(ui: *Ui, r: Rect, id: u32) Rect {
-    const g: Rect = .{ .x = r.x + r.w - pad - 30, .y = r.y + pad - 3, .w = 30, .h = 30 };
+    const g: Rect = .{ .x = r.x + r.w - pad - 32, .y = r.y + pad - 4, .w = 32, .h = 32 };
     _ = ui.button(id, g, theme.r_s);
-    ui.icon(ui_mod.centered(g, 16, 16), .settings, theme.text_secondary);
+    ui.icon(ui_mod.centered(g, 18, 18), .settings, theme.text_secondary);
     return g;
+}
+
+fn masterSliderRect(card_r: Rect) Rect {
+    return .{
+        .x = card_r.x + 52, .y = card_r.y + (card_r.h - 36) / 2, .w = card_r.w - 118, .h = 36,
+    };
+}
+
+fn streamSliderRect(card_r: Rect) Rect {
+    return .{ .x = card_r.x + 14, .y = card_r.y + 27, .w = card_r.w - 28, .h = 22 };
 }
 
 fn audioMasterCard(
@@ -446,12 +465,11 @@ fn audioMasterCard(
 ) void {
     const c_r: Rect = .{ .x = body.x, .y = y.*, .w = body.w, .h = h };
     ui.card(0, c_r, theme.r_m);
-    const mr: Rect = .{ .x = c_r.x + 8, .y = c_r.y + (h - 32) / 2, .w = 32, .h = 32 };
+    const mr: Rect = .{ .x = c_r.x + 8, .y = c_r.y + (h - 36) / 2, .w = 36, .h = 36 };
     _ = ui.button(mute_id, mr, theme.r_s);
-    ui.icon(ui_mod.centered(mr, 18, 18), icon, ic_col);
-    const sl_r: Rect = .{ .x = c_r.x + 48, .y = c_r.y + (h - 36) / 2, .w = c_r.w - 96, .h = 36 };
-    ui.slider(sl_id, sl_r, vol);
-    const lr: Rect = .{ .x = c_r.x + c_r.w - 44, .y = c_r.y, .w = 36, .h = c_r.h };
+    ui.icon(ui_mod.centered(mr, 22, 22), icon, ic_col);
+    ui.slider(sl_id, masterSliderRect(c_r), vol);
+    const lr: Rect = .{ .x = c_r.x + c_r.w - 56, .y = c_r.y, .w = 42, .h = c_r.h };
     const pv = ui.fmt("{d:.0}%", .{vol * 100});
     ui.label(lr, pv, theme.caption, theme.text_secondary, .medium, .end);
     y.* += h;
@@ -552,16 +570,26 @@ fn volume(p: *Popup, ui: *Ui, r: Rect) void {
             const idx: u32 = @intCast(i);
             const scard: Rect = .{ .x = body.x, .y = y, .w = body.w, .h = 52 };
             ui.card(0, scard, theme.r_s);
-            const smute: Rect = .{ .x = scard.x + 6, .y = scard.y + 4, .w = 24, .h = 24 };
+            const smute: Rect = .{ .x = scard.x + 9, .y = scard.y + 3, .w = 26, .h = 26 };
             _ = ui.button(0x2280 + idx, smute, 6);
-            ui.icon(ui_mod.centered(smute, 14, 14), if (st.muted) .volume_mute else .speaker, if (st.muted) theme.text_tertiary else theme.accent);
+            const st_ic: ui_mod.Icon = if (st.muted) .volume_mute else .speaker;
+            const st_col = if (st.muted) theme.text_tertiary else theme.accent;
+            ui.icon(ui_mod.centered(smute, 18, 18), st_ic, st_col);
             const title = if (st.media.len > 0 and !st.media.eqlStr(st.app.slice()))
                 ui.fmt("{s} · {s}", .{ st.app.slice(), st.media.slice() })
             else
                 st.app.slice();
-            ui.fitted(.{ .x = scard.x + 34, .y = scard.y + 5, .w = scard.w - 86, .h = 20 }, title, theme.footnote, if (st.muted) theme.text_tertiary else theme.text_primary, .medium, .start);
+            const tcol = if (st.muted) theme.text_tertiary else theme.text_primary;
+            ui.fitted(
+                .{ .x = scard.x + 40, .y = scard.y + 5, .w = scard.w - 98, .h = 20 },
+                title,
+                theme.footnote,
+                tcol,
+                .medium,
+                .start,
+            );
             ui.label(
-                .{ .x = scard.x + scard.w - 48, .y = scard.y + 5, .w = 38, .h = 20 },
+                .{ .x = scard.x + scard.w - 56, .y = scard.y + 5, .w = 42, .h = 20 },
                 if (st.muted) @as(
                     []const u8,
                     i18n.t("surfaces.pages.muted"),
@@ -571,7 +599,7 @@ fn volume(p: *Popup, ui: *Ui, r: Rect) void {
                 .medium,
                 .end,
             );
-            ui.slider(0x2200 + idx, .{ .x = scard.x + 10, .y = scard.y + 26, .w = scard.w - 20, .h = 24 }, st.volume);
+            ui.slider(0x2200 + idx, streamSliderRect(scard), st.volume);
             y += 56;
         }
     }
@@ -695,7 +723,8 @@ fn network(p: *Popup, ui: *Ui, r: Rect) void {
     };
     const badge: Rect = .{ .x = cur.x + 12, .y = cur.y + (if (n.kind != .none) @as(f32, 12) else 9), .w = 36, .h = 36 };
     ui.box(0, badge, 10, if (n.kind == .none) theme.card else theme.alpha(theme.accent, 0.16));
-    ui.icon(ui_mod.centered(badge, 18, 18), icon, if (n.kind == .none) theme.text_tertiary else theme.accent);
+    const hero_ic = if (n.kind == .none) theme.text_tertiary else theme.accent;
+    ui.icon(ui_mod.centered(badge, 22, 22), icon, hero_ic);
 
     const status: []const u8 = if (!n.known)
         i18n.t("surfaces.pages.no_nm")
@@ -878,7 +907,7 @@ fn network(p: *Popup, ui: *Ui, r: Rect) void {
                 _ = ui.button(0x3100 + @as(u32, @intCast(i)), ar, theme.r_s);
                 const strength: f32 = @as(f32, @floatFromInt(ap.signal)) / 100;
                 const ic = if (ap.active) theme.accent else theme.text_primary;
-                const wir: Rect = .{ .x = ar.x + 8, .y = ar.y + 10, .w = 18, .h = 18 };
+                const wir: Rect = .{ .x = ar.x + 8, .y = ar.y + 9, .w = 20, .h = 20 };
                 ui.icon(wir, .wifi, theme.alpha(ic, 0.35 + 0.65 * strength));
                 const nr: Rect = .{ .x = ar.x + 34, .y = ar.y, .w = ar.w - 92, .h = ar.h };
                 const wt: ui_mod.Weight = if (ap.active) .bold else .regular;
@@ -1132,7 +1161,7 @@ fn power(p: *Popup, ui: *Ui, r: Rect) void {
             theme.destructive
         else
             theme.text_primary;
-        ui.icon(.{ .x = rr.x + 10, .y = rr.y + 10, .w = 16, .h = 16 }, item.icon, ic_col);
+        ui.icon(.{ .x = rr.x + 10, .y = rr.y + 9, .w = 18, .h = 18 }, item.icon, ic_col);
         const lr: Rect = .{ .x = rr.x + 36, .y = rr.y, .w = rr.w - 86, .h = rr.h };
         ui.label(lr, item.label, theme.body, tx_col, .medium, .start);
         if (rem_txt.len > 0) {
@@ -1392,7 +1421,7 @@ fn imePage(p: *Popup, ui: *Ui, r: Rect) void {
 
     const tog: Rect = .{ .x = body.x, .y = y, .w = body.w, .h = 36 };
     ui.card(0x9001, tog, theme.r_s);
-    ui.icon(.{ .x = tog.x + 10, .y = tog.y + 10, .w = 16, .h = 16 }, .globe, theme.accent);
+    ui.icon(.{ .x = tog.x + 10, .y = tog.y + 9, .w = 18, .h = 18 }, .globe, theme.accent);
     const tl: Rect = .{ .x = tog.x + 34, .y = tog.y, .w = tog.w - 86, .h = tog.h };
     ui.label(
         tl,
@@ -1428,8 +1457,19 @@ fn imePage(p: *Popup, ui: *Ui, r: Rect) void {
         } else {
             _ = ui.button(id, rr, theme.r_s);
         }
-        const nr: Rect = .{ .x = rr.x + 10, .y = rr.y, .w = rr.w - 42, .h = rr.h };
+        const icon_r: Rect = .{ .x = rr.x + 10, .y = rr.y + 8, .w = 18, .h = 18 };
+        const nr: Rect = .{ .x = rr.x + 34, .y = rr.y, .w = rr.w - 66, .h = rr.h };
         const tc = if (active) theme.accent else theme.text_primary;
+        p.shell.icons.drawIm(
+            &p.shell.tray.overrides,
+            p.shell.gpa,
+            ui,
+            ent.icon.slice(),
+            ent.id.slice(),
+            icon_r,
+            ent.name.slice(),
+            tc,
+        );
         ui.fitted(nr, ent.name.slice(), theme.body, tc, if (active) .bold else .regular, .start);
         if (active) {
             const ck: Rect = .{ .x = rr.x + rr.w - 24, .y = rr.y + 10, .w = 14, .h = 14 };
@@ -1475,14 +1515,14 @@ pub fn drag(p: *Popup, id: u32, at: [2]f32) void {
         if (p.surface) |s| s.invalidate();
         return;
     }
+    const card_rect: Rect = .{ .x = r.x + pad, .y = 0, .w = r.w - 2 * pad, .h = 46 };
     if (id == 0x2001 or id == 0x2003) {
-        const v = std.math.clamp((at[0] - (r.x + pad + 48)) / @max(1, r.w - 2 * pad - 96), 0, 1);
+        const v = ui_mod.sliderValue(masterSliderRect(card_rect), at[0]);
         if (id == 0x2001) p.shell.audio.set(v) else p.shell.audio.setMic(v);
     } else if (id >= 0x2200 and id < 0x2210) {
         const idx = id - 0x2200;
         if (idx < p.shell.audio.stream_n) {
-            const x0 = r.x + pad + 10;
-            const v = std.math.clamp((at[0] - x0) / @max(1, r.w - 2 * pad - 20), 0, 1);
+            const v = ui_mod.sliderValue(streamSliderRect(card_rect), at[0]);
             p.shell.audio.setStreamVolume(p.shell.audio.streams[idx].id, v);
         }
     }

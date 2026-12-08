@@ -75,9 +75,8 @@ jobs:
             src/calico-login1-shim.c \
             $(pkg-config --libs gio-2.0 gio-unix-2.0) -lpam
 
-      - name: Shellcheck installer, plugin scripts & CI scripts
+      - name: Shellcheck plugin scripts & CI scripts
         run: |
-          shellcheck -S warning install.sh
           shellcheck -S warning plugins/*/*.sh
           shellcheck -S warning .github/scripts/*.sh || true
 

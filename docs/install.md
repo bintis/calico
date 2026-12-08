@@ -23,20 +23,7 @@
 
 ## 2. Choose Your Installation Method
 
-> **Easiest Way: One-Click Automated Installer (`install.sh`)**
->
-> Don't want to pick packages or hand-edit WM keybindings? Run our automated installer [`install.sh`](../install.sh). It automatically detects your Linux distro, installed software (terminal, notification daemon, Fcitx5, Vulkan), and Wayland compositor (`Hyprland`, `niri`, `COSMIC`, `umbriel`, `sway`), downloads & installs the right package, enables default plugins (`liuguang` + `hyprland` / detected WM), and writes a standard default keybinding preset — **always backing up your existing config files first**:
->
-> ```bash
-> curl -fsSL https://raw.githubusercontent.com/bintis/calico/main/install.sh | bash
-> # Preview detected OS / software / WM without changing anything:
-> ./install.sh --status
-> # Restore your exact original configs (and optionally uninstall):
-> ./install.sh --restore
-> ./install.sh --restore --uninstall
-> ```
-
-Or follow one of the manual methods below:
+Choose one of the installation methods below:
 
 | Your System | Recommended Method |
 |---|---|

@@ -59,13 +59,19 @@ pub const Form = struct {
     }
 
     pub fn rowH(f: *Form, label: []const u8, sub: []const u8, h: f32) Rect {
-        return f.rowFull(label, sub, h, 0);
+        return f.rowFull(label, sub, h, 0, 0);
     }
 
     /// A row whose labels keep reserve pixels free at the right end
     /// (for a button, stepper, or wide control).
     pub fn rowR(f: *Form, label: []const u8, sub: []const u8, reserve: f32) Rect {
-        return f.rowFull(label, sub, row_h, reserve);
+        return f.rowFull(label, sub, row_h, 0, reserve);
+    }
+
+    pub fn rowInsetR(
+        f: *Form, left_inset: f32, label: []const u8, sub: []const u8, reserve: f32,
+    ) Rect {
+        return f.rowFull(label, sub, row_h, left_inset, reserve);
     }
 
     /// Convenience row with a dynamically sized right-aligned stepper that never
@@ -76,21 +82,30 @@ pub const Form = struct {
         if (visible(f.ui, r.y, r.h)) stepper(f.ui, minus_id, plus_id, r, value);
     }
 
-    fn rowFull(f: *Form, label: []const u8, sub: []const u8, h: f32, reserve: f32) Rect {
+    fn rowFull(
+        f: *Form, label: []const u8, sub: []const u8, h: f32, left_inset: f32, reserve: f32,
+    ) Rect {
         const ui = f.ui;
         const y = f.y;
         if (f.row_i > 0) ui.separator(.{ .x = f.x + pad, .y = y, .w = f.w - 2 * pad, .h = 1 });
         f.row_i += 1;
         f.y += h;
         if (visible(ui, y, h)) {
-            const avail = f.w - 2 * pad;
+            const avail = f.w - 2 * pad - left_inset;
             const title_w = if (reserve > 0) @max(@as(f32, 80), avail - reserve - 8) else avail * 0.52;
             const sub_w = if (reserve > 0) @max(@as(f32, 80), avail - reserve - 8) else avail;
+            const tx = f.x + pad + left_inset;
             if (sub.len > 0) {
-                ui.fitted(.{ .x = f.x + pad, .y = y + h / 2 - 19, .w = title_w, .h = 18 }, label, theme.body, theme.text_primary, .medium, .start);
-                ui.fitted(.{ .x = f.x + pad, .y = y + h / 2 + 2, .w = sub_w, .h = 16 }, sub, theme.footnote, theme.text_secondary, .regular, .start);
+                ui.fitted(.{
+                    .x = tx, .y = y + h / 2 - 19, .w = title_w, .h = 18,
+                }, label, theme.body, theme.text_primary, .medium, .start);
+                ui.fitted(.{
+                    .x = tx, .y = y + h / 2 + 2, .w = sub_w, .h = 16,
+                }, sub, theme.footnote, theme.text_secondary, .regular, .start);
             } else {
-                ui.fitted(.{ .x = f.x + pad, .y = y, .w = title_w, .h = h }, label, theme.body, theme.text_primary, .medium, .start);
+                ui.fitted(.{
+                    .x = tx, .y = y, .w = title_w, .h = h,
+                }, label, theme.body, theme.text_primary, .medium, .start);
             }
         }
         return .{ .x = f.x + pad, .y = y, .w = f.w - 2 * pad, .h = h };

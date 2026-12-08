@@ -34,6 +34,7 @@ test {
     _ = @import("services/notify_bus.zig");
     _ = @import("services/tray.zig");
     _ = @import("services/kimpanel.zig");
+    _ = @import("services/ime_prereq.zig");
     _ = @import("services/ime_switch.zig");
     _ = @import("core/ime_rules.zig");
     _ = @import("core/launcher_pages.zig");
@@ -99,4 +100,5 @@ test {
     _ = @import("core/window_rules.zig");
     _ = @import("settings/pages_launcher.zig");
     _ = @import("settings/color_picker.zig");
+    _ = @import("ctl/launch.zig");
 }

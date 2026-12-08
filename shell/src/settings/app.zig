@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Calico contributors
 // SPDX-License-Identifier: LicenseRef-Calico
 //! The settings program (design 2.9, D8): "calico-shell settings [--page PAGE]"
-//! opens one window (app_id com.calico.Settings, title "Calico Settings" in English, 920 × 640,
+//! opens one window (app_id com.calico.Settings, title "Calico Settings" in English, 960 × 700,
 //! resizable) in its own process. Every shell.toml edit applies live through
 //! inotify; Center edits write calico-center/config.toml (live inotify reload);
 //! Hyprland & Display edits auto-generate ~/.config/calico-shell/hyprland.lua
@@ -96,15 +96,16 @@ pub const Control = enum(u8) {
     plugins_reload, plugins_scaffold, plugins_open_dir, plugins_install, ime_slim,
     pick_wall_dir, pick_video_file, pick_avatar_file,
     ime_toggle, ime_reload, ime_restart, ime_configtool,
-    ime_osd,
-    sysmon_open_now, sysmon_usage_bars, launcher_show_freq, launcher_cats_reset,
+    ime_overlay, ime_osd,
+    sysmon_open_now, sysmon_usage_bars, res_show_gpu, res_show_vram,
+    launcher_show_freq, launcher_cats_reset,
     bar_icon_override, pick_tray_icon_dir, tray_icon_dir_reset,
     lock_sharp, dock_library,
 };
 
 /// Segmented choices (hit ids 0x1000 + 16 * value + segment).
 pub const Choice = enum(u8) {
-    theme_mode, shape_style, ime_skin, cursor_size, font_scale,
+    theme_mode, shape_style, ime_skin, ime_scale, cursor_size, font_scale,
     mon_scale, switcher_style, launcher_view, bar_position,
     capsule_mode, bar_item_launcher, bar_item_workspaces, bar_item_apps,
     bar_item_clock, bar_item_media, bar_item_tray, bar_item_ime, bar_item_tiling,
@@ -433,6 +434,7 @@ shape_board: shape_board.State = .{},
         config.reduce_motion = ap.reduce_motion;
         config.animations = ap.animations;
         theme.applyAppearance(ap, wallpaper_mod.loadCachedPalette(a.gpa));
+        theme.applyImeScale(@floatCast(a.model.cfg.ime.scale));
         a.window.options.background = theme.window_bg;
         a.window.setFont(ap.font_family, @floatCast(ap.font_scale));
         a.syncIcons();
@@ -754,10 +756,10 @@ pub fn run(gpa: std.mem.Allocator, socket_path: []const u8, initial_page: ?[]con
     a.window = Window.create(gpa, &a.loop, .{
         .title = win_title,
         .app_id = "com.calico.Settings",
-        .width = 920,
-        .height = 640,
-        .min_width = 740,
-        .min_height = 580,
+        .width = 960,
+        .height = 700,
+        .min_width = 760,
+        .min_height = 688,
         .background = theme.window_bg,
     }, .{ .context = a, .build = build, .event = event, .after_events = afterEvents }) catch |err| {
         std.debug.print("calico-shell settings: no window: {s}\n", .{@errorName(err)});
@@ -1203,7 +1205,7 @@ fn dragSlider(a: *App, s: Slider, x: f32) void {
     const t = a.slider_tracks[@intFromEnum(s)];
     if (t.w <= 0) return;
     a.drag_slider = s;
-    a.drag_val = std.math.clamp((x - t.x) / t.w, 0, 1);
+    a.drag_val = ui_mod.sliderValue(t, x);
     if (s == .audio_out) a.audio.set(a.drag_val * 1.5);
     if (s == .audio_in) a.audio.setMic(a.drag_val * 1.5);
     if (s == .glass_opacity or s == .glass_rim or s == .glass_tint) {
@@ -1229,7 +1231,7 @@ fn dragStreamSlider(a: *App, idx: usize, x: f32) void {
     const t = a.stream_tracks[idx];
     if (t.w <= 0) return;
     a.drag_stream = idx;
-    a.drag_stream_val = std.math.clamp((x - t.x) / t.w, 0, 1);
+    a.drag_stream_val = ui_mod.sliderValue(t, x);
     a.audio.setStreamVolume(a.audio.streams[idx].id, a.drag_stream_val * 1.5);
     a.window.invalidate();
 }
@@ -1738,7 +1740,22 @@ fn clickChoice(a: *App, choice: Choice, seg: usize) void {
             const sh = shape_style_choices[@min(seg, shape_style_choices.len - 1)];
             m.setChoice("appearance", "ime_skin", @tagName(sh));
             theme.applyImeShape(sh);
-            _ = fcitx_themes.syncThemes(null, null, sh, theme.is_light, theme.accent_hex);
+            _ = fcitx_themes.syncThemes(
+                null, null, sh, theme.is_light, theme.accent_hex, true,
+            );
+        },
+        .ime_scale => if (seg < model_mod.ime_scale_choices.len) {
+            const sc = model_mod.ime_scale_choices[seg];
+            m.setNumber("ime", "scale", sc);
+            theme.applyImeScale(@floatCast(sc));
+            _ = fcitx_themes.syncThemes(
+                null,
+                null,
+                a.model.cfg.appearance.ime_skin,
+                theme.is_light,
+                theme.accent_hex,
+                false,
+            );
         },
         .cursor_size => if (seg < model_mod.cursor_sizes.len) {
             m.setInt("appearance", "cursor_size", model_mod.cursor_sizes[seg]);

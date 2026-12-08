@@ -146,7 +146,7 @@ test "the driver has the verbs of the umbriel column" {
         .deinit,          .refresh,        .focusWindow,     .closeWindow,
         .moveWindow,      .setMinimized,   .toggleMaximize,  .toggleFloat,
         .focusWorkspace,  .setLayoutMode,  .overviewActive,  .overviewToggle,
-        .keyboardLayouts, .exit,           .moveInstant,     .applyConfig,
+        .queryCaret,      .keyboardLayouts, .exit,           .moveInstant,     .applyConfig,
     };
     inline for (@typeInfo(api.Verb).@"enum".field_names) |name| {
         const listed = std.mem.indexOfScalar(api.Verb, &verbs, @field(api.Verb, name)) != null;
@@ -159,6 +159,24 @@ test "the driver has the verbs of the umbriel column" {
     try expect(caps.windows and caps.minimize and caps.geometry and caps.layouts);
     try expect(caps.overview == .native and !caps.ws_fixed and caps.rules);
     try expect(caps.appearance);
+}
+
+test "ime_cursor event updates head.ime_cursor without marking snapshot stale" {
+    var head: api.Header = .{};
+    head.stale = false;
+    var h: ipc.Umbriel = undefined;
+    h.init(&head, std.testing.allocator);
+    defer h.deinit();
+    h.applyBurst(
+        "{\"event\":\"ime_cursor\",\"data\":{\"valid\":true,\"exact\":true," ++
+            "\"x\":320,\"y\":240,\"w\":2,\"h\":18,\"output\":\"DP-1\"}}",
+    );
+    try std.testing.expect(!head.stale);
+    try std.testing.expect(head.ime_cursor.changed);
+    try std.testing.expect(head.ime_cursor.valid and head.ime_cursor.exact);
+    try std.testing.expectEqual(@as(i32, 320), head.ime_cursor.x);
+    try std.testing.expectEqual(@as(i32, 240), head.ime_cursor.y);
+    try std.testing.expectEqual(@as(i32, 18), head.ime_cursor.h);
 }
 
 test "the rules are umbriel window_rule tables" {

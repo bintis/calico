@@ -616,7 +616,7 @@ fn iconSlot(ui: *Ui, b: *Bar, id: Id, x: f32, y: f32, icon: ui_mod.Icon, color: 
     const r: Rect = .{ .x = x, .y = y, .w = 32, .h = theme.item_height };
     const rad = theme.controlRadius(r.h);
     _ = ui.button(@intFromEnum(id), r, rad);
-    ui.icon(ui_mod.centered(r, 16, 16), icon, color);
+    ui.icon(ui_mod.centered(r, 18, 18), icon, color);
     b.anchors[@intFromEnum(id)] = r;
     return 32;
 }
@@ -713,7 +713,7 @@ pub fn drawApplet(
             const mw = mediaTextW(ui, title) + 36;
             const r: Rect = .{ .x = x, .y = item_y, .w = mw, .h = theme.item_height };
             _ = ui.button(@intFromEnum(Id.media), r, theme.r_s);
-            const ir: Rect = .{ .x = r.x + 8, .y = r.y + (r.h - 16) / 2, .w = 16, .h = 16 };
+            const ir: Rect = .{ .x = r.x + 7, .y = r.y + (r.h - 18) / 2, .w = 18, .h = 18 };
             const ic: ui_mod.Icon = if (sh.media.playing()) .music else .pause;
             ui.icon(ir, ic, theme.text_primary);
             const mr: Rect = .{ .x = r.x + 30, .y = r.y, .w = mw - 36, .h = r.h };

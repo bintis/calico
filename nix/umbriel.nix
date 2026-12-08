@@ -88,6 +88,8 @@ stdenv.mkDerivation {
 
   mesonBuildType = "release";
 
+  patches = [ ../patches/umbriel/umbriel-ime-cursor-rect.patch ];
+
   mesonFlags = [ (lib.mesonEnable "tests" false) ];
 
   # The source has no .git directory. Meson cannot find the revision.

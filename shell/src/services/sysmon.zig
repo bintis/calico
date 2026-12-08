@@ -11,6 +11,7 @@ const c = @import("c");
 const timer_mod = @import("../core/timer.zig");
 const files = @import("../core/files.zig");
 const memory = @import("../core/memory.zig");
+const proc = @import("../core/proc.zig");
 const stats = @import("../center/stats.zig");
 const devices = @import("../center/devices.zig");
 const Shell = @import("../shell.zig").Shell;
@@ -55,11 +56,18 @@ pub const SysMon = struct {
     shown_cpu: u8 = 255,
     shown_mem: u8 = 255,
     shown_gpu: u8 = 255,
+    show_gpu: bool = true,
+    show_vram: bool = true,
     running: bool = false,
 
     /// The monitor must not move after init (the timer points into it).
     pub fn init(m: *SysMon, shell: *Shell) !void {
-        m.* = .{ .shell = shell };
+        const rc = shell.config.current.resources;
+        m.* = .{
+            .shell = shell,
+            .show_gpu = rc.show_gpu,
+            .show_vram = rc.show_vram,
+        };
         try m.timer.init(&shell.loop, m, onTick);
         m.discover();
         m.syncActive();
@@ -71,6 +79,7 @@ pub const SysMon = struct {
     }
 
     pub fn hasGpu(m: *const SysMon) bool {
+        if (!m.show_gpu) return false;
         return m.gpu_pct != null or m.vram_pct != null or m.gpu_temp != null;
     }
 
@@ -81,6 +90,8 @@ pub const SysMon = struct {
     /// Start or stop the 2 s sampler depending on whether any consumer is visible.
     pub fn syncActive(m: *SysMon) void {
         const cfg = m.shell.config.current;
+        m.show_gpu = cfg.resources.show_gpu;
+        m.show_vram = cfg.resources.show_vram;
         const pop_open = m.shell.popup.openPage() == .resources;
         const want = cfg.bar.item_resources != .off or pop_open;
         if (want and !m.running) {
@@ -96,20 +107,28 @@ pub const SysMon = struct {
         }
     }
 
-    /// Discover the primary amdgpu DRM card and CPU/GPU hwmon temperature sensors once.
+    /// Discover the primary supported DRM card and CPU/GPU hwmon temperature sensors once.
     pub fn discover(m: *SysMon) void {
         m.gpu_card_len = 0;
         m.gpu_temp_len = 0;
         var gpus: [8]devices.Gpu = undefined;
         const n = discoverGpus(&gpus);
+        var best: ?*const devices.Gpu = null;
         for (gpus[0..n]) |*g| {
-            if (std.mem.eql(u8, g.driver[0..g.driver_len], "amdgpu")) {
-                const nm = g.name();
-                const s = std.fmt.bufPrint(&m.gpu_card, "{s}", .{nm}) catch "";
-                m.gpu_card_len = @intCast(s.len);
-                m.gpu_temp_len = findGpuTempPath(nm, &m.gpu_temp_path);
-                break;
+            const drv = g.driver[0..g.driver_len];
+            if (!stats.isSupportedGpuDriver(drv)) continue;
+            if (best == null or std.mem.eql(u8, drv, "amdgpu") or
+                std.mem.eql(u8, drv, "nvidia") or std.mem.eql(u8, drv, "xe"))
+            {
+                best = g;
+                if (!std.mem.eql(u8, drv, "i915") and !std.mem.eql(u8, drv, "nouveau")) break;
             }
+        }
+        if (best) |g| {
+            const nm = g.name();
+            const s = std.fmt.bufPrint(&m.gpu_card, "{s}", .{nm}) catch "";
+            m.gpu_card_len = @intCast(s.len);
+            m.gpu_temp_len = findGpuTempPath(nm, &m.gpu_temp_path);
         }
         m.cpu_temp_len = findCpuTempPath(&m.cpu_temp_path);
     }
@@ -150,12 +169,25 @@ pub const SysMon = struct {
                 m.root_total_gib = ms.total_gib;
             }
         }
-        if (m.gpu_card_len > 0) {
+        if (!m.show_gpu) {
+            m.gpu_pct = null;
+            m.vram_pct = null;
+            m.vram_used_gib = 0;
+            m.vram_total_gib = 0;
+            m.gpu_temp = null;
+            m.gpu_power_w = null;
+        } else if (m.gpu_card_len > 0) {
             const gs = sampleCardGpu(m.gpuCardName());
             m.gpu_pct = gs.busy;
-            m.vram_pct = gs.vram_pct;
-            m.vram_used_gib = @as(f32, @floatFromInt(gs.vram_used)) / gib_bytes;
-            m.vram_total_gib = @as(f32, @floatFromInt(gs.vram_total)) / gib_bytes;
+            if (m.show_vram) {
+                m.vram_pct = gs.vram_pct;
+                m.vram_used_gib = @as(f32, @floatFromInt(gs.vram_used)) / gib_bytes;
+                m.vram_total_gib = @as(f32, @floatFromInt(gs.vram_total)) / gib_bytes;
+            } else {
+                m.vram_pct = null;
+                m.vram_used_gib = 0;
+                m.vram_total_gib = 0;
+            }
             m.gpu_temp = gs.temp;
             m.gpu_power_w = gs.power_w;
         }
@@ -338,8 +370,10 @@ pub fn sampleCardGpu(card: []const u8) CardSample {
     const ue = readStack(up, &ub) orelse return out;
     const rsf = "/sys/class/drm/{s}/device/power/runtime_status";
     const sp = fmtZ(&pb, rsf, .{card}) orelse return out;
-    const st = readStack(sp, &rb) orelse return out;
+    const st = readStack(sp, &rb) orelse "";
     if (!stats.gpuReadable(ue, st)) return out;
+    const drv = stats.gpuDriverName(ue);
+    if (std.mem.eql(u8, drv, "nvidia")) return sampleNvidiaGpu(ue);
     const readNum = struct {
         fn f(cd: []const u8, fld: []const u8, p: *[128]u8, b: *[64]u8) ?u64 {
             const path = fmtZ(p, "/sys/class/drm/{s}/device/{s}", .{ cd, fld }) orelse return null;
@@ -370,6 +404,39 @@ pub fn sampleCardGpu(card: []const u8) CardSample {
             }
         }
     }
+    return out;
+}
+
+fn sampleNvidiaGpu(uevent: []const u8) CardSample {
+    var out: CardSample = .{};
+    var slot: []const u8 = "";
+    var lines = std.mem.splitScalar(u8, uevent, '\n');
+    while (lines.next()) |line| {
+        const clean = std.mem.trimEnd(u8, line, "\r");
+        if (std.mem.startsWith(u8, clean, "PCI_SLOT_NAME=")) {
+            slot = clean["PCI_SLOT_NAME=".len..];
+            break;
+        }
+    }
+    const query = "--query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw";
+    const argv_slot = [_][]const u8{
+        "nvidia-smi", query, "--format=csv,noheader,nounits", "-i", slot,
+    };
+    const argv_all = [_][]const u8{ "nvidia-smi", query, "--format=csv,noheader,nounits" };
+    const a = std.heap.c_allocator;
+    const raw = proc.runCapture(a, if (slot.len > 0) &argv_slot else &argv_all, 1024) orelse
+        return out;
+    defer a.free(raw);
+    const nv = stats.parseNvidiaSmiCsv(raw) orelse return out;
+    out.busy = nv.busy;
+    out.vram_used = nv.vram_used_bytes orelse 0;
+    out.vram_total = nv.vram_total_bytes orelse 0;
+    if (out.vram_total > 0 and nv.vram_used_bytes != null) {
+        out.vram_pct = @as(f32, @floatFromInt(out.vram_used)) /
+            @as(f32, @floatFromInt(out.vram_total)) * 100.0;
+    }
+    out.temp = nv.temp;
+    out.power_w = nv.power_w;
     return out;
 }
 

@@ -343,6 +343,11 @@ pub fn caps(id: DriverId) Caps {
     };
 }
 
+/// True when this compositor exports native Wayland IME caret geometry over IPC.
+pub fn imeCaretIpc(id: DriverId) bool {
+    return id == .hyprland or id == .umbriel;
+}
+
 /// The compositor of this session. It reads the environment only.
 pub fn detect(env: *const fn ([*:0]const u8, []const u8) []const u8) DriverId {
     if (env("HYPRLAND_INSTANCE_SIGNATURE", "").len > 0) return .hyprland;

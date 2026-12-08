@@ -23,20 +23,7 @@
 
 ## 二、选择适合你的安装方式
 
-> **最省心方案：一键自动安装脚本（`install.sh`）**
->
-> 不想自己挑包或手改快捷键配置？直接运行仓库自带的 [`install.sh`](../install.sh)。它会自动检测你的 Linux 发行版、已安装软件（终端、通知服务、Fcitx5、Vulkan）与 Wayland 合成器（`Hyprland`、`niri`、`COSMIC`、`umbriel`、`sway`），自动下载安装对应软件包、启用默认插件（`liuguang` + `hyprland` / 当前合成器）并写入一套标准默认快捷键——**写任何配置前都会先自动备份原文件**，支持一键原样还原：
->
-> ```bash
-> curl -fsSL https://raw.githubusercontent.com/bintis/calico/main/install.sh | bash
-> # 仅检测当前系统、软件与合成器，不做任何修改：
-> ./install.sh --status
-> # 一键原样还原备份的原始用户配置（可选同时卸载）：
-> ./install.sh --restore
-> ./install.sh --restore --uninstall
-> ```
-
-或者按下方对应发行版手动安装：
+请按下方对应发行版或方式安装：
 
 | 你的系统 | 推荐方式 |
 |---|---|

@@ -41,6 +41,7 @@ const ws_hover_mod = @import("surfaces/ws_hover.zig");
 const desktop_mod = @import("surfaces/desktop.zig");
 const Osd = @import("surfaces/osd.zig").Osd;
 const ImeSwitch = @import("services/ime_switch.zig").ImeSwitch;
+const ime_prereq = @import("services/ime_prereq.zig");
 const lock_mod = @import("surfaces/lock.zig");
 const power_anim = @import("surfaces/power_anim.zig");
 const Notices = @import("surfaces/notices.zig").Notices;
@@ -603,7 +604,24 @@ pub const Shell = struct {
         if (s.options.notifications) s.notify.start(&s.bus, &s.notes, s.options.replace_notifications);
         s.tray.start(s.gpa, &s.bus, &s.loop);
         s.traymenu.connect(&s.bus);
+        _ = s.kimpanel.setOverlayEnabled(s.resolveOverlayEnabled());
         s.kimpanel.start(&s.bus);
+    }
+
+    pub fn checkImeOverlayPrereqs(s: *const Shell) ime_prereq.Report {
+        const drv: comp_mod.DriverId = @as(comp_mod.DriverId, s.comp.driver);
+        return ime_prereq.check(drv, "", s.kimpanel.fcitx_online, null);
+    }
+
+    pub fn resolveOverlayEnabled(s: *const Shell) bool {
+        if (s.config.current.ime.overlay) |explicit| return explicit;
+        return !ime_prereq.isKimpanelDisabled(null);
+    }
+
+    pub fn syncImeOverlay(s: *Shell) void {
+        if (s.kimpanel.setOverlayEnabled(s.resolveOverlayEnabled())) {
+            s.ime.sync();
+        }
     }
 
     pub fn invalidateBars(s: *Shell) void {

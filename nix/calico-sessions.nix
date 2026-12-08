@@ -32,10 +32,16 @@ let
   # stops. A crash while the screen is locked does not count: the lock screen
   # must come back. On cosmic-comp, the end of this script ends the session.
   shellSession = pkgs.writeShellScript "calico-shell-session" ''
-    ${pkgs.dbus}/bin/dbus-update-activation-environment WAYLAND_DISPLAY \
+    ${pkgs.dbus}/bin/dbus-update-activation-environment --systemd WAYLAND_DISPLAY \
       XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE \
       XCURSOR_THEME XCURSOR_SIZE GDK_BACKEND QT_QPA_PLATFORM ELECTRON_OZONE_PLATFORM_HINT \
+      QT_IM_MODULES XMODIFIERS FCITX_NO_X11 \
       ${"$"}{NIRI_SOCKET:+NIRI_SOCKET} ${"$"}{UMBRIEL_SOCKET:+UMBRIEL_SOCKET} >/dev/null 2>&1 || true
+    # Start fcitx5 when present in PATH so standalone niri/COSMIC/umbriel sessions
+    # have a Wayland zwp_input_method_v2 provider even without systemd autostart.
+    if command -v fcitx5 >/dev/null 2>&1 && ! ${pkgs.procps}/bin/pgrep -u "$(${pkgs.coreutils}/bin/id -u)" -x fcitx5 >/dev/null 2>&1; then
+      fcitx5 -d >/dev/null 2>&1 &
+    fi
     lock=""
     [ "${"$"}{CALICO_LOGIN_LOCK:-0}" = 1 ] && lock=--lock-on-start
     sock="${"$"}{XDG_RUNTIME_DIR:-}/${"$"}{WAYLAND_DISPLAY:-}"
@@ -77,6 +83,7 @@ let
       export XDG_CURRENT_DESKTOP="${desktop}:Calico" XDG_SESSION_DESKTOP=${desktop}
       export XDG_SESSION_TYPE=wayland DESKTOP_SESSION=calico-${id}
       export GDK_BACKEND=wayland,x11 QT_QPA_PLATFORM="wayland;xcb"
+      export QT_IM_MODULES="wayland;fcitx;ibus" XMODIFIERS=@im=fcitx
       export SDL_VIDEODRIVER=wayland CLUTTER_BACKEND=wayland
       export ELECTRON_OZONE_PLATFORM_HINT=auto MOZ_ENABLE_WAYLAND=1
       export XCURSOR_THEME="''${XCURSOR_THEME:-Bibata-Modern-Ice}"

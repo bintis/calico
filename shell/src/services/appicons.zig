@@ -17,6 +17,7 @@ const config = @import("../core/config.zig");
 const loop_mod = @import("../core/loop.zig");
 const proc = @import("../core/proc.zig");
 const memory = @import("../core/memory.zig");
+const tray_mod = @import("tray.zig");
 const ui_mod = @import("../ui/ui.zig");
 const Ui = ui_mod.Ui;
 const Rect = ui_mod.Rect;
@@ -453,6 +454,102 @@ pub const Icons = struct {
         ui.push(0, .{ .transform = .{ r.w / rw, 0, 0, r.h / rw, r.x, r.y } });
         defer ui.pop();
         tile(ui, draw_r, label);
+    }
+
+    /// Draw an input method logo inside `r`, searching XDG themes first and
+    /// falling back to tray-icon SVG overrides while recoloring monochrome art.
+    pub fn drawIm(
+        ic: *Icons,
+        overrides: ?*const tray_mod.Overrides,
+        gpa: std.mem.Allocator,
+        ui: *Ui,
+        icon_name: []const u8,
+        id: []const u8,
+        r: Rect,
+        label: []const u8,
+        mono_ink: [4]f32,
+    ) void {
+        if (r.w <= 0 or r.h <= 0) return;
+        const is_kbd = std.mem.startsWith(u8, id, "keyboard") or
+            std.mem.eql(u8, icon_name, "input-keyboard");
+        var cands: [4][]const u8 = undefined;
+        var cn: usize = 0;
+        var pref_buf: [96]u8 = undefined;
+        if (icon_name.len > 0) {
+            cands[cn] = icon_name;
+            cn += 1;
+            const pfx = "org.fcitx.Fcitx5.";
+            if (!std.mem.startsWith(u8, icon_name, pfx)) {
+                if (std.fmt.bufPrint(&pref_buf, "{s}{s}", .{ pfx, icon_name })) |s| {
+                    cands[cn] = s;
+                    cn += 1;
+                } else |_| {}
+            }
+            if (std.mem.eql(u8, icon_name, "fcitx-rime")) {
+                cands[cn] = "fcitx_rime_im";
+                cn += 1;
+            }
+        }
+        if (is_kbd and cn < cands.len and !std.mem.eql(u8, icon_name, "input-keyboard")) {
+            cands[cn] = "input-keyboard";
+            cn += 1;
+        }
+        const px: u32 = @max(1, @as(u32, @intFromFloat(@round(@min(r.w, r.h) * ui.scale))));
+        var obuf: [512]u8 = undefined;
+        var resolved: ?[]const u8 = null;
+        var tag: []const u8 = if (icon_name.len > 0) icon_name else id;
+        for (cands[0..cn]) |cand| {
+            if (ic.resolvePath(cand, px)) |p| {
+                resolved = p;
+                tag = cand;
+                break;
+            }
+        }
+        if (resolved == null) if (overrides) |ov| {
+            if (ov.lookup(&obuf, cands[0..cn])) |p| {
+                resolved = p;
+                tag = std.fs.path.stem(p);
+            }
+        };
+        if (resolved) |path| {
+            const ink_id: u32 = @bitCast(mono_ink[0]);
+            const key = ui.fmt("im:{d}:{d}:{x}:{s}@{d}", .{
+                ic.pack_gen, @intFromBool(theme.is_light), ink_id, tag, px,
+            });
+            if (ui.canvas.atlas.pictureSize(key) == null and !ic.failed.contains(key)) {
+                var tmp: std.heap.ArenaAllocator = .init(gpa);
+                defer tmp.deinit();
+                var loaded = false;
+                const a = tmp.allocator();
+                if (files.joinZ(a, &.{path})) |pz| if (files.read(a, pz, 4 << 20)) |bytes| {
+                    if (images.decode(gpa, bytes, @min(px, 64))) |img| {
+                        defer img.deinit(gpa);
+                        loaded = true;
+                        const recol = if (images.needsTrayRecolor(img, theme.is_light))
+                            images.recolorTray(gpa, img, mono_ink) catch null
+                        else
+                            null;
+                        defer if (recol) |rc| rc.deinit(gpa);
+                        const final = recol orelse img;
+                        ui.canvas.atlas.picture(key, .{
+                            .format = .rgba8,
+                            .width = final.width,
+                            .height = final.height,
+                            .bytes = final.pixels,
+                        }) catch {};
+                    } else |_| {}
+                };
+                if (!loaded) ic.markFailed(key);
+            }
+            if (ui.canvas.atlas.pictureSize(key) != null) {
+                if (ui.canvas.pictureUse(key) != null) {
+                    ui.picture(key, r, 0, 1);
+                } else ui.retry = true;
+                return;
+            }
+        }
+        if (is_kbd) return ui.icon(r, .globe, mono_ink);
+        ic.draw(ui, if (icon_name.len > 0) icon_name else id, r, label);
     }
 
     fn markFailed(ic: *Icons, key: []const u8) void {

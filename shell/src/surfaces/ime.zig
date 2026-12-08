@@ -24,6 +24,8 @@ const timer_mod = @import("../core/timer.zig");
 const ui_mod = @import("../ui/ui.zig");
 const kim_mod = @import("../services/kimpanel.zig");
 const skin = @import("ime_skin.zig");
+const comp_api = @import("../compositor/api.zig");
+const ime_prereq = @import("../services/ime_prereq.zig");
 const shell_mod = @import("../shell.zig");
 
 const Shell = shell_mod.Shell;
@@ -48,19 +50,44 @@ pub const start_kick: f64 = 0.518;
 pub const drop_delay_ms: u64 = 2000;
 
 const margin: f32 = theme.shadow_margin;
-const pad_x: f32 = 10;
-const pad_y: f32 = 8;
-const header_h: f32 = 26;
-const item_h: f32 = 30;
-const cell_h: f32 = 34;
-const item_gap: f32 = 4;
 const edge_pad: f32 = 8;
 const caret_gap: f32 = 6;
 
-const cand_font: f32 = 14;
-const badge_font: f32 = 11;
-const preedit_font: f32 = 13;
-const aux_font: f32 = 11.5;
+fn sz(v: f32) f32 {
+    return @round(v * theme.ime_scale);
+}
+
+fn headerH() f32 {
+    return sz(26);
+}
+
+fn itemH() f32 {
+    return sz(30);
+}
+
+fn cellH() f32 {
+    return sz(34);
+}
+
+fn itemGap() f32 {
+    return @max(@as(f32, 3), sz(4));
+}
+
+fn candFont() f32 {
+    return 14 * theme.ime_scale;
+}
+
+fn badgeFont() f32 {
+    return 11 * theme.ime_scale;
+}
+
+fn preeditFont() f32 {
+    return 13 * theme.ime_scale;
+}
+
+fn auxFont() f32 {
+    return 11.5 * theme.ime_scale;
+}
 
 const id_expand: u32 = 1;
 const id_prev: u32 = 2;
@@ -500,6 +527,12 @@ pub const Ime = struct {
         ime.show(false);
     }
 
+    pub fn scaleChanged(ime: *Ime) void {
+        if (ime.hidden or ime.surface == null) return;
+        if (!ime.shell.kimpanel.hasVisibleContent()) return;
+        ime.show(false);
+    }
+
     /// Shrink oversized bucketed canvas cleanly after expand->collapse animation finishes.
     pub fn afterFrame(ime: *Ime) void {
         if (ime.hidden) return;
@@ -548,6 +581,10 @@ pub const Ime = struct {
 
     pub fn sync(ime: *Ime) void {
         const k = &ime.shell.kimpanel;
+        if (!k.overlay_enabled) {
+            ime.hide();
+            return;
+        }
         const visible = k.hasVisibleContent();
         if (!visible) {
             ime.hide();
@@ -610,11 +647,13 @@ pub const Ime = struct {
         const k = &ime.shell.kimpanel;
         const surf_w: u32 = if (ime.surface) |s| s.width else 0;
         const surf_h: u32 = if (ime.surface) |s| s.height else 0;
+        const drv: comp_api.DriverId = @as(comp_api.DriverId, ime.shell.comp.driver);
         w.print(
-            "ime visible={} expanded={} surface={} surf={d}x{d} candidates={d} cursor={d} " ++
-                "target={d:.1},{d:.1} size={d:.0}x{d:.0} anim_pos={} anim_size={} owned={} " ++
-                "slimmed={}\n",
+            "ime overlay={} caret_ipc={} visible={} expanded={} surface={} surf={d}x{d} " ++
+                "candidates={d} cursor={d} target={d:.1},{d:.1} size={d:.0}x{d:.0} " ++
+                "anim_pos={} anim_size={} owned={} slimmed={}\n",
             .{
+                k.overlay_enabled,      comp_api.imeCaretIpc(drv),
                 !ime.hidden,            ime.expanded,             ime.surface != null,
                 surf_w,                 surf_h,                   k.candidateCount(),
                 ime.grid_cursor,        ime.pos_spring.target[0], ime.pos_spring.target[1],
@@ -639,6 +678,37 @@ pub const Ime = struct {
             w.writeAll("ok\n") catch {};
         } else if (eql(u8, sub, "indicator")) {
             ime.shell.ime_switch.command(it.rest(), w);
+        } else if (eql(u8, sub, "overlay")) {
+            const mode = it.next() orelse "state";
+            if (eql(u8, mode, "on")) {
+                const rep = ime.shell.checkImeOverlayPrereqs();
+                if (!rep.canEnableManually()) {
+                    w.print("error: missing prerequisite ({s})\n", .{@tagName(rep.issue)}) catch {};
+                    return;
+                }
+                ime.shell.config.setKey("ime", "overlay", "true");
+                ime.shell.syncImeOverlay();
+            } else if (eql(u8, mode, "off")) {
+                ime.shell.config.setKey("ime", "overlay", "false");
+                ime.shell.syncImeOverlay();
+            } else if (eql(u8, mode, "auto")) {
+                if (ime.shell.config.save("ime", "overlay", null)) ime.shell.config.reload();
+                ime.shell.syncImeOverlay();
+            } else if (!eql(u8, mode, "state")) {
+                w.writeAll("error: usage: ime overlay [state|on|off|auto]\n") catch {};
+                return;
+            }
+            const rep = ime.shell.checkImeOverlayPrereqs();
+            w.print(
+                "ok overlay={} compositor={s} supported={} caret_patch={} issue={s}\n",
+                .{
+                    ime.shell.kimpanel.overlay_enabled,
+                    @tagName(rep.driver),
+                    rep.compositor_supported,
+                    rep.caret_patch_ready,
+                    @tagName(rep.issue),
+                },
+            ) catch {};
         } else if (eql(u8, sub, "slim")) {
             const ok = kim_mod.writeSlimFcitxConfig(null);
             if (!ok) {
@@ -653,7 +723,8 @@ pub const Ime = struct {
             }
             w.print("ok slimmed={}\n", .{kim_mod.isFcitxConfigSlimmed(null)}) catch {};
         } else {
-            const usage = "error: usage: ime [state|hide|toggle-grid|indicator|slim [--restart]]\n";
+            const usage =
+                "error: usage: ime [state|hide|toggle-grid|overlay|indicator|slim [--restart]]\n";
             w.writeAll(usage) catch {};
         }
     }
@@ -703,7 +774,7 @@ pub const Ime = struct {
         ime.last_input_i32 = q;
         ime.last_input_pill = detached;
         if (detached) {
-            const lay = skin.computeLayout(r, true, true, header_h, ime.header_pill_w);
+            const lay = skin.computeLayout(r, true, true, headerH(), ime.header_pill_w);
             s.setInput(&.{ lay.hdr_box, lay.body_box });
         } else {
             s.setInput(&.{r});
@@ -729,7 +800,9 @@ pub const Ime = struct {
         const same_window = ime.isSameWindow(active);
         const was_hidden = ime.hidden;
 
-        const warp_pos = shouldWarp(ime.shown, was_hidden, now_ns, ime.hidden_since_ns, same_output, same_window);
+        const warp_pos = shouldWarp(
+            ime.shown, was_hidden, now_ns, ime.hidden_since_ns, same_output, same_window,
+        );
         // Flipping between below-caret and above-caret warps vertical anchor straight
         // to the caret side so an expanded panel grows away from the cursor rather
         // than dragging across the input line.
@@ -886,45 +959,48 @@ pub const Ime = struct {
         ime.show_header = has_header;
 
         var header_need_w: f32 = 0;
-        if (preedit.len > 0) header_need_w += @min(420, t.width(preedit, preedit_font, .medium, sc));
-        if (aux.len > 0) {
-            if (preedit.len > 0) header_need_w += 10;
-            header_need_w += @min(220, t.width(aux, aux_font, .regular, sc));
+        if (preedit.len > 0) {
+            header_need_w += @min(sz(420), t.width(preedit, preeditFont(), .medium, sc));
         }
-        if (has_header) header_need_w += 100; // paging + Tab toggle pill
+        if (aux.len > 0) {
+            if (preedit.len > 0) header_need_w += sz(10);
+            header_need_w += @min(sz(220), t.width(aux, auxFont(), .regular, sc));
+        }
+        if (has_header) header_need_w += sz(100); // paging + Tab toggle pill
 
         const px = skin.padX();
         const py = skin.padY();
+        const ig = itemGap();
         const detached_pill = theme.ime_shape == .pill and has_header and count > 0;
         const max_panel_w = @max(@as(f32, 320), out_w - 2 * edge_pad);
-        ime.header_pill_w = @min(max_panel_w, @max(144, header_need_w + 26));
+        ime.header_pill_w = @min(max_panel_w, @max(sz(144), header_need_w + sz(26)));
 
         if (ime.expanded and count > 0) {
             const dims = computeGridDims(count, ime.grid_cursor);
-            var max_cw: f32 = 44;
+            var max_cw: f32 = sz(44);
             const end = dims.page_start + dims.page_len;
             for (dims.page_start..end) |i| {
-                const w = t.width(k.candidateText(i), cand_font, .regular, sc);
+                const w = t.width(k.candidateText(i), candFont(), .regular, sc);
                 if (w > max_cw) max_cw = w;
             }
-            const raw_cell_w = std.math.clamp(max_cw + 38, 86, 172);
+            const raw_cell_w = std.math.clamp(max_cw + sz(38), sz(86), sz(172));
             const cols_f: f32 = @floatFromInt(dims.cols);
-            const gaps_w: f32 = @as(f32, @floatFromInt(dims.cols - 1)) * item_gap;
+            const gaps_w: f32 = @as(f32, @floatFromInt(dims.cols - 1)) * ig;
             const avail_cell = @max(@as(f32, 64), (max_panel_w - 2 * px - gaps_w) / cols_f);
             ime.cell_w = @min(raw_cell_w, avail_cell);
 
             const grid_w = cols_f * ime.cell_w + gaps_w;
             const rows_f: f32 = @floatFromInt(@max(@as(usize, 1), dims.rows));
-            const row_gaps = @as(f32, @floatFromInt(@max(@as(usize, 1), dims.rows) - 1)) * item_gap;
-            const grid_h = rows_f * cell_h + row_gaps;
+            const row_gaps = @as(f32, @floatFromInt(@max(@as(usize, 1), dims.rows) - 1)) * ig;
+            const grid_h = rows_f * cellH() + row_gaps;
 
-            const min_w: f32 = if (dims.cols <= 3) 292 else 420;
+            const min_w: f32 = if (dims.cols <= 3) sz(292) else sz(420);
             const need_w = @max(header_need_w, grid_w) + 2 * px;
             ime.panel_size[0] = @min(max_panel_w, @max(min_w, need_w));
             ime.panel_size[1] = if (detached_pill)
-                skin.pill_hdr_h + skin.pill_island_gap + 2 * py + grid_h
+                skin.pillHdrH() + skin.pillGap() + 2 * py + grid_h
             else
-                2 * py + header_h + skin.headerGap(true) + grid_h;
+                2 * py + headerH() + skin.headerGap(true) + grid_h;
             return;
         }
 
@@ -935,27 +1011,29 @@ pub const Ime = struct {
             for (0..win.len) |slot| {
                 const idx = win.start + slot;
                 const tw = std.math.clamp(
-                    t.width(k.candidateText(idx), cand_font, .regular, sc), 18, 200,
+                    t.width(k.candidateText(idx), candFont(), .regular, sc),
+                    sz(18),
+                    sz(200),
                 );
-                const badge_w: f32 = if (idx >= 9) 24 else 18;
-                const iw = badge_w + 5 + tw + 14;
+                const badge_w: f32 = if (idx >= 9) sz(24) else sz(18);
+                const iw = badge_w + sz(5) + tw + sz(14);
                 row_w += iw;
-                if (slot + 1 < win.len) row_w += item_gap;
+                if (slot + 1 < win.len) row_w += ig;
             }
             if (!has_header) {
-                row_w += 94; // inline controls (< > Tab) when header omitted
+                row_w += sz(94); // inline controls (< > Tab) when header omitted
             }
         }
         const need_w = @max(header_need_w, row_w) + 2 * px;
-        ime.panel_size[0] = @min(max_panel_w, @max(140, need_w));
+        ime.panel_size[0] = @min(max_panel_w, @max(sz(140), need_w));
         var h: f32 = 2 * py;
         if (detached_pill) {
-            h = skin.pill_hdr_h + skin.pill_island_gap + 2 * py + item_h;
+            h = skin.pillHdrH() + skin.pillGap() + 2 * py + itemH();
         } else {
-            if (has_header) h += header_h + skin.headerGap(win.len > 0);
-            if (win.len > 0) h += item_h;
+            if (has_header) h += headerH() + skin.headerGap(win.len > 0);
+            if (win.len > 0) h += itemH();
         }
-        ime.panel_size[1] = @max(42, h);
+        ime.panel_size[1] = @max(sz(42), h);
     }
 
     const Placement = struct {
@@ -969,29 +1047,7 @@ pub const Ime = struct {
     fn resolveOutputAndCaret(ime: *Ime) ?Placement {
         const sh = ime.shell;
         const k = &sh.kimpanel;
-        const hc = sh.comp.ime_cursor;
-        const pt: ?[4]f32 = if (hc.valid and hc.exact)
-            .{ @floatFromInt(hc.x), @floatFromInt(hc.y), @floatFromInt(hc.w), @floatFromInt(hc.h) }
-        else if (k.spot.valid and !k.spot.relative)
-            .{
-                @floatFromInt(k.spot.x), @floatFromInt(k.spot.y),
-                @floatFromInt(k.spot.w), @floatFromInt(k.spot.h),
-            }
-        else if (k.spot.valid and sh.comp.snapshot.activeClient() != null) blk: {
-            const cl = sh.comp.snapshot.activeClient().?;
-            break :blk .{
-                @floatFromInt(cl.at[0] + k.spot.x), @floatFromInt(cl.at[1] + k.spot.y),
-                @floatFromInt(k.spot.w),            @floatFromInt(k.spot.h),
-            };
-        } else if (hc.valid)
-            .{ @floatFromInt(hc.x + 24), @floatFromInt(hc.y + @max(@as(i32, 0), hc.h - 56)), 0, 0 }
-        else if (sh.comp.snapshot.activeClient()) |cl|
-            .{
-                @floatFromInt(cl.at[0] + 24),
-                @floatFromInt(cl.at[1] + @max(@as(i64, 0), cl.size[1] - 56)), 0, 0,
-            }
-        else
-            null;
+        const pt = resolveCaretPoint(sh.comp.ime_cursor, k.spot, sh.comp.snapshot.activeClient());
         const o = (if (pt) |p| outputForPoint(sh, p[0], p[1]) else pickFallbackOutput(sh)) orelse
             return null;
         const box = outputLogicalBox(sh, o);
@@ -1006,6 +1062,55 @@ pub const Ime = struct {
                 .{ box.w * 0.4, box.h * 0.72, 0, 0 },
         };
     }
+
+/// Resolve the global logical caret or window-fallback anchor box.
+/// Zero-sized clients indicate drivers without window geometry and are ignored
+/// so placement falls back to the focused output rather than corner (0, 0).
+pub fn resolveCaretPoint(
+    hc: comp_api.ImeCursor,
+    spot: kim_mod.SpotRect,
+    active: ?comp_api.Client,
+) ?[4]f32 {
+    const sized_client: ?comp_api.Client = if (active) |cl|
+        if (cl.size[0] > 0 and cl.size[1] > 0) cl else null
+    else
+        null;
+    if (hc.valid and hc.exact) return .{
+        @floatFromInt(hc.x), @floatFromInt(hc.y), @floatFromInt(hc.w), @floatFromInt(hc.h),
+    };
+    if (spot.valid and !spot.relative) return .{
+        @floatFromInt(spot.x), @floatFromInt(spot.y), @floatFromInt(spot.w), @floatFromInt(spot.h),
+    };
+    if (spot.valid and sized_client != null) {
+        const cl = sized_client.?;
+        return .{
+            @floatFromInt(cl.at[0] + spot.x),
+            @floatFromInt(cl.at[1] + spot.y),
+            @floatFromInt(spot.w),
+            @floatFromInt(spot.h),
+        };
+    }
+    if (spot.valid and hc.valid) return .{
+        @floatFromInt(hc.x + spot.x),
+        @floatFromInt(hc.y + spot.y),
+        @floatFromInt(spot.w),
+        @floatFromInt(spot.h),
+    };
+    if (hc.valid) return .{
+        @floatFromInt(hc.x + 24),
+        @floatFromInt(hc.y + @max(@as(i32, 0), hc.h - 56)),
+        0,
+        0,
+    };
+    if (sized_client) |cl|
+        return .{
+            @floatFromInt(cl.at[0] + 24),
+            @floatFromInt(cl.at[1] + @max(@as(i64, 0), cl.size[1] - 56)),
+            0,
+            0,
+        };
+    return null;
+}
 
     pub fn handleAction(ime: *Ime, action: []const u8) bool {
         const k = &ime.shell.kimpanel;
@@ -1192,7 +1297,9 @@ fn build(context: *anyopaque, ui: *Ui) void {
     }
 
     const has_lookup = k.hasVisibleLookup();
-    const lay = skin.computeLayout(panel, ime.show_header, has_lookup, header_h, ime.header_pill_w);
+    const lay = skin.computeLayout(
+        panel, ime.show_header, has_lookup, headerH(), ime.header_pill_w,
+    );
     ui.push(tag_root, .{});
     skin.drawChrome(ui, panel, lay, ime.expanded);
 
@@ -1212,7 +1319,7 @@ fn build(context: *anyopaque, ui: *Ui) void {
         } else {
             const row_r: Rect = .{
                 .x = lay.body_inner.x, .y = lay.body_inner.y,
-                .w = lay.body_inner.w, .h = item_h,
+                .w = lay.body_inner.w, .h = itemH(),
             };
             buildCollapsedRow(ime, ui, row_r, !ime.show_header, glide_sel);
         }
@@ -1230,12 +1337,13 @@ fn build(context: *anyopaque, ui: *Ui) void {
 fn buildControls(ime: *Ime, ui: *Ui, right_edge: f32, y: f32, h: f32) f32 {
     const k = &ime.shell.kimpanel;
     const count = k.candidateCount();
-    const btn_h: f32 = 22;
+    const btn_h: f32 = sz(22);
     const btn_y = y + (h - btn_h) / 2;
     var rx = right_edge;
+    const ico = sz(12);
 
     if (count > 0) {
-        const pill_w: f32 = if (ime.expanded) 40 else 44;
+        const pill_w: f32 = if (ime.expanded) sz(40) else sz(44);
         rx -= pill_w;
         const pill_r: Rect = .{ .x = rx, .y = btn_y, .w = pill_w, .h = btn_h };
         const hovered = ui.hover == id_expand;
@@ -1248,36 +1356,58 @@ fn buildControls(ime: *Ime, ui: *Ui, right_edge: f32, y: f32, h: f32) f32 {
         const ctl_r = skin.controlRadius(btn_h);
         const edge = if (ime.expanded) theme.alpha(theme.accent, 0.55) else theme.outline;
         ui.boxEdge(id_expand | 0x8000_0000, pill_r, ctl_r, fill, edge);
-        ui.icon(.{ .x = pill_r.x + 6, .y = pill_r.y + 5, .w = 12, .h = 12 }, .grid, if (ime.expanded) theme.accent else theme.text_secondary);
+        const icon_col = if (ime.expanded) theme.accent else theme.text_secondary;
+        ui.icon(.{
+            .x = pill_r.x + sz(6), .y = pill_r.y + (btn_h - ico) / 2, .w = ico, .h = ico,
+        }, .grid, icon_col);
         if (ime.expanded) {
-            ui.icon(.{ .x = pill_r.x + 22, .y = pill_r.y + 5.5, .w = 11, .h = 11 }, .chevron_up, theme.accent);
+            const chev = sz(11);
+            ui.icon(.{
+                .x = pill_r.x + sz(22), .y = pill_r.y + (btn_h - chev) / 2, .w = chev, .h = chev,
+            }, .chevron_up, theme.accent);
         } else {
-            const label = if (count > collapsed_max) ui.fmt("+{d}", .{count - collapsed_max}) else "Tab";
-            ui.label(.{ .x = pill_r.x + 20, .y = pill_r.y, .w = pill_w - 23, .h = btn_h }, label, 10.5, theme.text_secondary, .medium, .center);
+            const label = if (count > collapsed_max)
+                ui.fmt("+{d}", .{count - collapsed_max})
+            else
+                "Tab";
+            ui.label(
+                .{ .x = pill_r.x + sz(20), .y = pill_r.y, .w = pill_w - sz(23), .h = btn_h },
+                label,
+                10.5 * theme.ime_scale,
+                theme.text_secondary,
+                .medium,
+                .center,
+            );
         }
         ui.hit(pill_r, id_expand);
-        rx -= 4;
+        rx -= sz(4);
     }
 
     const ctl_r = skin.controlRadius(btn_h);
-    const ch_w: f32 = 18;
+    const ch_w: f32 = sz(18);
     rx -= ch_w;
     const next_r: Rect = .{ .x = rx, .y = btn_y, .w = ch_w, .h = btn_h };
     if (k.has_next) {
         _ = ui.button(id_next, next_r, ctl_r);
     }
-    const next_col = if (k.has_next) theme.text_primary else theme.alpha(theme.text_tertiary, 0.45);
-    ui.icon(ui_mod.centered(next_r, 12, 12), .chevron_right, next_col);
+    const next_col = if (k.has_next)
+        theme.text_primary
+    else
+        theme.alpha(theme.text_tertiary, 0.45);
+    ui.icon(ui_mod.centered(next_r, ico, ico), .chevron_right, next_col);
 
-    rx -= ch_w + 2;
+    rx -= ch_w + sz(2);
     const prev_r: Rect = .{ .x = rx, .y = btn_y, .w = ch_w, .h = btn_h };
     if (k.has_prev) {
         _ = ui.button(id_prev, prev_r, ctl_r);
     }
-    const prev_col = if (k.has_prev) theme.text_primary else theme.alpha(theme.text_tertiary, 0.45);
-    ui.icon(ui_mod.centered(prev_r, 12, 12), .chevron_left, prev_col);
+    const prev_col = if (k.has_prev)
+        theme.text_primary
+    else
+        theme.alpha(theme.text_tertiary, 0.45);
+    ui.icon(ui_mod.centered(prev_r, ico, ico), .chevron_left, prev_col);
 
-    return rx - 6;
+    return rx - sz(6);
 }
 
 fn buildHeader(ime: *Ime, ui: *Ui, r: Rect) void {
@@ -1287,28 +1417,47 @@ fn buildHeader(ime: *Ime, ui: *Ui, r: Rect) void {
 
     const preedit = if (k.show_preedit) k.preeditText() else "";
     const aux = if (k.show_aux) k.auxText() else "";
+    const pf = preeditFont();
+    const af = auxFont();
 
     var x = r.x + 2;
     if (preedit.len > 0 and text_max_w > 16) {
-        const pw = @min(text_max_w, ui.textWidth(preedit, preedit_font, .medium));
-        ui.fitted(.{ .x = x, .y = r.y, .w = pw + 2, .h = r.h }, preedit, preedit_font, theme.text_primary, .medium, .start);
+        const pw = @min(text_max_w, ui.textWidth(preedit, pf, .medium));
+        ui.fitted(
+            .{ .x = x, .y = r.y, .w = pw + 2, .h = r.h },
+            preedit,
+            pf,
+            theme.text_primary,
+            .medium,
+            .start,
+        );
         if (k.preedit_caret >= 0) {
             const caret_bytes: usize = @min(preedit.len, @as(usize, @intCast(k.preedit_caret)));
-            const cx = x + @min(pw, ui.textWidth(preedit[0..caret_bytes], preedit_font, .medium));
-            ui.box(0, .{ .x = ui.snap(cx), .y = r.y + 5, .w = 1.5, .h = r.h - 10 }, 0.75, theme.accent);
+            const cx = x + @min(pw, ui.textWidth(preedit[0..caret_bytes], pf, .medium));
+            const cr: Rect = .{
+                .x = ui.snap(cx), .y = r.y + sz(5), .w = 1.5, .h = r.h - sz(10),
+            };
+            ui.box(0, cr, 0.75, theme.accent);
         }
-        x += pw + 10;
+        x += pw + sz(10);
     }
 
     const rem_w = @max(@as(f32, 0), text_end_x - x);
     if (aux.len > 0 and rem_w > 16) {
-        ui.fitted(.{ .x = x, .y = r.y, .w = rem_w, .h = r.h }, aux, aux_font, theme.text_secondary, .regular, .start);
+        ui.fitted(
+            .{ .x = x, .y = r.y, .w = rem_w, .h = r.h },
+            aux,
+            af,
+            theme.text_secondary,
+            .regular,
+            .start,
+        );
     } else if (preedit.len == 0 and aux.len == 0 and ime.expanded and rem_w > 32) {
         const dims = computeGridDims(k.candidateCount(), ime.grid_cursor);
         ui.fitted(
             .{ .x = x, .y = r.y, .w = rem_w, .h = r.h },
             i18n.fmt(ui, "surfaces.ime.hint", .{dims.page_len}),
-            aux_font,
+            af,
             theme.text_secondary,
             .regular,
             .start,
@@ -1320,10 +1469,21 @@ fn drawSelectionPill(ui: *Ui, r: Rect, glide: bool) void {
     skin.drawSelection(ui, tag_select, r, glide);
 }
 
-fn buildCollapsedRow(ime: *Ime, ui: *Ui, r: Rect, inline_controls: bool, glide_sel: bool) void {
+fn buildCollapsedRow(
+    ime: *Ime,
+    ui: *Ui,
+    r: Rect,
+    inline_controls: bool,
+    glide_sel: bool,
+) void {
     const k = &ime.shell.kimpanel;
     const win = computeCollapsedWindow(k.candidateCount(), ime.grid_cursor);
-    const limit_x = if (inline_controls) buildControls(ime, ui, r.x + r.w, r.y, r.h) else r.x + r.w;
+    const limit_x = if (inline_controls)
+        buildControls(ime, ui, r.x + r.w, r.y, r.h)
+    else
+        r.x + r.w;
+    const ig = itemGap();
+    const cf = candFont();
 
     var rects: [collapsed_max]Rect = undefined;
     var n_drawn: usize = 0;
@@ -1331,13 +1491,13 @@ fn buildCollapsedRow(ime: *Ime, ui: *Ui, r: Rect, inline_controls: bool, glide_s
     for (0..win.len) |slot| {
         const idx = win.start + slot;
         const word = k.candidateText(idx);
-        const tw = std.math.clamp(ui.textWidth(word, cand_font, .regular), 18, 200);
-        const badge_w: f32 = if (idx >= 9) 24 else 18;
-        const iw = badge_w + 5 + tw + 14;
+        const tw = std.math.clamp(ui.textWidth(word, cf, .regular), sz(18), sz(200));
+        const badge_w: f32 = if (idx >= 9) sz(24) else sz(18);
+        const iw = badge_w + sz(5) + tw + sz(14);
         if (x + iw > limit_x + 1) break;
         rects[slot] = .{ .x = ui.snap(x), .y = r.y, .w = ui.snap(iw), .h = r.h };
         n_drawn += 1;
-        x += iw + item_gap;
+        x += iw + ig;
     }
 
     // Pass 1: sliding selection highlight under badges/labels.
@@ -1358,7 +1518,8 @@ fn buildCollapsedRow(ime: *Ime, ui: *Ui, r: Rect, inline_controls: bool, glide_s
     for (0..n_drawn) |slot| {
         const idx = win.start + slot;
         const ir = rects[slot];
-        drawCandidateContent(ui, ir, idx, idx + 1, k.candidateText(idx), idx == ime.grid_cursor, true);
+        const txt = k.candidateText(idx);
+        drawCandidateContent(ui, ir, idx, idx + 1, txt, idx == ime.grid_cursor, true);
     }
 }
 
@@ -1366,16 +1527,23 @@ fn buildGrid(ime: *Ime, ui: *Ui, r: Rect, glide_sel: bool) void {
     const k = &ime.shell.kimpanel;
     const total = k.candidateCount();
     const dims = computeGridDims(total, ime.grid_cursor);
-    const active_row = if (total > 9) (@min(ime.grid_cursor, total - 1) - dims.page_start) / dims.cols else 0;
+    const active_row = if (total > 9)
+        (@min(ime.grid_cursor, total - 1) - dims.page_start) / dims.cols
+    else
+        0;
+    const ig = itemGap();
+    const ch = cellH();
 
     // Pass 1: backgrounds + gliding selection box.
     for (0..dims.page_len) |offset| {
         const idx = dims.page_start + offset;
         const row = offset / dims.cols;
         const col = offset % dims.cols;
-        const cx = r.x + @as(f32, @floatFromInt(col)) * (ime.cell_w + item_gap);
-        const cy = r.y + @as(f32, @floatFromInt(row)) * (cell_h + item_gap);
-        const cell_r: Rect = .{ .x = ui.snap(cx), .y = ui.snap(cy), .w = ui.snap(ime.cell_w), .h = cell_h };
+        const cx = r.x + @as(f32, @floatFromInt(col)) * (ime.cell_w + ig);
+        const cy = r.y + @as(f32, @floatFromInt(row)) * (ch + ig);
+        const cell_r: Rect = .{
+            .x = ui.snap(cx), .y = ui.snap(cy), .w = ui.snap(ime.cell_w), .h = ch,
+        };
         const id = id_cand_base + @as(u32, @intCast(idx));
         if (idx == ime.grid_cursor) {
             drawSelectionPill(ui, cell_r, glide_sel);
@@ -1390,12 +1558,15 @@ fn buildGrid(ime: *Ime, ui: *Ui, r: Rect, glide_sel: bool) void {
         const idx = dims.page_start + offset;
         const row = offset / dims.cols;
         const col = offset % dims.cols;
-        const cx = r.x + @as(f32, @floatFromInt(col)) * (ime.cell_w + item_gap);
-        const cy = r.y + @as(f32, @floatFromInt(row)) * (cell_h + item_gap);
-        const cell_r: Rect = .{ .x = ui.snap(cx), .y = ui.snap(cy), .w = ui.snap(ime.cell_w), .h = cell_h };
+        const cx = r.x + @as(f32, @floatFromInt(col)) * (ime.cell_w + ig);
+        const cy = r.y + @as(f32, @floatFromInt(row)) * (ch + ig);
+        const cell_r: Rect = .{
+            .x = ui.snap(cx), .y = ui.snap(cy), .w = ui.snap(ime.cell_w), .h = ch,
+        };
         const key_active = total <= 9 or row == active_row;
         const badge_num = if (total <= 9) idx + 1 else col + 1;
-        drawCandidateContent(ui, cell_r, idx, badge_num, k.candidateText(idx), idx == ime.grid_cursor, key_active);
+        const sel = idx == ime.grid_cursor;
+        drawCandidateContent(ui, cell_r, idx, badge_num, k.candidateText(idx), sel, key_active);
     }
 }
 
@@ -1409,8 +1580,11 @@ fn drawCandidateContent(
     key_active: bool,
 ) void {
     const id = id_cand_base + @as(u32, @intCast(idx));
-    const badge_w: f32 = if (badge_num >= 10) 24 else 18;
-    const badge_r: Rect = .{ .x = r.x + 6, .y = r.y + (r.h - 18) / 2, .w = badge_w, .h = 18 };
+    const badge_h = sz(18);
+    const badge_w: f32 = if (badge_num >= 10) sz(24) else badge_h;
+    const badge_r: Rect = .{
+        .x = r.x + sz(6), .y = r.y + (r.h - badge_h) / 2, .w = badge_w, .h = badge_h,
+    };
     const badge_fg = if (selected)
         theme.on_accent
     else if (key_active)
@@ -1420,11 +1594,18 @@ fn drawCandidateContent(
 
     skin.drawBadge(ui, badge_r, selected, key_active);
     const num_s = ui.fmt("{d}", .{badge_num});
-    ui.label(badge_r, num_s, badge_font, badge_fg, if (selected) .bold else .medium, .center);
+    ui.label(badge_r, num_s, badgeFont(), badge_fg, if (selected) .bold else .medium, .center);
 
-    const tx = badge_r.x + badge_r.w + 6;
-    const tw = @max(@as(f32, 0), r.x + r.w - 6 - tx);
-    ui.fitted(.{ .x = tx, .y = r.y, .w = tw, .h = r.h }, word, cand_font, theme.text_primary, if (selected) .medium else .regular, .start);
+    const tx = badge_r.x + badge_r.w + sz(6);
+    const tw = @max(@as(f32, 0), r.x + r.w - sz(6) - tx);
+    ui.fitted(
+        .{ .x = tx, .y = r.y, .w = tw, .h = r.h },
+        word,
+        candFont(),
+        theme.text_primary,
+        if (selected) .medium else .regular,
+        .start,
+    );
     ui.hit(r, id);
 }
 
@@ -1646,4 +1827,48 @@ test "warp decision, physical pixel split, and bucketed surface sizing" {
     try std.testing.expectEqual(b4, b5);
     const b6 = computeSurfaceBucket(290, 96, b4.width, b4.height, false);
     try std.testing.expectEqual(b1, b6);
+}
+
+test "resolveCaretPoint ignores zero-sized clients and honors sized window bounds" {
+    const empty_cl: comp_api.Client = .{ .address = "1", .at = .{ 0, 0 }, .size = .{ 0, 0 } };
+    const sized_cl: comp_api.Client = .{
+        .address = "2", .at = .{ 120, 80 }, .size = .{ 900, 600 },
+    };
+    const rel_spot: kim_mod.SpotRect = .{
+        .x = 40, .y = 30, .w = 2, .h = 18, .valid = true, .relative = true,
+    };
+
+    try std.testing.expectEqual(
+        @as(?[4]f32, null), Ime.resolveCaretPoint(.{}, .{}, empty_cl),
+    );
+    try std.testing.expectEqual(
+        @as(?[4]f32, null), Ime.resolveCaretPoint(.{}, rel_spot, empty_cl),
+    );
+
+    try std.testing.expectEqual(
+        @as(?[4]f32, .{ 160, 110, 2, 18 }),
+        Ime.resolveCaretPoint(.{}, rel_spot, sized_cl),
+    );
+    const surf_hc: comp_api.ImeCursor = .{
+        .valid = true, .exact = false, .x = 300, .y = 200, .w = 800, .h = 600,
+    };
+    try std.testing.expectEqual(
+        @as(?[4]f32, .{ 340, 230, 2, 18 }),
+        Ime.resolveCaretPoint(surf_hc, rel_spot, empty_cl),
+    );
+    try std.testing.expectEqual(
+        @as(?[4]f32, .{ 144, 624, 0, 0 }),
+        Ime.resolveCaretPoint(.{}, .{}, sized_cl),
+    );
+}
+
+test "ime_scale scales geometry and typography proportionally" {
+    const prev = theme.ime_scale;
+    defer theme.applyImeScale(prev);
+    theme.applyImeScale(1.0);
+    const base_h = itemH();
+    const base_font = candFont();
+    theme.applyImeScale(1.5);
+    try std.testing.expectApproxEqAbs(base_h * 1.5, itemH(), 1e-4);
+    try std.testing.expectApproxEqAbs(base_font * 1.5, candFont(), 1e-4);
 }

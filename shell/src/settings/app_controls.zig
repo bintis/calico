@@ -49,6 +49,8 @@ pub fn clickControl(a: *App, ctrl: Control, cfg: config.Config) void {
         .{ Control.audio_osd, "sound", "osd_enabled", false },
         .{ Control.ime_osd, "ime", "osd_enabled", false },
         .{ Control.sysmon_usage_bars, "resources", "usage_bars", false },
+        .{ Control.res_show_gpu, "resources", "show_gpu", false },
+        .{ Control.res_show_vram, "resources", "show_vram", false },
         .{ Control.hypr_preserve_split, "hyprland", "preserve_split", true },
         .{ Control.hypr_scroll_single, "hyprland", "scroll_single_full", true },
         .{ Control.hypr_snap, "hyprland", "snap", true },
@@ -268,9 +270,17 @@ pub fn clickControl(a: *App, ctrl: Control, cfg: config.Config) void {
             std.mem.trim(u8, a.edit_buf[0..a.edit_len], " \t"),
         ),
         .ime_slim => {
-            if (kimpanel_mod.writeSlimFcitxConfig(null)) {
-                var buf: [128]u8 = undefined;
-                _ = control.send(a.socket_path, "ime slim", &buf) catch {};
+            const was_slim = kimpanel_mod.isFcitxConfigSlimmed(null);
+            const ok = if (was_slim)
+                kimpanel_mod.clearSlimFcitxConfig(null)
+            else
+                kimpanel_mod.writeSlimFcitxConfig(null);
+            if (ok) {
+                if (!was_slim) {
+                    var buf: [128]u8 = undefined;
+                    _ = control.send(a.socket_path, "ime slim", &buf) catch {};
+                }
+                pages_ime.refreshPrereq(a);
                 a.status.set(i18n.t("settings.app.fcitx_written"));
             } else a.status.set(i18n.t("settings.app.fcitx_failed"));
         },

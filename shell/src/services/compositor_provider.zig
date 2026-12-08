@@ -20,5 +20,6 @@ pub fn sync(sh: *@import("../shell.zig").Shell) void {
     sh.comp.call(.deinit, .{});
     if (want == .none) sh.comp = .{} else sh.comp.init(sh.gpa, &sh.loop);
     sh.comp.changed = true;
+    if (sh.bus.connected()) sh.syncImeOverlay();
     if (sh.comp.available and sh.options.exit_after_ms == 0) sh.config.syncHyprLua();
 }

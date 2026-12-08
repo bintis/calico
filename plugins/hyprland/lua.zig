@@ -124,8 +124,7 @@ pub fn renderLuaWithExe(
         \\        }},
         \\    }},
         \\    animations = {{
-        \\        enabled      = {},
-        \\        ime_popup_ms = 180,
+        \\        enabled = {},
         \\    }},
         \\    input = {{
         \\        follow_mouse   = {d},
@@ -172,10 +171,44 @@ pub fn renderLuaWithExe(
         h.touchpad_natural_scroll,
         !h.cursor_follows_focus,
     });
+    try w.writeAll(
+        \\if hl.get_config then
+        \\    local ok_ime, v_ime = pcall(hl.get_config, "animations.ime_popup_ms")
+        \\    if ok_ime and v_ime ~= nil then
+        \\        hl.config({{ animations = {{ ime_popup_ms = 180 }} }})
+        \\    end
+        \\end
+        \\if hl.plugin and hl.plugin.load and not hl.plugin["hypr-ime-cursor"] and
+        ++ " (not hl.get_config or not pcall(hl.get_config, \"animations.ime_popup_ms\")) then\n" ++
+        \\    for _, p in ipairs({{
+        \\        "/usr/lib/libhypr-ime-cursor.so",
+        \\        "/usr/lib/hyprland/libhypr-ime-cursor.so",
+        \\        "/usr/local/lib/libhypr-ime-cursor.so",
+        \\    }}) do
+        \\        local f = io.open(p, "rb")
+        \\        if f then f:close(); pcall(hl.plugin.load, p); break end
+        \\    end
+        \\end
+        \\
+    );
     try writeCursorEnv(w, cfg.appearance);
 
     const spd: f64 = switch (h.anim_speed) { .fast => 1.20, .normal => 1.60, .calm => 2.00 };
     const fs: f64 = @min(1.50, spd * 0.88);
+    // Define curves when absent (stock Hyprland configs without /etc/xdg/calico/hyprland.lua).
+    try w.writeAll(
+        \\if hl.curve then
+        \\    pcall(hl.curve, "easeOutQuint", { type = "bezier",
+        ++ " points = { {0.23, 1}, {0.32, 1} } })\n" ++
+        \\    pcall(hl.curve, "linear",       { type = "bezier",
+        ++ " points = { {0, 0},    {1, 1}    } })\n" ++
+        \\    pcall(hl.curve, "almostLinear", { type = "bezier",
+        ++ " points = { {0.5, 0.5},{0.75, 1} } })\n" ++
+        \\    pcall(hl.curve, "quick",        { type = "bezier",
+        ++ " points = { {0.15, 0}, {0.1, 1}  } })\n" ++
+        \\end
+        \\
+    );
     try w.print(
         \\for _, l in ipairs({{ "border", "windows", "layers" }}) do
         \\    hl.animation({{ leaf = l, enabled = {}, speed = {d:.2}, bezier = "easeOutQuint" }})
@@ -473,6 +506,7 @@ pub fn syncAndEval(
     var exe_buf: [std.fs.max_path_bytes]u8 = undefined;
     renderLuaWithExe(&w, cfg, primary, selfExe(&exe_buf)) catch return false;
     if (!hook.sync(dir, out_path, w.buffered())) return false;
+    _ = hypr_binds.ensureUserFile(gpa, config_home);
     _ = ensureHook(gpa, config_home);
     if (sock_path.len == 0) return true;
     var eval_buf: [1024]u8 = undefined;
@@ -574,6 +608,11 @@ test "renderLua produces valid Hyprland Lua for scroll, tile and float" {
     try std.testing.expect(std.mem.indexOf(u8, out, "hl.plugin.hymission." ++
         "toggle(\"forceall\")") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "hl.bind(\"SUPER + Tab\"") != null);
+    try std.testing.expect(std.mem.indexOf(
+        u8,
+        out,
+        "pcall(hl.get_config, \"animations.ime_popup_ms\")",
+    ) != null);
 
     cfg.hyprland.genie_effect = false;
     cfg.hyprland.hymission_enabled = false;
@@ -596,6 +635,9 @@ test "renderLua produces valid Hyprland Lua for scroll, tile and float" {
     try std.testing.expect(std.mem.indexOf(u8, out2, "special:minimized") != null);
     try std.testing.expect(std.mem.indexOf(u8, out2, "pcall(hl.unbind, \"SUPER + A\")") != null);
     try std.testing.expect(std.mem.indexOf(u8, out2, "hl.bind(\"SUPER + A\"") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out2, "pcall(hl.curve, \"easeOutQuint\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out2, "pcall(hl.curve, \"almostLinear\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out2, "pcall(hl.curve, \"quick\"") != null);
 }
 
 test "renderLua multi-monitor, workspace rules, dynamic accent and HDMI-SEPARATE preservation" {

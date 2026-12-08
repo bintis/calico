@@ -420,7 +420,7 @@ let
       ln -s "${calicoShell}/bin/calicoctl" "$out/bin/calicoctl"
     ''}
     mkdir -p "$out/lib/fcitx5" "$out/share/fcitx5/addon"
-    ln -s "${fcitx5CalicoGrid}/lib/fcitx5/libryngrid.so" "$out/lib/fcitx5/libryngrid.so"
+    ln -s "${fcitx5CalicoGrid}/lib/fcitx5/libcalicogrid.so" "$out/lib/fcitx5/libcalicogrid.so"
     ln -s "${fcitx5CalicoGrid}/share/fcitx5/addon/calicogrid.conf" "$out/share/fcitx5/addon/calicogrid.conf"
     mkdir -p "$out/share/themes"
     for t in ${materiaTransWal}/share/themes/*; do

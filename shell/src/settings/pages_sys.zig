@@ -68,7 +68,8 @@ pub const CenterState = struct {
         if (std.mem.eql(u8, cur, "off")) return i18n.t("system.center.gpu_off");
         if (std.mem.eql(u8, cur, "auto")) {
             for (cs.gpus[0..cs.gpu_count]) |*g| {
-                if (std.mem.eql(u8, g.driver[0..g.driver_len], "amdgpu")) {
+                const drv = g.driver[0..g.driver_len];
+                if (@import("../center/stats.zig").isSupportedGpuDriver(drv)) {
                     var b: [64]u8 = undefined;
                     return i18n.fmt(ui, "system.center.gpu_auto_named", .{g.label(&b)});
                 }
@@ -580,14 +581,14 @@ pub fn drawSound(a: *App, f: *Form) void {
             const sl_r: Rect = .{ .x = r.x, .y = r.y, .w = r.w - 36, .h = r.h };
             const sid = app_mod.id_stream_slider + @as(u32, @intCast(i));
             a.stream_tracks[i] = widgets.slider(ui, sid, sl_r, norm, ui.fmt("{d}%", .{pct}));
-            const mr: Rect = .{ .x = r.x + r.w - 28, .y = r.y + (r.h - 28) / 2, .w = 28, .h = 28 };
+            const mr: Rect = .{ .x = r.x + r.w - 30, .y = r.y + (r.h - 30) / 2, .w = 30, .h = 30 };
             const bg = if (st.muted) theme.alpha(theme.destructive, 0.22) else theme.card_hover;
             const edge = if (st.muted) theme.alpha(theme.destructive, 0.50) else theme.outline;
             ui.boxEdge(0, mr, theme.r_s, bg, edge);
             _ = ui.button(app_mod.id_stream_mute + @as(u32, @intCast(i)), mr, theme.r_s);
             const mic: ui_mod.Icon = if (st.muted) .volume_mute else .speaker;
             const mcol = if (st.muted) theme.destructive else theme.text_primary;
-            ui.icon(ui_mod.centered(mr, 15, 15), mic, mcol);
+            ui.icon(ui_mod.centered(mr, 18, 18), mic, mcol);
         }
     }
     f.space(24);
@@ -898,6 +899,12 @@ pub fn drawResources(a: *App, f: *Form) void {
     f.space(24);
 
     const rc = a.model.cfg.resources;
+    f.section(i18n.t("system.res.gpu_card"));
+    _ = f.card(2 * widgets.row_h);
+    f.toggleRow(cid(.res_show_gpu), i18n.t("system.res.show_gpu"), "", rc.show_gpu);
+    f.toggleRow(cid(.res_show_vram), i18n.t("system.res.show_vram"), "", rc.show_vram);
+    f.space(24);
+
     const is_cmd = rc.opener == .command;
     f.section(i18n.t("system.res.sysmon"));
     _ = f.card(@as(f32, @floatFromInt(if (is_cmd) @as(usize, 3) else 1)) * widgets.row_h);

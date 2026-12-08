@@ -138,13 +138,65 @@ pub const Gpu = struct {
     }
 };
 
-pub fn gpuReadable(uevent: []const u8, runtime_status: []const u8) bool {
-    if (!std.mem.eql(u8, std.mem.trim(u8, runtime_status, " \n"), "active")) return false;
+pub const NvidiaMetrics = struct {
+    busy: ?f32 = null,
+    vram_used_bytes: ?u64 = null,
+    vram_total_bytes: ?u64 = null,
+    temp: ?f32 = null,
+    power_w: ?f32 = null,
+};
+
+fn parseFloatTrim(raw: []const u8) ?f32 {
+    const s = std.mem.trim(u8, raw, " \t\r\n");
+    if (s.len == 0 or s[0] == '[') return null;
+    return std.fmt.parseFloat(f32, s) catch null;
+}
+
+fn mibToBytes(mib: ?f32) ?u64 {
+    const v = mib orelse return null;
+    return @intFromFloat(@max(0.0, @round(@as(f64, v) * 1024.0 * 1024.0)));
+}
+
+/// Parse CSV row from nvidia-smi (utilization, mem used/total, temp, power).
+pub fn parseNvidiaSmiCsv(csv: []const u8) ?NvidiaMetrics {
+    var lines = std.mem.tokenizeAny(u8, csv, "\r\n");
+    const line = lines.next() orelse return null;
+    var it = std.mem.splitScalar(u8, line, ',');
+    const busy = parseFloatTrim(it.next() orelse return null);
+    const used_mib = parseFloatTrim(it.next() orelse return null);
+    const total_mib = parseFloatTrim(it.next() orelse return null);
+    const temp = parseFloatTrim(it.next() orelse "");
+    const power_w = parseFloatTrim(it.next() orelse "");
+    return .{
+        .busy = if (busy) |b| std.math.clamp(b, 0, 100) else null,
+        .vram_used_bytes = mibToBytes(used_mib),
+        .vram_total_bytes = mibToBytes(total_mib),
+        .temp = temp,
+        .power_w = power_w,
+    };
+}
+
+pub fn isSupportedGpuDriver(driver: []const u8) bool {
+    return std.mem.eql(u8, driver, "amdgpu") or
+        std.mem.eql(u8, driver, "nvidia") or
+        std.mem.eql(u8, driver, "xe") or
+        std.mem.eql(u8, driver, "i915") or
+        std.mem.eql(u8, driver, "nouveau");
+}
+
+pub fn gpuDriverName(uevent: []const u8) []const u8 {
     var lines = std.mem.splitScalar(u8, uevent, '\n');
     while (lines.next()) |line| {
-        if (std.mem.eql(u8, line, "DRIVER=amdgpu")) return true;
+        const clean = std.mem.trimEnd(u8, line, "\r");
+        if (std.mem.startsWith(u8, clean, "DRIVER=")) return clean["DRIVER=".len..];
     }
-    return false;
+    return "";
+}
+
+pub fn gpuReadable(uevent: []const u8, runtime_status: []const u8) bool {
+    const rt = std.mem.trim(u8, runtime_status, " \n\r\t");
+    if (std.mem.eql(u8, rt, "suspended")) return false;
+    return isSupportedGpuDriver(gpuDriverName(uevent));
 }
 
 pub fn cpuTemperature(temp_input: []const u8) ?f32 {
@@ -422,6 +474,29 @@ pub const DrmFdSample = struct {
     gfx_ns: u64 = 0,
 };
 
+fn parseDrmVramKib(line: []const u8) ?u64 {
+    const prefixes = [_][]const u8{
+        "drm-memory-vram:",
+        "drm-resident-vram0:",
+        "drm-total-vram0:",
+    };
+    for (prefixes) |pfx| {
+        if (!std.mem.startsWith(u8, line, pfx)) continue;
+        var it = std.mem.tokenizeAny(u8, line[pfx.len..], " \t\r");
+        const val = std.fmt.parseInt(u64, it.next() orelse return null, 10) catch return null;
+        const unit = it.next() orelse "KiB";
+        return if (std.mem.eql(u8, unit, "MiB"))
+            val *| 1024
+        else if (std.mem.eql(u8, unit, "GiB"))
+            val *| (1024 * 1024)
+        else if (std.mem.eql(u8, unit, "B"))
+            val / 1024
+        else
+            val;
+    }
+    return null;
+}
+
 pub fn parseFdInfoDrm(text: []const u8) DrmFdSample {
     var out: DrmFdSample = .{};
     var lines = std.mem.splitScalar(u8, text, '\n');
@@ -431,16 +506,8 @@ pub fn parseFdInfoDrm(text: []const u8) DrmFdSample {
                 out.client_id = cid;
                 out.has_id = true;
             }
-        } else if (std.mem.startsWith(u8, line, "drm-memory-vram:")) {
-            var it = std.mem.tokenizeAny(u8, line["drm-memory-vram:".len..], " \t\r");
-            const val = std.fmt.parseInt(u64, it.next() orelse continue, 10) catch continue;
-            const unit = it.next() orelse "KiB";
-            out.vram_kib = if (std.mem.eql(u8, unit, "MiB"))
-                val *| 1024
-            else if (std.mem.eql(u8, unit, "B"))
-                val / 1024
-            else
-                val;
+        } else if (parseDrmVramKib(line)) |kib| {
+            out.vram_kib = kib;
         } else if (std.mem.startsWith(u8, line, "drm-engine-gfx:")) {
             var it = std.mem.tokenizeAny(u8, line["drm-engine-gfx:".len..], " \t\r");
             out.gfx_ns = std.fmt.parseInt(u64, it.next() orelse continue, 10) catch 0;
@@ -750,10 +817,22 @@ test "memory from /proc/meminfo" {
     try std.testing.expectApproxEqAbs(@as(f32, 75), m.usedPercent(), 0.01);
 }
 
-test "gpu is read only when active and amdgpu" {
+test "gpu readability supports amdgpu/nvidia/intel and parseNvidiaSmiCsv" {
     try std.testing.expect(gpuReadable("DRIVER=amdgpu\nPCI_ID=1002:15BF\n", "active\n"));
-    try std.testing.expect(!gpuReadable("DRIVER=amdgpu\n", "suspended\n"));
+    try std.testing.expect(gpuReadable("DRIVER=nvidia\nPCI_ID=10DE:2684\n", "active\n"));
+    try std.testing.expect(gpuReadable("DRIVER=xe\nPCI_ID=8086:56A0\n", "active\n"));
+    try std.testing.expect(gpuReadable("DRIVER=i915\nPCI_ID=8086:A7A0\n", ""));
+    try std.testing.expect(!gpuReadable("DRIVER=nvidia\n", "suspended\n"));
     try std.testing.expect(!gpuReadable("DRIVER=vfio-pci\n", "active\n"));
+
+    const nv = parseNvidiaSmiCsv("34, 4096, 16384, 58, 125.5\n").?;
+    try std.testing.expectApproxEqAbs(@as(f32, 34), nv.busy.?, 0.01);
+    try std.testing.expectEqual(@as(u64, 4096 * 1024 * 1024), nv.vram_used_bytes.?);
+    try std.testing.expectEqual(@as(u64, 16384 * 1024 * 1024), nv.vram_total_bytes.?);
+    try std.testing.expectApproxEqAbs(@as(f32, 58), nv.temp.?, 0.01);
+    try std.testing.expectApproxEqAbs(@as(f32, 125.5), nv.power_w.?, 0.01);
+    const xe_vram = parseFdInfoDrm("drm-resident-vram0:\t256 MiB\n");
+    try std.testing.expectEqual(@as(u64, 256 * 1024), xe_vram.vram_kib);
 }
 
 test "history keeps the newest values in order" {

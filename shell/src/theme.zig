@@ -253,6 +253,10 @@ pub fn applyImeShape(s: ShapeStyle) void {
     ime_shape = s;
 }
 
+pub fn applyImeScale(scale: f32) void {
+    ime_scale = std.math.clamp(scale, 0.85, 1.60);
+}
+
 pub fn isCute() bool {
     return shape != .rect;
 }
@@ -480,6 +484,7 @@ pub const item_padding: f32 = 10;
 pub const item_gap: f32 = 4;
 pub var shape: ShapeStyle = .rounded;
 pub var ime_shape: ShapeStyle = .rounded;
+pub var ime_scale: f32 = 1.0;
 pub var r_xs: f32 = 8;
 pub var r_s: f32 = 11;
 pub var r_m: f32 = 16;

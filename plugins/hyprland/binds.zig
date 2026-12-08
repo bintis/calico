@@ -878,6 +878,22 @@ pub fn renderUser(w: *std.Io.Writer, entries: []const Entry) !void {
     }
 }
 
+/// Create `$XDG_CONFIG_HOME/calico-shell/binds.lua` with an empty header if
+/// missing, without overwriting an existing user shortcut file.
+pub fn ensureUserFile(gpa: Allocator, config_home: []const u8) bool {
+    if (config_home.len == 0) return false;
+    var tmp: std.heap.ArenaAllocator = .init(gpa);
+    defer tmp.deinit();
+    const a = tmp.allocator();
+    const path_z = files.joinZ(a, &.{ config_home, user_rel }) orelse return false;
+    if (files.read(a, path_z, 1) != null) return true;
+    const path: []const u8 = path_z;
+    if (std.fs.path.dirname(path)) |dir| _ = files.makePath(dir);
+    var aw: std.Io.Writer.Allocating = .init(a);
+    renderUser(&aw.writer, &.{}) catch return false;
+    return files.writeAtomic(path, aw.written());
+}
+
 /// Lua text that changes a running Hyprland from the old user entries to the
 /// new ones: unbind every touched combo, bind the base binds of the combos
 /// that the user file no longer changes, then load the user file again.
@@ -1079,4 +1095,22 @@ test "user entries round trip and the apply text" {
     try std.testing.expect(std.mem.indexOf(u8, out, rebind) != null);
     const tail = "pcall(dofile, \"" ++ fake_files[2][0] ++ "\")\n";
     try std.testing.expect(std.mem.endsWith(u8, out, tail));
+}
+
+test "ensureUserFile creates empty binds.lua and preserves existing edits" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var pbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const home = pbuf[0..try tmp.dir.realPath(std.testing.io, &pbuf)];
+    const gpa = std.testing.allocator;
+    try std.testing.expect(ensureUserFile(gpa, home));
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const p = files.joinZ(a, &.{ home, user_rel }).?;
+    const created = files.read(a, p, 4096).?;
+    try std.testing.expect(std.mem.startsWith(u8, created, "-- Calico shortcuts."));
+    try std.testing.expect(files.writeAtomic(p, "-- custom\n"));
+    try std.testing.expect(ensureUserFile(gpa, home));
+    try std.testing.expectEqualStrings("-- custom\n", files.read(a, p, 4096).?);
 }

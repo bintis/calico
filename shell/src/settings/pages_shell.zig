@@ -921,7 +921,7 @@ pub fn clickApplet(a: *App, id: u32) bool {
 const applet_hdr_h: f32 = 36;
 const applet_row_h: f32 = 48;
 const clock_panel_h: f32 = 4 * widgets.row_h;
-const resources_panel_h: f32 = widgets.row_h;
+const resources_panel_h: f32 = 3 * widgets.row_h;
 
 /// Height of the settings panel of an applet. Zero: the applet has no panel.
 fn appletPanelH(ap: config.BarApplet) f32 {
@@ -1078,8 +1078,10 @@ fn resourcesPanel(a: *App, f: *Form) void {
     const rc = a.model.cfg.resources;
     const bg: Rect = .{ .x = f.x + 1, .y = f.y, .w = f.w - 2, .h = resources_panel_h };
     if (widgets.visible(ui, bg.y, bg.h)) ui.box(0, bg, 0, theme.card_hover);
-    const lbl = i18n.t("system.res.usage_bars");
-    f.toggleRow(app_mod.controlId(.sysmon_usage_bars), lbl, "", rc.usage_bars);
+    const cid = app_mod.controlId;
+    f.toggleRow(cid(.sysmon_usage_bars), i18n.t("system.res.usage_bars"), "", rc.usage_bars);
+    f.toggleRow(cid(.res_show_gpu), i18n.t("system.res.show_gpu"), "", rc.show_gpu);
+    f.toggleRow(cid(.res_show_vram), i18n.t("system.res.show_vram"), "", rc.show_vram);
 }
 
 pub fn dock(a: *App, f: *Form) void {

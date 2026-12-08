@@ -35,6 +35,8 @@ pub const count = Text{
     .en = "{d} shortcuts, {d} conflicts",
     .zh = "{d} 个快捷键，{d} 个冲突",
 };
+pub const delete = Text{ .en = "Delete", .zh = "删除" };
+pub const delete_all = Text{ .en = "Delete all", .zh = "一键删除" };
 pub const disable = Text{ .en = "Disable", .zh = "停用" };
 pub const disabled = Text{ .en = "Disabled", .zh = "已停用" };
 pub const edit = Text{ .en = "Edit", .zh = "编辑" };

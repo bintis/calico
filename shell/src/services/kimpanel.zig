@@ -37,6 +37,7 @@ pub const max_ims: usize = 12;
 pub const ImEntry = struct {
     id: config.FixedText(64) = .{},
     name: config.FixedText(64) = .{},
+    icon: config.FixedText(64) = .{},
     label: config.FixedText(16) = .{},
 };
 
@@ -103,6 +104,8 @@ pub const Kimpanel = struct {
     show_preedit: bool = false,
     show_aux: bool = false,
     enabled: bool = true,
+    overlay_enabled: bool = true,
+    overlay_registered: bool = false,
     spot: SpotRect = .{},
     im_label: config.FixedText(32) = .{},
     im_icon: config.FixedText(64) = .{},
@@ -125,28 +128,66 @@ pub const Kimpanel = struct {
         if (k.bus) |bus| {
             bus.unwatch(k);
             bus.cancel(k);
-            bus.unexport(object_path);
+            if (k.overlay_registered) bus.unexport(object_path);
             if (k.owned and bus.connected()) bus.releaseName(bus_name);
         }
         k.bus = null;
         k.owned = false;
+        k.overlay_registered = false;
         k.releaseBuffers();
     }
 
     pub fn start(k: *Kimpanel, bus: *dbus.Bus) void {
         k.bus = bus;
-        bus.exportObject(.{
-            .path = object_path,
-            .context = k,
-            .xml = xml,
-            .method = onMethod,
-        }) catch return;
         bus.watch(.{ .sender = "org.freedesktop.DBus", .interface = "org.freedesktop.DBus" }, k, onDaemonSignal) catch {};
         bus.watch(.{ .interface = iface_im }, k, onImSignal) catch {};
         bus.addMatch("type='signal',interface='org.kde.kimpanel.inputmethod'") catch {};
         bus.addMatch("type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.kde.kimpanel.inputmethod'") catch {};
         bus.addMatch("type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.fcitx.Fcitx5'") catch {};
-        bus.requestName(bus_name, dbus.name_replace_existing | dbus.name_allow_replacement, k, onRequestName) catch {};
+        k.syncOverlayRegistration();
+        k.queryController();
+    }
+
+    /// Enable or disable the `org.kde.impanel` overlay claim while keeping
+    /// Fcitx5 controller queries and bar indicator tracking active.
+    pub fn setOverlayEnabled(k: *Kimpanel, enable: bool) bool {
+        if (k.overlay_enabled == enable) return false;
+        k.overlay_enabled = enable;
+        k.syncOverlayRegistration();
+        if (!enable) {
+            k.show_lookup = false;
+            k.show_preedit = false;
+            k.show_aux = false;
+            k.changed = true;
+            k.releaseBuffers();
+        }
+        return true;
+    }
+
+    fn syncOverlayRegistration(k: *Kimpanel) void {
+        const bus = k.bus orelse return;
+        if (k.overlay_enabled) {
+            if (!k.overlay_registered) {
+                bus.exportObject(.{
+                    .path = object_path,
+                    .context = k,
+                    .xml = xml,
+                    .method = onMethod,
+                }) catch return;
+                k.overlay_registered = true;
+            }
+            if (!k.owned) {
+                const flags = dbus.name_replace_existing | dbus.name_allow_replacement;
+                bus.requestName(bus_name, flags, k, onRequestName) catch {};
+            }
+        } else {
+            if (k.overlay_registered) {
+                bus.unexport(object_path);
+                k.overlay_registered = false;
+            }
+            if (k.owned and bus.connected()) bus.releaseName(bus_name);
+            k.owned = false;
+        }
     }
 
     /// Free all candidate/preedit/aux allocations when hidden at idle so RSS returns to zero growth.
@@ -349,6 +390,18 @@ pub const Kimpanel = struct {
             return false;
         }
 
+        if (eql(u8, member, "RegisterProperties")) {
+            for (m.arg(0).items()) |item| {
+                if (item.str()) |prop| k.applyProperty(prop);
+            }
+            return true;
+        } else if (eql(u8, member, "UpdateProperty")) {
+            if (m.arg(0).str()) |prop| k.applyProperty(prop);
+            return true;
+        } else if (!k.overlay_enabled) {
+            return false;
+        }
+
         if (eql(u8, member, "SetLookupTable")) {
             const labels = m.arg(0).items();
             const texts = m.arg(1).items();
@@ -384,6 +437,8 @@ pub const Kimpanel = struct {
                 0,
                 false,
             );
+            return true;
+        } else if (eql(u8, member, "RemoveProperty")) {
             return true;
         } else if (eql(u8, member, "UpdatePreeditText")) {
             const text = m.arg(0).str() orelse "";
@@ -422,19 +477,11 @@ pub const Kimpanel = struct {
                 k.show_lookup = false;
                 k.show_preedit = false;
                 k.show_aux = false;
+                k.spot = .{};
             }
             k.changed = true;
             return true;
-        } else if (eql(u8, member, "RegisterProperties")) {
-            for (m.arg(0).items()) |item| {
-                if (item.str()) |prop| k.applyProperty(prop);
-            }
-            return true;
-        } else if (eql(u8, member, "UpdateProperty")) {
-            if (m.arg(0).str()) |prop| k.applyProperty(prop);
-            return true;
-        } else if (eql(u8, member, "RemoveProperty") or
-            eql(u8, member, "ExecMenu") or
+        } else if (eql(u8, member, "ExecMenu") or
             eql(u8, member, "ExecDialog"))
         {
             return true;
@@ -550,6 +597,11 @@ fn onDaemonSignal(context: *anyopaque, _: *dbus.Bus, m: *const dbus.Message) voi
     const eql = std.mem.eql;
     const arg0 = m.arg(0).str() orelse return;
     if (eql(u8, m.member, "NameAcquired") and eql(u8, arg0, bus_name)) {
+        if (!k.overlay_enabled) {
+            if (k.bus) |bus| if (bus.connected()) bus.releaseName(bus_name);
+            k.owned = false;
+            return;
+        }
         if (!k.owned) {
             k.owned = true;
             std.debug.print("calico-shell: kimpanel: acquired {s}\n", .{bus_name});
@@ -614,24 +666,31 @@ fn onCurrentGroup(context: *anyopaque, bus: *dbus.Bus, m: *const dbus.Message) v
 fn onFullGroup(context: *anyopaque, _: *dbus.Bus, m: *const dbus.Message) void {
     const k = of(context);
     if (m.kind != .ret) return;
-    const arr = m.arg(4).items();
     k.im_n = 0;
-    for (arr) |item| {
+    for (m.arg(4).items()) |item| {
         if (k.im_n >= max_ims) break;
-        const fields = item.items();
-        if (fields.len < 5) continue;
-        const id = fields[0].str() orelse continue;
-        const nm = fields[1].str() orelse "";
-        const nat = fields[2].str() orelse "";
-        const lbl = fields[4].str() orelse "";
-        var ent = &k.ims[k.im_n];
-        ent.id.set(id);
-        ent.name.set(if (nat.len > 0) nat else if (nm.len > 0) nm else id);
-        ent.label.set(lbl);
+        const ent = parseImEntryRow(item) orelse continue;
+        k.ims[k.im_n] = ent;
         k.im_n += 1;
     }
     k.fcitx_online = true;
     k.im_changed = true;
+}
+
+pub fn parseImEntryRow(item: dbus.Value) ?ImEntry {
+    const fields = item.items();
+    if (fields.len < 5) return null;
+    const id = fields[0].str() orelse return null;
+    const nm = fields[1].str() orelse "";
+    const nat = fields[2].str() orelse "";
+    const ic = fields[3].str() orelse "";
+    const lbl = fields[4].str() orelse "";
+    var ent: ImEntry = .{};
+    ent.id.set(id);
+    ent.name.set(if (nat.len > 0) nat else if (nm.len > 0) nm else id);
+    ent.icon.set(ic);
+    ent.label.set(lbl);
+    return ent;
 }
 
 fn onControlDone(context: *anyopaque, _: *dbus.Bus, _: *const dbus.Message) void {
@@ -760,6 +819,26 @@ test "kimpanel SetLookupTable, preedit, aux signals and releaseBuffers" {
     }));
     try std.testing.expect(!k.spot.valid);
 
+    // Relative SetSpotRect sets spot, and Enable(false) clears stale spot across focus changes.
+    const rel_spot = [_]dbus.Value{ .{ .int = 42 }, .{ .int = 84 }, .{ .int = 2 }, .{ .int = 18 } };
+    try std.testing.expect(k.handleMessage(&.{
+        .kind = .call,
+        .interface = iface_v2,
+        .member = "SetRelativeSpotRectV2",
+        .signature = "iiiid",
+        .body = &(rel_spot ++ [_]dbus.Value{.{ .float = 1.0 }}),
+    }));
+    try std.testing.expect(k.spot.valid and k.spot.relative);
+    const dis_args = [_]dbus.Value{.{ .boolean = false }};
+    try std.testing.expect(k.handleMessage(&.{
+        .kind = .signal,
+        .interface = iface_im,
+        .member = "Enable",
+        .signature = "b",
+        .body = &dis_args,
+    }));
+    try std.testing.expect(!k.spot.valid);
+
     // Release frees all buffers back to 0 capacity.
     k.releaseBuffers();
     try std.testing.expectEqual(@as(usize, 0), k.candidates.capacity);
@@ -790,6 +869,33 @@ pub fn writeSlimFcitxConfig(dir_override: ?[]const u8) bool {
     return files.writeAtomic(kp, "PreferTextIcon=True\n");
 }
 
+pub fn clearSlimFcitxConfig(dir_override: ?[]const u8) bool {
+    var db: [512]u8 = undefined;
+    const base = dir_override orelse (files.configSubdir(&db, "fcitx5") orelse return false);
+    var cb: [540]u8 = undefined;
+    const cfg_p = std.fmt.bufPrintSentinel(&cb, "{s}/config", .{base}, 0) catch return false;
+    var rbuf: [4096]u8 = undefined;
+    const existing = files.readStack(cfg_p, &rbuf) orelse return true;
+    var out: [4096]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&out);
+    var in_disabled = false;
+    var lines = std.mem.splitScalar(u8, existing, '\n');
+    while (lines.next()) |raw| {
+        const line = std.mem.trimEnd(u8, raw, "\r");
+        const trimmed = std.mem.trim(u8, line, " \t");
+        if (trimmed.len > 0 and trimmed[0] == '[') {
+            in_disabled = std.mem.eql(u8, trimmed, "[Behavior/DisabledAddons]");
+            if (in_disabled) continue;
+        } else if (in_disabled) {
+            continue;
+        }
+        if (trimmed.len == 0 and lines.peek() == null) break;
+        w.writeAll(line) catch return false;
+        w.writeByte('\n') catch return false;
+    }
+    return files.writeAtomic(cfg_p, w.buffered());
+}
+
 pub fn isFcitxConfigSlimmed(dir_override: ?[]const u8) bool {
     var db: [512]u8 = undefined;
     const base = dir_override orelse (files.configSubdir(&db, "fcitx5") orelse return false);
@@ -817,6 +923,8 @@ test "slim fcitx5 pure-wayland config write and detect" {
     try std.testing.expect(!isFcitxConfigSlimmed(base));
     try std.testing.expect(writeSlimFcitxConfig(base));
     try std.testing.expect(isFcitxConfigSlimmed(base));
+    try std.testing.expect(clearSlimFcitxConfig(base));
+    try std.testing.expect(!isFcitxConfigSlimmed(base));
 }
 
 test "kimpanel org.calico.impanel.Grid Action dispatches callback cleanly" {
@@ -876,4 +984,18 @@ test "kimpanel parses /Fcitx/im property and computes shortBadge" {
     k.current_im.set("keyboard-us");
     try std.testing.expectEqualStrings("EN", k.shortBadge());
     try std.testing.expect(!k.isCjkActive());
+}
+
+test "parseImEntryRow extracts icon name alongside display name and badge" {
+    const row_vals = [_]dbus.Value{
+        .{ .string = "wowtype" },
+        .{ .string = "WowType" },
+        .{ .string = "WowType 拼音" },
+        .{ .string = "wowtype" },
+        .{ .string = "" },
+    };
+    const ent = parseImEntryRow(.{ .array = &row_vals }).?;
+    try std.testing.expectEqualStrings("wowtype", ent.id.slice());
+    try std.testing.expectEqualStrings("WowType 拼音", ent.name.slice());
+    try std.testing.expectEqualStrings("wowtype", ent.icon.slice());
 }

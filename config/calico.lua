@@ -124,8 +124,6 @@ hl.config({
                 clarity     = 0.03,
                 aberration  = 0.0,
                 tint        = "rgba(1c1c1e16)",
-                -- D27: calico-* surfaces draw their own glass rims in zui and get plain blur here.
-                skip_layers = "^calico-",
             },
         },
     },
@@ -144,8 +142,7 @@ hl.config({
     },
 
     animations = {
-        enabled      = true,
-        ime_popup_ms = 180,
+        enabled = true,
     },
 
     input = {
@@ -183,6 +180,19 @@ hl.config({
         disable_logs       = true,
     },
 })
+
+-- Optional Calico Hyprland patch keys: only set when the running compositor defines them.
+if hl.get_config then
+    local ok_skip, skip_val = pcall(hl.get_config, "decoration.blur.acrylic.skip_layers")
+    if ok_skip and skip_val ~= nil then
+        -- D27: calico-* surfaces draw their own glass rims in zui and get plain blur here.
+        hl.config({ decoration = { blur = { acrylic = { skip_layers = "^calico-" } } } })
+    end
+    local ok_ime, ime_val = pcall(hl.get_config, "animations.ime_popup_ms")
+    if ok_ime and ime_val ~= nil then
+        hl.config({ animations = { ime_popup_ms = 180 } })
+    end
+end
 
 -- Animations: the curves and leaves of the upstream Hyprland example hyprland.lua.
 hl.curve("easeOutQuint",   { type = "bezier", points = { {0.23, 1},    {0.32, 1}    } })

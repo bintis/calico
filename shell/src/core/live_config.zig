@@ -180,9 +180,10 @@ pub const Live = struct {
             if (wallpaper.loadCachedPalette(s.gpa)) |cached| s.dynamic_palette = cached;
         }
         theme.applyAppearance(cfg.appearance, s.activePalette());
+        theme.applyImeScale(@floatCast(cfg.ime.scale));
         theme.bar_height = theme.effectiveBarHeight(cfg.bar.height, cfg.barFloats());
         _ = fcitx_themes.syncThemes(
-            null, null, cfg.appearance.ime_skin, theme.is_light, theme.accent_hex,
+            null, null, cfg.appearance.ime_skin, theme.is_light, theme.accent_hex, false,
         );
         gtk_themes.sync(&cfg.appearance);
         // Hyprland is not connected yet. hyprland.lua holds the cursor of the session.
@@ -293,7 +294,7 @@ pub const Live = struct {
         if (appearance_visual_changed) {
             theme.applyAppearance(new.appearance, s.activePalette());
             _ = fcitx_themes.syncThemes(
-                null, null, new.appearance.ime_skin, theme.is_light, theme.accent_hex,
+                null, null, new.appearance.ime_skin, theme.is_light, theme.accent_hex, false,
             );
             const border_accent_changed = old.appearance.theme != new.appearance.theme or
                 old.appearance.wallpaper_colors != new.appearance.wallpaper_colors or
@@ -363,6 +364,21 @@ pub const Live = struct {
             s.invalidateBars();
         }
         if (old.bar.item_resources != new.bar.item_resources) s.sysmon.syncActive();
+        if (old.resources.show_gpu != new.resources.show_gpu or
+            old.resources.show_vram != new.resources.show_vram)
+        {
+            s.sysmon.show_gpu = new.resources.show_gpu;
+            s.sysmon.show_vram = new.resources.show_vram;
+            if (s.sysmon.running) s.sysmon.sample();
+            if (s.popup.center.app) |ca| {
+                ca.show_gpu = new.resources.show_gpu;
+                ca.show_vram = new.resources.show_vram;
+            }
+            s.invalidateBars();
+            if (s.popup.openPage() == .resources or s.popup.openPage() == .center) {
+                s.popup.relayout();
+            }
+        }
         const od = old.dock;
         const nd = new.dock;
         if (od.enabled != nd.enabled or od.icon_size != nd.icon_size or od.position != nd.position or od.margin != nd.margin) {
@@ -427,6 +443,14 @@ pub const Live = struct {
             const off_ms = if (s.options.lock.screen_off_cli) s.lock.options.screen_off_after_ms else config.minutesMs(new.lock.screen_off_after_min);
             s.lock.setTimeouts(lock_ms, off_ms);
         }
+        if (old.ime.overlay != new.ime.overlay) s.syncImeOverlay();
+        if (old.ime.scale != new.ime.scale) {
+            theme.applyImeScale(@floatCast(new.ime.scale));
+            _ = fcitx_themes.syncThemes(
+                null, null, new.appearance.ime_skin, theme.is_light, theme.accent_hex, false,
+            );
+            s.ime.scaleChanged();
+        }
     }
 
     /// Create, remove or recreate the bars (position/height/enabled changed).
@@ -467,7 +491,7 @@ pub const Live = struct {
     /// text changes in place (config.setValue keeps comments and unknown
     /// keys), then a temporary file and rename. The caller sets the value in
     /// current first, so the inotify reload that follows changes nothing.
-    pub fn save(l: *Live, section: []const u8, key: []const u8, literal: []const u8) bool {
+    pub fn save(l: *Live, section: []const u8, key: []const u8, literal: ?[]const u8) bool {
         var tmp: std.heap.ArenaAllocator = .init(l.shell.gpa);
         defer tmp.deinit();
         const a = tmp.allocator();

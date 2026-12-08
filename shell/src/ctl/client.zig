@@ -12,6 +12,8 @@ const reply = @import("reply.zig");
 
 const eql = std.mem.eql;
 
+pub const version = "0.1.0";
+
 /// Writes all bytes to a file descriptor.
 fn writeFd(fd: i32, bytes: []const u8) void {
     var off: usize = 0;
@@ -27,6 +29,7 @@ pub const Args = struct {
     json: bool = false,
     socket: ?[]const u8 = null,
     help: bool = false,
+    version: bool = false,
     words: []const []const u8 = &.{},
     /// An option error ("--socket" without PATH, or an unknown option).
     bad: ?[]const u8 = null,
@@ -50,6 +53,8 @@ pub fn parseArgs(args: []const []const u8) Args {
             out.socket = a["--socket=".len..];
         } else if (eql(u8, a, "-h") or eql(u8, a, "--help")) {
             out.help = true;
+        } else if (eql(u8, a, "-V") or eql(u8, a, "-v") or eql(u8, a, "--version")) {
+            out.version = true;
         } else if (a.len > 1 and a[0] == '-' and !std.ascii.isDigit(a[1])) {
             out.bad = a;
             return out;
@@ -92,9 +97,15 @@ pub fn runTo(
 ) !u8 {
     if (args.bad) |b| {
         try err.print("error: unknown option or missing value \"{s}\".", .{b});
-        try err.writeAll(" Valid: -j, --json, --socket PATH, -h, --help.\n");
+        try err.writeAll(
+            " Valid: -j, --json, --socket PATH, -h, --help, -V, --version.\n",
+        );
         try err.print("usage: {s} help\n", .{prog});
         return reply.exit_usage;
+    }
+    if (args.version) {
+        try out.print("{s} {s}\n", .{ prog, version });
+        return reply.exit_ok;
     }
     const words = args.words;
     if (args.help or words.len == 0) {
@@ -102,6 +113,10 @@ pub fn runTo(
         return if (args.help) reply.exit_ok else reply.exit_usage;
     }
     const verb = words[0];
+    if (eql(u8, verb, "version") and words.len == 1) {
+        try out.print("{s} {s}\n", .{ prog, version });
+        return reply.exit_ok;
+    }
     if (eql(u8, verb, "help")) {
         if (words.len < 2) {
             try table.writeHelp(out, prog);
@@ -252,4 +267,10 @@ test "usage errors need no shell" {
     const c4 = try runTo(&o, &e, "calicoctl", "/x", parseArgs(&.{ "help", "bar" }));
     try std.testing.expectEqual(reply.exit_ok, c4);
     try std.testing.expect(std.mem.indexOf(u8, o.buffered(), "position") != null);
+    o = .fixed(&ob);
+    const c5 = try runTo(&o, &e, "calicoctl", "/x", parseArgs(&.{"--version"}));
+    try std.testing.expectEqual(reply.exit_ok, c5);
+    try std.testing.expect(std.mem.startsWith(u8, o.buffered(), "calicoctl 0.1.0"));
+    try std.testing.expect(parseArgs(&.{"-V"}).version);
+    try std.testing.expect(parseArgs(&.{"-v"}).version);
 }

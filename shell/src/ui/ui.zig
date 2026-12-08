@@ -42,6 +42,44 @@ pub fn contains(r: Rect, p: [2]f32) bool {
 pub const Hit = struct { rect: Rect, id: u32 };
 pub const Blur = extern struct { x: i16, y: i16, w: u16, h: u16, r: u16 };
 
+fn blurCornerInset(r: i32, dy: i32) i32 {
+    const d = r - dy;
+    const sq: u32 = @intCast(@max(0, r * r - d * d));
+    return r - @as(i32, @intCast(std.math.sqrt(sq)));
+}
+
+/// Emit axis-aligned horizontal strips inscribed in the rounded blur box `b`,
+/// stepping one logical scanline at a time (and merging identical rows) so
+/// large-radius Dock and capsule corners have smooth blur without staircases.
+pub fn emitBlurRects(
+    b: Blur,
+    ctx: anytype,
+    comptime add: fn (@TypeOf(ctx), i32, i32, i32, i32) void,
+) void {
+    const x: i32 = b.x;
+    const y: i32 = b.y;
+    const w: i32 = b.w;
+    const h: i32 = b.h;
+    if (w <= 0 or h <= 0) return;
+    const r: i32 = @min(@as(i32, b.r), @divTrunc(@min(w, h), 2));
+    if (r <= 2) {
+        add(ctx, x, y, w, h);
+        return;
+    }
+    if (h > 2 * r) add(ctx, x, y + r, w, h - 2 * r);
+    var dy: i32 = 0;
+    while (dy < r) {
+        const ins = blurCornerInset(r, dy);
+        var run: i32 = 1;
+        while (dy + run < r and blurCornerInset(r, dy + run) == ins) : (run += 1) {}
+        if (w > 2 * ins) {
+            add(ctx, x + ins, y + dy, w - 2 * ins, run);
+            add(ctx, x + ins, y + h - dy - run, w - 2 * ins, run);
+        }
+        dy += run;
+    }
+}
+
 /// Move `v` toward `target` for one frame of `dt_ms`. The step is exponential with the
 /// time constant `tau_ms`. Less than 0.5 from the target: the result is the target.
 pub fn approach(v: f32, target: f32, dt_ms: f32, tau_ms: f32) f32 {
@@ -534,17 +572,22 @@ pub const Ui = struct {
     }
 
     /// Horizontal slider: track, fill and knob; value in 0..1.
+    /// Insets the track ends by half the knob width so the knob stays inside `r`.
     pub fn slider(ui: *Ui, id: u32, r: Rect, value: f32) void {
         const v = std.math.clamp(value, 0, 1);
         const cute = theme.isCute();
         const th: f32 = if (cute) 7 else 5;
         const tr: f32 = if (cute) th * 0.5 else 0;
-        const track = centered(r, r.w, th);
+        const ks: f32 = if (cute) 18 else 14;
+        const pad_x = sliderPad(r.w, ks);
+        const track_w = @max(th, r.w - 2 * pad_x);
+        const track = centered(.{
+            .x = r.x + pad_x, .y = r.y, .w = track_w, .h = r.h,
+        }, track_w, th);
         ui.push(0, .{ .transform = .{ 1, 0, 0, 1, ui.snap(track.x), ui.snap(track.y) } });
         ui.box(0, .{ .w = track.w, .h = th }, tr, theme.track);
         const fill: Rect = .{ .w = @max(th, track.w * v), .h = th };
         ui.glide(id | 0x4000_0000, fill, tr, theme.accent);
-        const ks: f32 = if (cute) 18 else 14;
         const kr: f32 = if (cute) ks * 0.5 else 0;
         const knob: Rect = .{ .x = track.w * v - ks * 0.5, .y = (th - ks) * 0.5, .w = ks, .h = ks };
         ui.glideShadow(id | 0x1000_0000, knob, kr, theme.rgb(0, 0.30), 6, 1);
@@ -580,6 +623,18 @@ pub const Ui = struct {
         ui.box(0, .{ .x = r.x, .y = r.y, .w = r.w, .h = 1 }, 0, theme.separator);
     }
 };
+
+/// Horizontal track inset for a slider of width `w` and knob width `ks`.
+fn sliderPad(w: f32, ks: f32) f32 {
+    return @min(ks * 0.5, @max(0, w * 0.25));
+}
+
+/// Map pointer x inside slider rect `r` to a clamped [0, 1] value matching `Ui.slider`.
+pub fn sliderValue(r: Rect, x: f32) f32 {
+    const ks: f32 = if (theme.isCute()) 18 else 14;
+    const pad_x = sliderPad(r.w, ks);
+    return std.math.clamp((x - (r.x + pad_x)) / @max(1, r.w - 2 * pad_x), 0, 1);
+}
 
 pub const id_scrollbar: u32 = 0x7FFF_F000;
 
@@ -998,4 +1053,34 @@ test "frameMs gives the time since the last build, or one frame after a long tim
     try std.testing.expectEqual(@as(u64, 1008 * std.time.ns_per_ms), last);
     try std.testing.expectEqual(@as(f32, 16), frameMs(5000 * std.time.ns_per_ms, &last));
     try std.testing.expectEqual(@as(f32, 0), frameMs(4000 * std.time.ns_per_ms, &last));
+}
+
+test "sliderValue maps the inset knob endpoints cleanly to 0 and 1" {
+    const r: Rect = .{ .x = 20, .y = 10, .w = 200, .h = 24 };
+    const pad_x = sliderPad(r.w, if (theme.isCute()) 18 else 14);
+    try std.testing.expectApproxEqAbs(@as(f32, 0), sliderValue(r, r.x + pad_x), 1e-5);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), sliderValue(r, r.x + r.w * 0.5), 1e-5);
+    try std.testing.expectApproxEqAbs(@as(f32, 1), sliderValue(r, r.x + r.w - pad_x), 1e-5);
+}
+
+test "emitBlurRects inscribes pill corners without multi-row staircases" {
+    const Box = struct { x: i32, y: i32, w: i32, h: i32 };
+    const Acc = struct {
+        items: [128]Box = undefined,
+        n: usize = 0,
+        fn push(self: *@This(), x: i32, y: i32, w: i32, h: i32) void {
+            self.items[self.n] = .{ .x = x, .y = y, .w = w, .h = h };
+            self.n += 1;
+        }
+    };
+    var acc: Acc = .{};
+    emitBlurRects(.{ .x = 10, .y = 20, .w = 200, .h = 68, .r = 34 }, &acc, Acc.push);
+    try std.testing.expect(acc.n >= 24);
+    // Every emitted rectangle must stay inside the rounded rectangle [10..210] x [20..88].
+    for (acc.items[0..acc.n]) |bx| {
+        try std.testing.expect(bx.x >= 10 and bx.x + bx.w <= 210);
+        try std.testing.expect(bx.y >= 20 and bx.y + bx.h <= 88);
+    }
+    // Near the top curve (dy = 1), width must already expand close to the arc.
+    try std.testing.expect(acc.items[2].w > 200 - 2 * 34);
 }

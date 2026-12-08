@@ -461,6 +461,11 @@ pub const namespaces = [_]Namespace{
         .{ .name = "toggle", .help = "Expand or collapse the candidate grid." },
         .{ .name = "toggle-grid", .help = "Expand or collapse the candidate grid." },
         .{
+            .name = "overlay",
+            .args = "[state|on|off|auto]",
+            .help = "Check prerequisites or enable/disable the candidate overlay.",
+        },
+        .{
             .name = "indicator",
             .args = "[state|show|hide|apply]",
             .help = "Read, show or hide the switch indicator, or apply the app rule.",
@@ -656,6 +661,8 @@ pub fn writeHelp(w: *std.Io.Writer, prog: []const u8) !void {
         \\  -j, --json      Print the reply as JSON (errors stay plain text).
         \\  --socket PATH   Use this control socket
         \\                  (default: $XDG_RUNTIME_DIR/calico-shell.sock).
+        \\  -h, --help      Print this help and exit.
+        \\  -V, --version   Print version information and exit.
         \\
         \\exit codes: 0 ok, 1 error, 2 usage error.
         \\

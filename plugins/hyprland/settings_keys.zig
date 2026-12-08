@@ -32,6 +32,8 @@ const id_reload = id_base + 2;
 const id_save = id_base + 3;
 const id_cancel = id_base + 4;
 const id_record = id_base + 5;
+const id_delete = id_base + 6;
+const id_delete_all = id_base + 7;
 const id_row = id_base + 0x100;
 const id_end = id_base + 0x1000;
 const max_rows = (id_end - id_row) / 4;
@@ -75,6 +77,7 @@ pub const State = struct {
         s.arena = .init(gpa);
         const a = s.arena.?.allocator();
         const home = proc.env("HOME", "");
+        _ = hb.ensureUserFile(gpa, config_home);
         s.user_path.fmt("{s}/{s}", .{ config_home, hb.user_rel });
         const env: hb.Env = .{ .config_home = config_home, .home = home };
         // The Calico session loads calico/hyprland.lua. The others are fallbacks.
@@ -189,9 +192,13 @@ pub fn draw(a: *App, f: *Form) void {
             i18n.t("shortcuts.not_loaded")
         else
             "";
-        const r = f.rowR(sum, note, 300);
-        const labels = [_][]const u8{ i18n.t("shortcuts.add"), i18n.t("shortcuts.restore_all") };
-        pills(ui, r, &.{ id_add, id_restore_all }, &labels);
+        const r = f.rowR(sum, note, 360);
+        const labels = [_][]const u8{
+            i18n.t("shortcuts.add"),
+            i18n.t("shortcuts.delete_all"),
+            i18n.t("shortcuts.restore_all"),
+        };
+        pills(ui, r, &.{ id_add, id_delete_all, id_restore_all }, &labels);
     }
     f.space(24);
     if (s.mode) |mode| drawEditor(a, f, mode);
@@ -238,9 +245,18 @@ fn drawEditor(a: *App, f: *Form, mode: Mode) void {
             i18n.print(&buf, "shortcuts.replaces", .{if (ci < s.subs.len) s.subs[ci] else ""})
         else
             "";
-        const r = f.rowR(title, warn, 220);
-        const labels = [_][]const u8{ i18n.t("shortcuts.cancel"), i18n.t("shortcuts.save") };
-        pills(ui, r, &.{ id_cancel, id_save }, &labels);
+        const r = f.rowR(title, warn, if (add) 220 else 280);
+        if (add) {
+            const labels = [_][]const u8{ i18n.t("shortcuts.cancel"), i18n.t("shortcuts.save") };
+            pills(ui, r, &.{ id_cancel, id_save }, &labels);
+        } else {
+            const labels = [_][]const u8{
+                i18n.t("shortcuts.delete"),
+                i18n.t("shortcuts.cancel"),
+                i18n.t("shortcuts.save"),
+            };
+            pills(ui, r, &.{ id_delete, id_cancel, id_save }, &labels);
+        }
     }
     f.space(24);
 }
@@ -310,7 +326,10 @@ fn drawRow(a: *App, f: *Form, i: usize) void {
     if (!widgets.visible(f.ui, r.y, r.h)) return;
     const base = id_row + @as(u32, @intCast(i)) * 4;
     const edit = i18n.t("shortcuts.edit");
-    const off = i18n.t("shortcuts.disable");
+    const off = if (s.isUser(b) and !s.hasBase(b.combo))
+        i18n.t("shortcuts.delete")
+    else
+        i18n.t("shortcuts.disable");
     const reset = i18n.t("shortcuts.reset");
     if (!b.active) return pills(f.ui, r, &.{base + 2}, &.{reset});
     if (hb.hasEntry(s.entries, b.combo))
@@ -404,9 +423,28 @@ pub fn click(a: *App, id: u32) bool {
     const ta = tmp.allocator();
     switch (id) {
         id_add => openEditor(s, .add, 0),
-        id_restore_all => _ = save(a, &.{}),
+        id_delete_all => {
+            const next = deleteAllEntries(s, ta) catch &.{};
+            if (save(a, next)) {
+                s.mode = null;
+                s.recording = false;
+            }
+        },
+        id_restore_all => {
+            if (save(a, &.{})) {
+                s.mode = null;
+                s.recording = false;
+            }
+        },
         id_reload => s.load(a.gpa, a.config_home.slice()),
         id_save => submit(a, ta) catch {},
+        id_delete => if (s.mode == .edit) {
+            const next = removeBindEntries(s, ta, s.target) catch null;
+            if (next) |n| if (save(a, n)) {
+                s.mode = null;
+                s.recording = false;
+            };
+        },
         id_cancel => {
             s.mode = null;
             s.recording = false;
@@ -418,17 +456,35 @@ pub fn click(a: *App, id: u32) bool {
     return true;
 }
 
+/// Remove or unbind shortcut `i` cleanly: user-only binds vanish from binds.lua,
+/// while base binds gain an unbind override.
+fn removeBindEntries(s: *const State, ta: Allocator, i: usize) !?[]const hb.Entry {
+    if (i >= s.set.binds.items.len) return null;
+    const b = &s.set.binds.items[i];
+    return if (s.isUser(b) and !s.hasBase(b.combo))
+        try hb.dropEntry(ta, s.entries, b.combo)
+    else
+        try hb.setEntry(ta, s.entries, .{ .combo = b.combo });
+}
+
+/// Build entries that remove all user-only binds and unbind every base shortcut.
+fn deleteAllEntries(s: *const State, ta: Allocator) ![]const hb.Entry {
+    var next: []const hb.Entry = &.{};
+    for (s.set.binds.items) |*b| {
+        if (!s.isUser(b)) next = try hb.setEntry(ta, next, .{ .combo = b.combo });
+    }
+    return next;
+}
+
 fn rowClick(a: *App, ta: Allocator, i: usize, button: u32) !void {
     const s = &a.keys;
     if (i >= s.set.binds.items.len) return;
     const b = &s.set.binds.items[i];
     switch (button) {
         0 => openEditor(s, .edit, i),
-        // Disable: unbind the combo. A combo that only the user file binds goes away.
-        1 => _ = save(a, if (s.isUser(b) and !s.hasBase(b.combo))
-            try hb.dropEntry(ta, s.entries, b.combo)
-        else
-            try hb.setEntry(ta, s.entries, .{ .combo = b.combo })),
+        1 => {
+            if (try removeBindEntries(s, ta, i)) |next| _ = save(a, next);
+        },
         else => _ = save(a, try hb.dropEntry(ta, s.entries, b.combo)),
     }
 }
@@ -520,4 +576,27 @@ test "shortcut ids stay inside their range" {
     try std.testing.expect(id_end <= 0x8000);
     try std.testing.expect(sameAction("hl.dsp.exit()", "hl.dsp.exit()"));
     try std.testing.expect(sameAction("function()\nend", ""));
+}
+
+test "deleteAllEntries drops custom binds and unbinds all base shortcuts" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const ta = arena.allocator();
+    var s: State = .{ .user_file = 1 };
+    defer s.set.binds.deinit(ta);
+    try s.set.binds.append(ta, .{ .combo = "SUPER + Q", .action = "hl.dsp.exit()", .file = 0 });
+    try s.set.binds.append(ta, .{
+        .combo = "SUPER + T",
+        .action = "hl.dsp.exec_cmd(\"foot\")",
+        .file = 1,
+    });
+    const out = try deleteAllEntries(&s, ta);
+    try std.testing.expectEqual(@as(usize, 1), out.len);
+    try std.testing.expectEqualStrings("SUPER + Q", out[0].combo);
+    try std.testing.expect(out[0].action == null);
+
+    // removeBindEntries drops a user-only bind cleanly.
+    s.entries = &.{.{ .combo = "SUPER + T", .action = "hl.dsp.exec_cmd(\"foot\")" }};
+    const dropped = (try removeBindEntries(&s, ta, 1)).?;
+    try std.testing.expectEqual(@as(usize, 0), dropped.len);
 }

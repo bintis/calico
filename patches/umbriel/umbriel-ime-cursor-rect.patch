@@ -1,0 +1,330 @@
+Calico: export native Wayland text-input cursor rectangle over umbriel IPC.
+
+Fcitx5 Kimpanel under native Wayland receives SetSpotRect(0,0,0,0) because
+zwp_text_input_v3 sends surface-local cursor rectangles only to the compositor.
+Export the global logical cursor rect (parent surface global box + text-input
+cursor box, falling back to the focused surface box when no caret rect is
+committed yet) via the `ime_cursor` IPC subscription event and the `ime-cursor`
+IPC command.
+
+--- a/src/input/text_input.cpp
++++ b/src/input/text_input.cpp
+@@ -3,10 +3,13 @@
+ #include "input/input_capture.h"
+ #include "input/seat.h"
+ #include "layer/layer_surface.h"
++#include "server/ipc.h"
+ #include "server/keyboards.h"
+ #include "server/server.h"
+ #include "wlr.h"
+ 
++#include <algorithm>
++
+ namespace umbriel {
+ 
+   namespace {
+@@ -117,6 +120,7 @@
+     if (textInput->relay->m_activeTextInput == textInput->input) {
+       textInput->relay->sendStateToInputMethod();
+       textInput->relay->updatePopupPositions();
++      textInput->relay->notifyImeCursor();
+     }
+   }
+ 
+@@ -230,6 +234,7 @@
+     wl_signal_add(&inputMethod->events.new_popup_surface, &m_inputMethodNewPopup);
+     updateTextInputFocus();
+     updateActiveTextInput();
++    notifyImeCursor();
+   }
+ 
+   void InputMethodRelay::handleInputMethodCommit() {
+@@ -345,6 +350,7 @@
+       }
+     }
+     if (candidate == m_activeTextInput) {
++      notifyImeCursor();
+       return;
+     }
+ 
+@@ -361,6 +367,7 @@
+       sendStateToInputMethod();
+       updatePopupPositions();
+     }
++    notifyImeCursor();
+   }
+ 
+   void InputMethodRelay::sendStateToInputMethod() {
+@@ -385,16 +392,10 @@
+     wlr_input_method_v2_send_done(m_inputMethod);
+   }
+ 
+-  void InputMethodRelay::updatePopupPosition(Popup& popup) {
+-    if (m_activeTextInput == nullptr || m_focusedSurface == nullptr || !popup.popup->surface->mapped) {
+-      return;
+-    }
+-
+-    wlr_box cursorRect{};
+-    if ((m_activeTextInput->current.features & WLR_TEXT_INPUT_V3_FEATURE_CURSOR_RECTANGLE) != 0) {
+-      cursorRect = m_activeTextInput->current.cursor_rectangle;
++  std::optional<wlr_box> InputMethodRelay::focusedSurfaceBox() const {
++    if (m_focusedSurface == nullptr) {
++      return std::nullopt;
+     }
+-
+     wlr_surface* root = wlr_surface_get_root_surface(m_focusedSurface);
+     if (wlr_xdg_surface* xdg = root != nullptr ? wlr_xdg_surface_try_from_wlr_surface(root) : nullptr;
+         xdg != nullptr && xdg->data != nullptr) {
+@@ -402,9 +403,14 @@
+       int lx = 0;
+       int ly = 0;
+       wlr_scene_node_coords(&tree->node, &lx, &ly);
+-      cursorRect.x += lx - xdg->geometry.x;
+-      cursorRect.y += ly - xdg->geometry.y;
+-    } else if (
++      return wlr_box{
++          .x = lx - xdg->geometry.x,
++          .y = ly - xdg->geometry.y,
++          .width = xdg->geometry.width > 0 ? xdg->geometry.width : root->current.width,
++          .height = xdg->geometry.height > 0 ? xdg->geometry.height : root->current.height,
++      };
++    }
++    if (
+         wlr_layer_surface_v1* layerSurface =
+             root != nullptr ? wlr_layer_surface_v1_try_from_wlr_surface(root) : nullptr;
+         layerSurface != nullptr && layerSurface->data != nullptr
+@@ -413,11 +419,75 @@
+       int lx = 0;
+       int ly = 0;
+       wlr_scene_node_coords(&layer->scene()->tree->node, &lx, &ly);
+-      cursorRect.x += lx;
+-      cursorRect.y += ly;
++      return wlr_box{
++          .x = lx,
++          .y = ly,
++          .width = root->current.width,
++          .height = root->current.height,
++      };
++    }
++    return std::nullopt;
++  }
++
++  void InputMethodRelay::notifyImeCursor() const {
++    if (m_server->ipc() != nullptr) {
++      m_server->ipc()->notifyImeCursorChanged();
++    }
++  }
++
++  ImeCursorRect InputMethodRelay::cursorRect() const {
++    if (m_inputMethod == nullptr || m_activeTextInput == nullptr || !m_activeTextInput->current_enabled) {
++      return {};
++    }
++    const std::optional<wlr_box> parentBox = focusedSurfaceBox();
++    if (!parentBox.has_value()) {
++      return {};
++    }
++    ImeCursorRect info;
++    info.valid = true;
++    if ((m_activeTextInput->current.features & WLR_TEXT_INPUT_V3_FEATURE_CURSOR_RECTANGLE) != 0) {
++      const wlr_box& caret = m_activeTextInput->current.cursor_rectangle;
++      info.exact = true;
++      info.x = parentBox->x + caret.x;
++      info.y = parentBox->y + caret.y;
++      info.w = std::max(0, caret.width);
++      info.h = std::max(0, caret.height);
+     } else {
++      info.exact = false;
++      info.x = parentBox->x;
++      info.y = parentBox->y;
++      info.w = std::max(0, parentBox->width);
++      info.h = std::max(0, parentBox->height);
++    }
++    wlr_output* output = wlr_output_layout_output_at(m_server->outputLayout(), info.x, info.y + info.h);
++    if (output == nullptr) {
++      output = wlr_output_layout_output_at(
++          m_server->outputLayout(), parentBox->x + parentBox->width / 2, parentBox->y + parentBox->height / 2
++      );
++    }
++    if (output == nullptr) {
++      output = m_server->preferredOutput();
++    }
++    if (output != nullptr && output->name != nullptr) {
++      info.output = output->name;
++    }
++    return info;
++  }
++
++  void InputMethodRelay::updatePopupPosition(Popup& popup) {
++    if (m_activeTextInput == nullptr || m_focusedSurface == nullptr || !popup.popup->surface->mapped) {
++      return;
++    }
++    const std::optional<wlr_box> parentBox = focusedSurfaceBox();
++    if (!parentBox.has_value()) {
+       return;
+     }
++    wlr_box cursorRect{};
++    if ((m_activeTextInput->current.features & WLR_TEXT_INPUT_V3_FEATURE_CURSOR_RECTANGLE) != 0) {
++      cursorRect = m_activeTextInput->current.cursor_rectangle;
++    }
++    cursorRect.x += parentBox->x;
++    cursorRect.y += parentBox->y;
+ 
+     wlr_output* output = wlr_output_layout_output_at(m_server->outputLayout(), cursorRect.x, cursorRect.y);
+     if (output == nullptr) {
+--- a/src/input/text_input.h
++++ b/src/input/text_input.h
+@@ -1,9 +1,12 @@
+ #pragma once
+ 
+ #include <memory>
++#include <optional>
++#include <string>
+ #include <vector>
+ #include <wayland-server-core.h>
+ 
++struct wlr_box;
+ struct wlr_input_method_keyboard_grab_v2;
+ struct wlr_input_method_manager_v2;
+ struct wlr_input_method_v2;
+@@ -18,6 +21,16 @@
+ 
+   class Server;
+ 
++  struct ImeCursorRect {
++    bool valid = false;
++    bool exact = false;
++    int x = 0;
++    int y = 0;
++    int w = 0;
++    int h = 0;
++    std::string output;
++  };
++
+   // Bridges text input clients and the single input method client on the seat.
+   // It forwards focus, state, and edits, and owns candidate popup scene nodes.
+   class InputMethodRelay {
+@@ -33,6 +46,7 @@
+     wlr_input_method_keyboard_grab_v2* grabForKeyboard(wlr_keyboard* keyboard) const;
+     bool ownsKeyboard(wlr_keyboard* keyboard) const;
+     void canonicalizeOwnedKeyboardKeymap(wlr_keyboard* keyboard) const;
++    ImeCursorRect cursorRect() const;
+ 
+   private:
+     struct TextInput {
+@@ -83,6 +97,8 @@
+     void handleKeyboardFocusChange(void* data);
+     void updateTextInputFocus();
+     void updateActiveTextInput();
++    std::optional<wlr_box> focusedSurfaceBox() const;
++    void notifyImeCursor() const;
+     void sendStateToInputMethod();
+     void updatePopupPosition(Popup& popup);
+     void updatePopupPositions();
+--- a/src/server/ipc_commands.cpp
++++ b/src/server/ipc_commands.cpp
+@@ -8,6 +8,7 @@
+ #include "input/cursor.h"
+ #include "input/global_shortcuts_controller.h"
+ #include "input/input_capture.h"
++#include "input/text_input.h"
+ #include "layer/layer_surface.h"
+ #include "output/identity.h"
+ #include "output/output.h"
+@@ -1060,6 +1061,21 @@
+     return nlohmann::json{{"ok", windowEntry(server, *view, pendingLayouts)}};
+   }
+ 
++  nlohmann::json IpcCommands::imeCursor(Server& server, IpcArgs /*args*/) {
++    const ImeCursorRect info =
++        server.inputMethodRelay() != nullptr ? server.inputMethodRelay()->cursorRect() : ImeCursorRect{};
++    return nlohmann::json{
++        {"ok",
++         {{"valid", info.valid},
++          {"exact", info.exact},
++          {"x", info.x},
++          {"y", info.y},
++          {"w", info.w},
++          {"h", info.h},
++          {"output", info.output}}}
++    };
++  }
++
+   nlohmann::json IpcCommands::effects(Server& server, IpcArgs /*args*/) {
+     nlohmann::json presets = nlohmann::json::array();
+     for (const auto& preset : config().effects.presets) {
+@@ -1889,6 +1905,8 @@
+        &printTearing},
+       {"keyboard-layouts", "", "list keyboard layouts", IpcCommandGroup::Inspect, false, &IpcCommands::keyboardLayouts,
+        &printKeyboardLayouts},
++      {"ime-cursor", "", "show active Wayland text-input cursor rectangle", IpcCommandGroup::Inspect, false,
++       &IpcCommands::imeCursor, nullptr},
+ #ifdef UMBRIEL_HARNESS
+       {"settle", "", "wait until no layout or animation is pending and every output has drawn a frame",
+        IpcCommandGroup::Harness, false, &IpcCommands::settle, nullptr, 35},
+--- a/src/server/ipc_commands.h
++++ b/src/server/ipc_commands.h
+@@ -43,6 +43,7 @@
+     static nlohmann::json outputs(Server& server, IpcArgs args);
+     static nlohmann::json color(Server& server, IpcArgs args);
+     static nlohmann::json tearing(Server& server, IpcArgs args);
++    static nlohmann::json imeCursor(Server& server, IpcArgs args);
+     // Runs a structured action request ({"cmd":"action", ...}); see server/action_request.h.
+     static nlohmann::json action(Server& server, const nlohmann::json& request);
+     static nlohmann::json outputCreate(Server& server, IpcArgs args);
+--- a/src/server/ipc.cpp
++++ b/src/server/ipc.cpp
+@@ -141,6 +141,10 @@
+       return nlohmann::json{{"event", "outputs"}, {"data", IpcCommands::outputs(server, {}).at("ok")}};
+     }
+ 
++    nlohmann::json imeCursorEvent(Server& server) {
++      return nlohmann::json{{"event", "ime_cursor"}, {"data", IpcCommands::imeCursor(server, {}).at("ok")}};
++    }
++
+     nlohmann::json screenCastEvent(Server& server) {
+       const ScreenCastCommand& command = server.permissions().screenCastCommand();
+       nlohmann::json data{{"serial", command.serial}};
+@@ -753,6 +757,9 @@
+       if ((requested & Ipc::EventOutputs) != 0) {
+         appendPaced(Ipc::EventOutputs, outputsEvent(*m_server));
+       }
++      if ((requested & Ipc::EventImeCursor) != 0) {
++        append(imeCursorEvent(*m_server));
++      }
+       return response;
+     }
+ #ifdef UMBRIEL_HARNESS
+@@ -884,4 +891,6 @@
+ 
+   void Ipc::notifyScreenCastChanged() { broadcastEvent(EventScreenCast, screenCastEvent(*m_server)); }
+ 
++  void Ipc::notifyImeCursorChanged() { broadcastEvent(EventImeCursor, imeCursorEvent(*m_server)); }
++
+ } // namespace umbriel
+--- a/src/server/ipc.h
++++ b/src/server/ipc.h
+@@ -33,13 +33,14 @@
+       EventScreenCast = 1 << 6,
+       EventLayers = 1 << 7,
+       EventOutputs = 1 << 8,
++      EventImeCursor = 1 << 9,
+     };
+     // Number of bits above; sizes the last-broadcast cache.
+-    static constexpr size_t kEventCount = 9;
++    static constexpr size_t kEventCount = 10;
+     // Subscribable names in bit order: the subscribe handler matches against this table and `umbriel subscribe`
+     // lists it, so a new family cannot be accepted by one and unknown to the other.
+     static constexpr std::array<std::string_view, kEventCount> kEventNames = {
+-        "theme", "overview", "keyboard_layout", "windows", "workspaces", "submap", "screencast", "layers", "outputs"
++        "theme", "overview", "keyboard_layout", "windows", "workspaces", "submap", "screencast", "layers", "outputs", "ime_cursor"
+     };
+ 
+     Ipc(Server& server, const std::string& waylandSocketName);
+@@ -53,6 +54,7 @@
+     void notifyKeyboardLayoutChanged();
+     void notifySubmapChanged();
+     void notifyScreenCastChanged();
++    void notifyImeCursorChanged();
+     // Paced: these families can change on every pointer motion or layer commit, and each event is a full snapshot.
+     void notifyWindowsChanged() { m_windowsPacer.schedule(); }
+     void notifyWorkspacesChanged() { m_workspacesPacer.schedule(); }

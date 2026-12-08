@@ -172,6 +172,8 @@ pub const Center = struct {
         }
         c.start_tab = .overview;
         c.visible = true;
+        app.show_gpu = c.shell.config.current.resources.show_gpu;
+        app.show_vram = c.shell.config.current.resources.show_vram;
         app.show();
         c.seconds = 0;
         c.tick.after(1000);

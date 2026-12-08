@@ -18,14 +18,29 @@ const borrow = std.json.ParseOptions{ .ignore_unknown_fields = true, .allocate =
 const keep_bytes = 64 << 10;
 
 /// The families of the subscription (docs/user/ipc.md, "Event stream").
-pub const Family = enum { workspaces, windows, outputs, keyboard_layout, overview };
+pub const Family = enum { workspaces, windows, outputs, keyboard_layout, overview, ime_cursor };
+const base_families = [_][]const u8{
+    "workspaces", "windows", "outputs", "keyboard_layout", "overview",
+};
 const families = @typeInfo(Family).@"enum".field_names;
 
 /// The request that changes the connection into the event stream.
 pub const subscribe = blk: {
     var line: []const u8 = "{\"cmd\":\"subscribe\",\"events\":[";
-    for (families, 0..) |name, i| line = line ++ (if (i > 0) "," else "") ++ "\"" ++ name ++ "\"";
+    for (base_families, 0..) |name, i| {
+        line = line ++ (if (i > 0) "," else "") ++ "\"" ++ name ++ "\"";
+    }
     break :blk line ++ "]}";
+};
+const subscribe_ime = "{\"cmd\":\"subscribe\",\"events\":[\"ime_cursor\"]}\n";
+
+const ImeCursorJson = struct {
+    valid: bool = false,
+    exact: bool = false,
+    x: i32 = 0,
+    y: i32 = 0,
+    w: i32 = 0,
+    h: i32 = 0,
 };
 
 /// A window of umbriel. The fields have the names of the umbriel JSON. The
@@ -165,6 +180,7 @@ pub const Umbriel = struct {
         h.stream.fd = fd;
         head.available = true;
         h.toplevels.start(gpa);
+        if (probeImeCursor(socket)) _ = linux.write(fd, subscribe_ime.ptr, subscribe_ime.len);
     }
 
     pub fn deinit(h: *Umbriel) void {
@@ -233,9 +249,39 @@ pub const Umbriel = struct {
                 h.overview = (data(struct { open: bool = false }, a, line) orelse return).open;
                 return;
             },
+            .ime_cursor => {
+                const new = data(ImeCursorJson, a, line) orelse return;
+                h.setImeCursor(new);
+                return;
+            },
         }
         h.structure = true;
         h.head.stale = true;
+    }
+
+    fn setImeCursor(h: *Umbriel, new: ImeCursorJson) void {
+        h.head.ime_cursor = .{
+            .valid = new.valid,
+            .exact = new.exact,
+            .x = new.x,
+            .y = new.y,
+            .w = new.w,
+            .h = new.h,
+            .seq = h.head.ime_cursor.seq +% 1,
+            .changed = true,
+        };
+    }
+
+    pub fn queryCaret(h: *Umbriel) void {
+        if (!h.head.available or h.path_len == 0) return;
+        var reply: [512]u8 = undefined;
+        var fba = std.heap.FixedBufferAllocator.init(&reply);
+        const got = jsonl.request(
+            fba.allocator(), h.path(), "{\"cmd\":\"ime-cursor\"}",
+        ) catch return;
+        const Ok = struct { ok: ?ImeCursorJson = null };
+        const parsed = std.json.parseFromSliceLeaky(Ok, fba.allocator(), got, borrow) catch return;
+        if (parsed.ok) |cur| h.setImeCursor(cur);
     }
 
     /// Copy the rows and their strings into the arena of the family `f`. The
@@ -557,6 +603,21 @@ pub fn windowId(address: []const u8) ?[]const u8 {
     if (address.len == 0 or address.len > 32) return null;
     for (address) |ch| if (!std.ascii.isHex(ch)) return null;
     return address;
+}
+
+/// Returns true when the running umbriel supports the `ime-cursor` IPC command.
+pub fn probeImeCursor(socket: []const u8) bool {
+    if (socket.len == 0) return false;
+    var reply: [512]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&reply);
+    const got = jsonl.request(
+        fba.allocator(), socket, "{\"cmd\":\"ime-cursor\"}",
+    ) catch return false;
+    const Ok = struct { ok: ?ImeCursorJson = null };
+    const parsed = std.json.parseFromSliceLeaky(
+        Ok, fba.allocator(), got, borrow,
+    ) catch return false;
+    return parsed.ok != null;
 }
 
 /// The request line of an action. `fields` is the JSON text after "cmd".

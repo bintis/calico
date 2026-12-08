@@ -646,21 +646,22 @@ fn overview(b: *Builder, model: Model, g: Grid) !void {
     try b.card(sys);
     const sys_in = sys.inset(12);
     try b.title(sys_in, i18n.t("center.overview.system"));
-    const step = (sys_in.h - 28) / 4;
-    try b.meter(sys_in.row(28, step), "CPU", model.usage.cpu, "");
-    try b.meter(
-        sys_in.row(28 + step, step),
-        i18n.t("center.system.memory"),
-        model.usage.memory,
-        "",
-    );
-    try b.meter(sys_in.row(28 + 2 * step, step), "GPU", model.usage.gpu, "");
-    try b.meter(
-        sys_in.row(28 + 3 * step, step),
-        i18n.t("center.system.vram"),
-        model.usage.vram,
-        "",
-    );
+    const has_gpu = model.usage.gpu != null;
+    const has_vram = model.usage.vram != null;
+    const rows: usize = 2 + @as(usize, @intFromBool(has_gpu)) + @as(usize, @intFromBool(has_vram));
+    const step = (sys_in.h - 28) / @as(f32, @floatFromInt(rows));
+    var ry: f32 = 28;
+    try b.meter(sys_in.row(ry, step), "CPU", model.usage.cpu, "");
+    ry += step;
+    try b.meter(sys_in.row(ry, step), i18n.t("center.system.memory"), model.usage.memory, "");
+    ry += step;
+    if (has_gpu) {
+        try b.meter(sys_in.row(ry, step), "GPU", model.usage.gpu, "");
+        ry += step;
+    }
+    if (has_vram) {
+        try b.meter(sys_in.row(ry, step), i18n.t("center.system.vram"), model.usage.vram, "");
+    }
 
     try player.mediaCard(b, model, g.cell(0, 2, 4, 2));
 }

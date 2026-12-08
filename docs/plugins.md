@@ -242,6 +242,30 @@ A plugin from a package (`$XDG_DATA_DIRS`) has no **Remove** button.
 
 The **Open** button opens the user plugin folder in the file manager.
 
+## Built-in Plugins
+
+### Compositor Driver Plugins
+
+| Driver ID | Compositor | Capabilities Summary |
+|---|---|---|
+| `hyprland` | **Hyprland** (0.57+) | Workspaces, windows, minimize, layouts, rules, appearance & shortcut sync, live thumbnails |
+| `niri` | **niri** | Workspaces, window list, display config, `appearance.kdl` sync, dropdown placement, overview |
+| `cosmic` | **COSMIC** (`cosmic-comp`) | Workspaces, windows, minimize, display config, `cosmic-config` sync, live thumbnails |
+| `umbriel` | **umbriel** | Workspaces, windows, minimize, layouts, rules, display config, appearance sync, live thumbnails |
+
+For building drivers for additional compositors, see [Compositor Driver SDK](compositor-sdk.md).
+
+### Official Extension Plugins
+
+By default, **`calico-shell` bundles only `liuguang`** alongside the built-in compositor drivers; other plugins in `plugins/` are **not bundled by default** and can be installed on demand into `~/.config/calico-shell/plugins/<id>/` or via **Settings → Plugins**:
+
+| Plugin | Default Packaging | Description |
+|---|---|---|
+| `plugins/liuguang` | **Bundled & Enabled** | **Liuguang Live Wallpaper**: low-overhead video and animated desktop background provider with a bar menu (requires [liuguang](https://github.com/suluoMISS/liuguang)). |
+| `plugins/ghostty` | Optional (not bundled) | **Ghostty Theme Sync**: syncs Ghostty background, text color, and opacity with the shell. |
+| `plugins/looking-glass` | Optional (not bundled) | **Looking Glass**: reserves a dedicated workspace labeled `LG` for `looking-glass-client`. |
+| `plugins/qqtui` | Optional (not bundled) | **Terminal QQ**: bar button toggling a dropdown terminal running [qqtui](https://github.com/bintis/qqtui). |
+
 ## Control commands
 
 `calicoctl plugins <command>` controls the plugins:
@@ -249,3 +273,42 @@ The **Open** button opens the user plugin folder in the file manager.
 `zone <id> <zone>`, `move <id> <x> <y>`, `resize <id> <w> <h>` and
 `trigger <id> [click|right|up|down|action1|action2|window]`,
 `install <url|OWNER/REPO>` and `remove <id>`.
+
+## Quickstart Example
+
+Generate a starter plugin immediately:
+
+```bash
+calicoctl plugins scaffold demo both
+```
+
+Minimal example (`~/.config/calico-shell/plugins/my-pomodoro/plugin.toml`):
+
+```toml
+name = "Pomodoro"
+description = "Bar applet + desktop widget example"
+kind = "both"
+zone = "right"
+enabled = true
+interval_ms = 5000
+icon = "sparkle"
+exec = "./status.sh"
+on_click = "./status.sh toggle"
+on_settings = "./status.sh sync"
+option = "focus_min|Focus length|choice|25=25 min,45=45 min"
+option = "notify|End notification|toggle|true"
+```
+
+Executable `status.sh`:
+
+```sh
+#!/bin/sh
+echo "text=Focus ${CALICO_OPT_FOCUS_MIN}m"
+echo "sub=Accent $CALICO_THEME_ACCENT"
+echo "badge=ON"
+echo "progress=60"
+echo "action1_label=Reset"
+echo "action1_cmd=./status.sh reset"
+echo "menu=Start focus|./status.sh start"
+echo "menu=Pause timer|./status.sh pause"
+```
