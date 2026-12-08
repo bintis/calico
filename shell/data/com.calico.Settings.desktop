@@ -1,0 +1,17 @@
+[Desktop Entry]
+# Copyright (c) 2026 Calico contributors
+# SPDX-License-Identifier: LicenseRef-Calico
+Type=Application
+Name=Calico Settings
+Name[zh]=Calico 设置
+Name[zh_CN]=Calico 设置
+Comment=Settings of the Calico desktop shell
+Comment[zh]=Calico 外壳设置
+Comment[zh_CN]=Calico 外壳设置
+Exec=calico-shell settings
+Icon=calico-shell
+Terminal=false
+Categories=Settings;DesktopSettings;System;
+Keywords=Calico;Shell;Settings;Preferences;Config;Panel;Dock;Desktop;Appearance;设置;外观;顶栏;程序坞;桌面;
+StartupWMClass=com.calico.Settings
+StartupNotify=false

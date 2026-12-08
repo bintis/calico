@@ -1,0 +1,27 @@
+# 流光 (Liuguang): video and picture wallpapers. A click opens the menu.
+# The options write ~/.config/liuguang/config.toml and reload the daemon.
+name = "流光"
+kind = "applet"
+zone = "right"
+enabled = true
+interval_ms = 5000
+icon = "image"
+icon_only = true
+description = "流光动态壁纸 · 点击打开菜单"
+exec = "./status.sh"
+on_settings = "./apply.sh"
+# Wallpaper provider contribution (docs/plugins.md). The shell uses it only
+# while this plugin is enabled.
+wallpaper.start = "./wallpaper.sh start"
+wallpaper.stop = "./wallpaper.sh stop"
+wallpaper.apply = "./wallpaper.sh apply"
+wallpaper.resume = "./wallpaper.sh resume"
+wallpaper.media = "./wallpaper.sh media"
+wallpaper.ready = "$XDG_RUNTIME_DIR/liuguang/control.sock"
+wallpaper.state = "$XDG_STATE_HOME/liuguang/state.json"
+option = "slideshow|自动轮换|toggle|true"
+option = "interval|轮换间隔|choice|300=5 分钟,600=10 分钟,1800=30 分钟,3600=1 小时"
+option = "effect|切换效果|choice|fade=淡入淡出,slide=滑动,wipe=擦除,circle=圆形,none=无"
+option = "fps|视频帧率上限|choice|30=30,60=60,120=120"
+option = "pause_fullscreen|全屏时暂停|toggle|true"
+option = "mute|静音|toggle|true"

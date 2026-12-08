@@ -1,0 +1,10 @@
+result
+result-*
+deps
+dist/
+.ci-deps/
+.claude/
+.direnv/
+.DS_Store
+*.swp
+*~

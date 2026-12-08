@@ -1,0 +1,11 @@
+# niri: the compositor driver of calico-shell for niri.
+# The driver is native code in the shell binary. Its source is in this
+# directory (driver.zig). This file is the switch of the driver: the shell
+# starts the driver only when this plugin is enabled and the session runs
+# niri. See docs/compositors.md and "Contribution: compositor" in
+# docs/plugins.md.
+name = "niri"
+kind = "compositor"
+enabled = true
+description = "niri 合成器驱动 · 工作区、窗口和总览"
+compositor.driver = "niri"

@@ -1,0 +1,54 @@
+From 03ba0cf9b8742b91300ef5935f067289a21eb2a4 Mon Sep 17 00:00:00 2001
+Subject: [PATCH] overview: do not restore a stale fullscreen occlusion alpha
+
+Overview saves WINDOW_ALPHA_FULLSCREEN of each window that a fullscreen or
+maximized window covers, and writes the saved value back on exit. The
+fullscreen state can end while overview is open: the exit path clears it
+when the user selects a covered window, and a focus dispatch can clear it
+too. Hyprland then sets the alpha to 1, and the restore writes the old 0
+back. The window stays mapped but transparent until Hyprland recomputes
+the workspace.
+
+Restore a saved alpha only while the workspace of the window still has a
+fullscreen window. Otherwise set the alpha to 1.
+
+diff --git a/src/overview_controller.cpp b/src/overview_controller.cpp
+--- a/src/overview_controller.cpp
++++ b/src/overview_controller.cpp
+@@ -11559,11 +11559,36 @@
+             workspaceMonitor->m_solitaryClient.reset();
+     }
+ 
++    // A fullscreen or maximized window can leave that state while overview is
++    // open. The exit path clears it for an occluded exit target, and a focus
++    // dispatch can clear it too. Hyprland then sets the occlusion alpha of the
++    // other windows on that workspace to 1, but the backup still holds 0.
++    // Restore a backup only while its workspace still has a fullscreen window.
++    // Otherwise the window stays transparent after overview exits.
++    const auto workspaceHasFullscreenWindow = [](const PHLWORKSPACE& workspace) {
++        if (!workspace)
++            return false;
++
++        for (const auto& candidate : Desktop::viewState()->windows()) {
++            if (!candidate || !candidate->mapped() || candidate->m_workspace != workspace)
++                continue;
++            if (Fullscreen::controller()->getFullscreenModes(candidate).internal != FSMODE_NONE)
++                return true;
++        }
++        return false;
++    };
++
+     for (const auto& backup : m_fullscreenAlphaBackups) {
+         if (!backup.window)
+             continue;
+ 
+         auto& alpha = backup.window->presentation().alpha(Desktop::View::WINDOW_ALPHA_FULLSCREEN);
++        if (!workspaceHasFullscreenWindow(backup.window->m_workspace)) {
++            alpha->setValueAndWarp(1.0F);
++            *alpha = 1.0F;
++            continue;
++        }
++
+         alpha->setValueAndWarp(backup.value);
+         if (std::abs(backup.goal - backup.value) > 0.0001F)
+             *alpha = backup.goal;

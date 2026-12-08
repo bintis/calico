@@ -1,0 +1,215 @@
+Calico: export native Wayland text-input cursor rectangle over Hyprland IPC.
+
+Fcitx5 Kimpanel under native Wayland receives SetSpotRect(0,0,0,0) because
+zwp_text_input_v3 sends surface-local cursor rectangles only to the compositor.
+Export the global logical cursor rect (parent surface global box + text-input
+cursor box, falling back to the surface box if no caret rect is committed yet)
+via socket2 `imecursor>>state,x,y,w,h` events and the `imecursor` / `j/imecursor`
+socket1 query.
+
+diff --git a/src/ipc/s1/Commands.cpp b/src/ipc/s1/Commands.cpp
+index fb12ee2..69ca731 100644
+--- a/src/ipc/s1/Commands.cpp
++++ b/src/ipc/s1/Commands.cpp
+@@ -1398,6 +1398,28 @@ static std::string cursorPosRequest(eHyprCtlOutputFormat format, std::string req
+     return "error";
+ }
+ 
++static std::string imeCursorRequest(eHyprCtlOutputFormat format, std::string request) {
++    const auto INFO = g_pInputManager ? g_pInputManager->m_relay.getIMECursorRect() : SIMECursorRect{};
++
++    if (format == eHyprCtlOutputFormat::FORMAT_NORMAL) {
++        return std::format("{},{},{},{},{},{}", INFO.valid ? (INFO.exact ? 1 : 2) : 0, INFO.x, INFO.y, INFO.w, INFO.h, INFO.monitor);
++    }
++
++    return std::format(R"#(
++{{
++    "valid": {},
++    "exact": {},
++    "x": {},
++    "y": {},
++    "w": {},
++    "h": {},
++    "monitor": "{}"
++}}
++)#",
++                       INFO.valid ? "true" : "false", INFO.exact ? "true" : "false", INFO.x, INFO.y, INFO.w, INFO.h,
++                       escapeJSONStrings(INFO.monitor));
++}
++
+ static std::string dispatchSetCursor(eHyprCtlOutputFormat format, std::string request) {
+     CVarList    vars(request, 0, ' ');
+ 
+@@ -2092,6 +2114,7 @@ void IPC::Socket1::registerBuiltinCommands(CSocket1& socket) {
+     socket.registerCommand(legacyCommand("devices", COMMAND_MATCH_EXACT, devicesRequest));
+     socket.registerCommand(legacyCommand("splash", COMMAND_MATCH_EXACT, splashRequest));
+     socket.registerCommand(legacyCommand("cursorpos", COMMAND_MATCH_EXACT, cursorPosRequest));
++    socket.registerCommand(legacyCommand("imecursor", COMMAND_MATCH_EXACT, imeCursorRequest));
+     socket.registerCommand(legacyCommand("binds", COMMAND_MATCH_EXACT, bindsRequest));
+     socket.registerCommand(legacyCommand("globalshortcuts", COMMAND_MATCH_EXACT, globalShortcutsRequest));
+     socket.registerCommand(SCommand{.name = "systeminfo", .match = COMMAND_MATCH_EXACT, .handler = [](const SRequest& request) { return systemInfoRequest(request); }});
+diff --git a/src/managers/input/InputMethodRelay.cpp b/src/managers/input/InputMethodRelay.cpp
+index 48229ca..9407451 100644
+--- a/src/managers/input/InputMethodRelay.cpp
++++ b/src/managers/input/InputMethodRelay.cpp
+@@ -5,6 +5,12 @@
+ #include "../../protocols/TextInputV1.hpp"
+ #include "../../protocols/InputMethodV2.hpp"
+ #include "../../protocols/core/Compositor.hpp"
++#include "../../desktop/view/WLSurface.hpp"
++#include "../../ipc/s2/S2.hpp"
++#include "../../output/Monitor.hpp"
++#include "../../state/MonitorState.hpp"
++#include <cmath>
++#include <format>
+ 
+ CInputMethodRelay::CInputMethodRelay() {
+     static auto P = Event::bus()->m_events.input.keyboard.focus.listen([&](SP<CWLSurfaceResource> surf) { onKeyboardFocus(surf); });
+@@ -44,6 +50,7 @@ void CInputMethodRelay::onNewIME(SP<CInputMethodV2> pIME) {
+         if (PTI)
+             PTI->leave();
+ 
++        publishIMECursor(false);
+         m_inputMethod.reset();
+     });
+ 
+@@ -112,6 +119,8 @@ void CInputMethodRelay::activateIME(CTextInput* pInput, bool shouldCommit) {
+     m_inputMethod->activate();
+     if (shouldCommit)
+         commitIMEState(pInput);
++    else
++        publishIMECursor(true);
+ }
+ 
+ void CInputMethodRelay::deactivateIME(CTextInput* pInput, bool shouldCommit) {
+@@ -120,14 +129,18 @@ void CInputMethodRelay::deactivateIME(CTextInput* pInput, bool shouldCommit) {
+ 
+     m_inputMethod->deactivate();
+     if (shouldCommit)
+-        commitIMEState(pInput);
++        commitIMEState(pInput, false);
++    if (shouldCommit || !pInput)
++        publishIMECursor(false);
+ }
+ 
+-void CInputMethodRelay::commitIMEState(CTextInput* pInput) {
++void CInputMethodRelay::commitIMEState(CTextInput* pInput, bool publishCursor) {
+     if (m_inputMethod.expired())
+         return;
+ 
+     pInput->commitStateToIME(m_inputMethod.lock());
++    if (publishCursor)
++        publishIMECursor(true);
+ }
+ 
+ void CInputMethodRelay::onKeyboardFocus(SP<CWLSurfaceResource> pSurface) {
+@@ -177,3 +190,62 @@ CInputPopup* CInputMethodRelay::popupFromSurface(const SP<CWLSurfaceResource> su
+ 
+     return nullptr;
+ }
++
++
++SIMECursorRect CInputMethodRelay::getIMECursorRect() {
++    const auto PFOCUSEDTI = getFocusedTextInput();
++    if (!PFOCUSEDTI || !PFOCUSEDTI->isEnabled())
++        return {};
++
++    const auto OWNER = Desktop::View::CWLSurface::fromResource(PFOCUSEDTI->focusedSurface());
++    if (!OWNER)
++        return {};
++
++    const auto PARENTBOX = OWNER->getSurfaceBoxGlobal();
++    if (!PARENTBOX)
++        return {};
++
++    SIMECursorRect info;
++    info.valid = true;
++
++    if (PFOCUSEDTI->hasCursorRectangle()) {
++        const CBox CURSOR = PFOCUSEDTI->cursorBox();
++        info.exact        = true;
++        info.x            = sc<int>(std::round(PARENTBOX->x + CURSOR.x));
++        info.y            = sc<int>(std::round(PARENTBOX->y + CURSOR.y));
++        info.w            = std::max(0, sc<int>(std::round(CURSOR.w)));
++        info.h            = std::max(0, sc<int>(std::round(CURSOR.h)));
++    } else {
++        info.exact = false;
++        info.x     = sc<int>(std::round(PARENTBOX->x));
++        info.y     = sc<int>(std::round(PARENTBOX->y));
++        info.w     = std::max(0, sc<int>(std::round(PARENTBOX->w)));
++        info.h     = std::max(0, sc<int>(std::round(PARENTBOX->h)));
++    }
++
++    PHLMONITOR pMonitor = State::monitorState()->query().vec(Vector2D{sc<double>(info.x), sc<double>(info.y + info.h)}).run();
++    if (!pMonitor)
++        pMonitor = State::monitorState()->query().vec(PARENTBOX->middle()).run();
++    if (pMonitor)
++        info.monitor = pMonitor->m_name;
++
++    return info;
++}
++
++void CInputMethodRelay::publishIMECursor(bool active) {
++    if (!IPC::Socket2::sock())
++        return;
++
++    std::string data = "0,0,0,0,0";
++    if (active) {
++        const auto INFO = getIMECursorRect();
++        if (INFO.valid)
++            data = std::format("{},{},{},{},{}", INFO.exact ? 1 : 2, INFO.x, INFO.y, INFO.w, INFO.h);
++    }
++
++    if (data == m_lastIMECursorEvent)
++        return;
++
++    m_lastIMECursorEvent = data;
++    IPC::Socket2::sock()->postEvent({.event = "imecursor", .data = std::move(data)});
++}
+diff --git a/src/managers/input/InputMethodRelay.hpp b/src/managers/input/InputMethodRelay.hpp
+index 0f66fae..fa4b66f 100644
+--- a/src/managers/input/InputMethodRelay.hpp
++++ b/src/managers/input/InputMethodRelay.hpp
+@@ -15,6 +15,16 @@ namespace Render {
+ class CTextInputV1;
+ class CInputMethodV2;
+ 
++struct SIMECursorRect {
++    bool        valid   = false;
++    bool        exact   = false;
++    int         x       = 0;
++    int         y       = 0;
++    int         w       = 0;
++    int         h       = 0;
++    std::string monitor = "";
++};
++
+ class CInputMethodRelay {
+   public:
+     CInputMethodRelay();
+@@ -25,13 +35,16 @@ class CInputMethodRelay {
+ 
+     void               activateIME(CTextInput* pInput, bool shouldCommit = true);
+     void               deactivateIME(CTextInput* pInput, bool shouldCommit = true);
+-    void               commitIMEState(CTextInput* pInput);
++    void               commitIMEState(CTextInput* pInput, bool publishCursor = true);
+     void               removeTextInput(CTextInput* pInput);
+ 
+     void               onKeyboardFocus(SP<CWLSurfaceResource>);
+ 
+     CTextInput*        getFocusedTextInput();
+ 
++    SIMECursorRect     getIMECursorRect();
++    void               publishIMECursor(bool active = true);
++
+     void               removePopup(CInputPopup*);
+ 
+     CInputPopup*       popupFromCoords(const Vector2D& point);
+@@ -46,6 +59,7 @@ class CInputMethodRelay {
+     std::vector<UP<CInputPopup>> m_inputMethodPopups;
+ 
+     WP<CWLSurfaceResource>       m_lastKbFocus;
++    std::string                  m_lastIMECursorEvent;
+ 
+     struct {
+         CHyprSignalListener newTIV3;

@@ -1,0 +1,198 @@
+name: Release & Package
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to publish (defaults to ref name or v<version>)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build-ubuntu:
+    runs-on: ubuntu-24.04
+    outputs:
+      liuguang_sha: ${{ steps.liuguang.outputs.sha }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Zig 0.17.1
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+
+      - name: Install system build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build meson pkg-config \
+            git curl jq dpkg-dev ca-certificates \
+            libwayland-dev libwayland-bin wayland-protocols \
+            libvulkan-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev \
+            libxkbcommon-dev libpng-dev libturbojpeg0-dev libwebp-dev \
+            libpam0g-dev libglib2.0-dev \
+            libfcitx5core-dev fcitx5-modules-dev \
+            libdrm-dev libva-dev libavformat-dev libavcodec-dev libavutil-dev libswscale-dev
+
+      - name: Build static plutovg + plutosvg
+        run: bash .github/scripts/build-plutosvg.sh
+
+      - name: Fetch Wayland protocol XMLs
+        run: bash .github/scripts/fetch-protocols.sh "$RUNNER_TEMP/protocols" "$GITHUB_ENV"
+
+      - name: Fetch locked zui dependency
+        run: |
+          ZUI_REV="$(jq -r '.nodes.zui.locked.rev' flake.lock)"
+          rm -rf shell/deps/zui
+          mkdir -p shell/deps
+          git clone --filter=blob:none https://github.com/bintis/zui.git shell/deps/zui
+          git -C shell/deps/zui checkout "$ZUI_REV"
+
+      - name: Run unit tests
+        working-directory: shell
+        run: |
+          export PKG_CONFIG_PATH="/usr/local/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+          zig build test
+
+      - name: Package calico-shell, plugins, and addons (.deb & .tar.gz)
+        run: bash .github/scripts/package-calico-deb-tar.sh
+
+      - name: Checkout upstream liuguang (main) & package (.deb & .tar.gz)
+        id: liuguang
+        run: |
+          git clone --branch main --single-branch https://github.com/suluoMISS/liuguang.git "$RUNNER_TEMP/liuguang"
+          echo "sha=$(git -C "$RUNNER_TEMP/liuguang" rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          bash .github/scripts/package-liuguang.sh --mode deb-tar --src "$RUNNER_TEMP/liuguang" --out "$PWD/dist"
+
+      - name: Upload Ubuntu/Debian & generic Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-ubuntu
+          path: dist/*
+
+  build-arch:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Fetch Zig 0.17.1, protocols, zui, and upstream liuguang (main)
+        run: |
+          mkdir -p "$RUNNER_TEMP/zig" "$RUNNER_TEMP/protocols" dist
+          curl -fsSL "https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz" \
+            | tar -xJ --strip-components=1 -C "$RUNNER_TEMP/zig"
+
+          bash .github/scripts/fetch-protocols.sh "$RUNNER_TEMP/protocols" >/dev/null
+
+          ZUI_REV="$(jq -r '.nodes.zui.locked.rev' flake.lock)"
+          rm -rf shell/deps/zui
+          mkdir -p shell/deps
+          git clone --filter=blob:none https://github.com/bintis/zui.git shell/deps/zui
+          git -C shell/deps/zui checkout "$ZUI_REV"
+
+          git clone --branch main --single-branch https://github.com/suluoMISS/liuguang.git "$RUNNER_TEMP/liuguang"
+
+      - name: Build Arch Linux (.pkg.tar.zst) packages in archlinux container
+        run: |
+          docker run --rm \
+            -v "$PWD:/work" \
+            -v "$RUNNER_TEMP/zig:/opt/zig:ro" \
+            -v "$RUNNER_TEMP/protocols:/opt/protocols:ro" \
+            -v "$RUNNER_TEMP/liuguang:/opt/liuguang" \
+            -e "CALICO_WAYLAND_PROTOCOLS=/opt/protocols/wayland-protocols" \
+            -e "CALICO_WLR_PROTOCOLS=/opt/protocols/wlr-protocols" \
+            -e "CALICO_HYPRLAND_PROTOCOLS=/opt/protocols/hyprland-protocols" \
+            -e "CALICO_COSMIC_PROTOCOLS=/opt/protocols/cosmic-protocols" \
+            -e "LIUGUANG_WAYLAND_PROTOCOLS=/opt/protocols/wayland-protocols" \
+            -e "LIUGUANG_WLR_PROTOCOLS=/opt/protocols/wlr-protocols" \
+            -w /work \
+            archlinux:latest \
+            bash -euo pipefail -c '
+              pacman -Syu --noconfirm --needed \
+                base-devel git sudo pkgconf cmake ninja \
+                wayland wayland-protocols vulkan-headers vulkan-icd-loader \
+                freetype2 harfbuzz fontconfig libxkbcommon libpng \
+                libjpeg-turbo libwebp plutosvg pam glib2 fcitx5 hyprland \
+                ffmpeg libva libdrm
+              export PATH="/opt/zig:$PATH"
+              bash .github/scripts/package-calico-arch.sh
+              bash .github/scripts/package-liuguang.sh --mode arch --src /opt/liuguang --out /work/dist
+            '
+
+      - name: Upload Arch Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-arch
+          path: dist/*.pkg.tar.zst
+
+  publish-release:
+    needs: [build-ubuntu, build-arch]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: release-assets
+        run: |
+          sha256sum * > SHA256SUMS.txt
+          ls -lh
+
+      - name: Resolve release tag
+        id: meta
+        run: |
+          if [ -n "${{ inputs.tag }}" ]; then
+            TAG="${{ inputs.tag }}"
+          elif [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            VER="$(sed -n 's/.*\.version = "\([^"]*\)".*/\1/p' shell/build.zig.zon | head -n 1)"
+            TAG="v${VER}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          LIUGUANG_SHA: ${{ needs.build-ubuntu.outputs.liuguang_sha }}
+        run: |
+          NOTES_FILE="$RUNNER_TEMP/release-notes.md"
+          cat > "$NOTES_FILE" <<EOF
+          ## Calico ${TAG}
+
+          ### Included Packages
+          - **calico-shell** (with \`calicoctl\`, bundled \`liuguang\` plugin, and built-in compositor drivers):
+            - Arch Linux: \`calico-shell-*-x86_64.pkg.tar.zst\`
+            - Ubuntu / Debian: \`calico-shell_*_amd64.deb\`
+            - Generic Linux Archive: \`calico-shell-*-x86_64-linux.tar.gz\`
+          - **Optional Official Plugins**:
+            - \`calico-plugin-ghostty-*.tar.gz\`, \`calico-plugin-looking-glass-*.tar.gz\`, \`calico-plugin-qqtui-*.tar.gz\`, \`calico-plugins-optional-*.tar.gz\`
+          - **Addons & Login1 Shim**:
+            - \`calico-fcitx5-grid\` (\`.pkg.tar.zst\`, \`.deb\`), \`calico-hypr-ime-cursor\` (\`.pkg.tar.zst\`), \`calico-login1-shim\` (\`.pkg.tar.zst\`, \`.deb\`), \`calico-addons-*-x86_64-linux.tar.gz\`
+          - **Upstream \`liuguang\`** (tracked from [\`suluoMISS/liuguang\`](https://github.com/suluoMISS/liuguang) \`main\` @ \`${LIUGUANG_SHA}\`):
+            - \`liuguang-*-x86_64.pkg.tar.zst\`, \`liuguang_*_amd64.deb\`, \`liuguang-*-x86_64-linux.tar.gz\`
+          EOF
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+            gh release edit "$TAG" --notes-file "$NOTES_FILE" --latest
+          else
+            gh release create "$TAG" release-assets/* \
+              --title "Calico ${TAG}" \
+              --notes-file "$NOTES_FILE" \
+              --latest
+          fi

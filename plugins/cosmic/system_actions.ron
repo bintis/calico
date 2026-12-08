@@ -1,0 +1,14 @@
+// Example for a COSMIC session with calico-shell: the system shortcuts of
+// cosmic-comp start the surfaces of calico-shell.
+// Copy this file to the path that follows (the file name has no extension):
+//   ~/.config/cosmic/com.system76.CosmicSettings.Shortcuts/v1/system_actions
+// The names are the System actions of the COSMIC shortcuts (for example
+// Super+/ is "Launcher" and Alt+Tab is "WindowSwitcher").
+{
+    Launcher: "calico-shell launcher toggle",
+    AppLibrary: "calico-shell launcher toggle",
+    WindowSwitcher: "calico-shell switcher next",
+    WindowSwitcherPrevious: "calico-shell switcher prev",
+    LockScreen: "calico-shell lock",
+    LogOut: "calico-shell power logout",
+}

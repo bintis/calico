@@ -1,0 +1,23 @@
+# Ghostty: the background of the Ghostty terminal follows the shell.
+# - The background color and the text color are the colors of the shell. The
+#   input method candidate window has the same colors.
+# - The background opacity is the opacity of the shell panels (the opacity of
+#   the input method candidate window), or the "不透明度" slider of the
+#   appearance settings.
+# The plugin is off by default because it adds one include line to the
+# Ghostty configuration of the user (see sync.sh).
+# The plugin has no bar button by default (zone = "off"). The script still
+# runs each second and stops immediately when no value changed.
+name = "Ghostty"
+kind = "applet"
+zone = "off"
+enabled = false
+interval_ms = 1000
+icon = "window"
+icon_only = true
+description = "Ghostty 终端 · 背景颜色和不透明度跟随外壳"
+exec = "./sync.sh"
+option = "color|颜色跟随外壳（背景和文字）|toggle|true"
+option = "follow|不透明度跟随外壳|toggle|true"
+option = "source|不透明度来源|choice|panel=面板（与输入法候选窗相同）,slider=外观设置的不透明度滑块"
+option = "offset|不透明度偏移|choice|0=不变,-5=降低 0.05,-10=降低 0.10,-20=降低 0.20,-30=降低 0.30,-40=降低 0.40"

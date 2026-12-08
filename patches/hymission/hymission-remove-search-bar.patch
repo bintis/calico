@@ -1,0 +1,41 @@
+From 03ba0cf9b8742b91300ef5935f067289a21eb2a4 Mon Sep 17 00:00:00 2001
+Subject: [PATCH] overview: do not open the search bar with the overview
+
+With vim_keys = 0 and pick_labels_enabled = 0, overview starts the search
+helper on every open. The helper draws the "Search windows" box at the top
+of the monitor. Calico does not use window search, so overview no longer
+starts the helper on open.
+
+Without the search helper, m_searchActive stays false on open, which would
+otherwise enable live mid-frame real focus sync on pointer hover. Keep
+shouldSyncRealFocusDuringOverview() disabled when both pick_labels_enabled
+and vim_keys are off so hover selection stays visual-only.
+
+The "/" key can still start a search when vim_keys or pick_labels_enabled
+is set. The 64 px search header stays reserved in the layout.
+
+diff --git a/src/overview_controller.cpp b/src/overview_controller.cpp
+--- a/src/overview_controller.cpp
++++ b/src/overview_controller.cpp
+@@ -8246,6 +8246,10 @@ std::vector<PHLMONITOR> OverviewController::ownedMonitors() const {
+ }
+ 
+ bool OverviewController::shouldSyncRealFocusDuringOverview() const {
++    // Without the search helper, m_searchActive stays false on open. Keep
++    // hover selection visual-only instead of focusing real windows mid-frame.
++    if (!pickLabelsEnabled() && !vimKeysEnabled())
++        return false;
+     return !m_searchActive && shouldSyncOverviewLiveFocus(shouldHandleInput(), focusFollowsMouseEnabled(), m_inputFollowMouseBackup);
+ }
+ 
+@@ -11744,8 +11748,8 @@ void OverviewController::beginOpen(const PHLMONITOR& monitor, ScopeOverride requ
+     m_state = std::move(next);
+     sendSearchResultCount();
+     warnAboutVimLabels();
+-    if (!pickLabelsEnabled() && !vimKeysEnabled())
+-        (void)startSearchInput();
++    // Calico has no search bar: overview does not start the search helper on
++    // open. The helper drew the "Search windows" box and took the keyboard.
+     armOverviewRenderState(m_state);
+     m_hoverSelectionAnchorValid = false;
+     m_hoverSelectionRetargetBlockedUntil = {};

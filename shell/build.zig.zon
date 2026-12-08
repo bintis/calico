@@ -1,0 +1,25 @@
+// Copyright (c) 2026 Calico contributors
+// SPDX-License-Identifier: LicenseRef-Calico
+.{
+    .name = .calico_shell,
+    .version = "0.1.0",
+    .fingerprint = 0xd3aa86f82b9c965d,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        .zui = .{ .path = "deps/zui" },
+        .zlinter = .{
+            .url = "git+https://github.com/KurtWagner/zlinter#e1f92a1159a36fa301730596f742d0f66e60908d",
+            .hash = "zlinter-0.0.1-OjQ08aZsFgB3c_awcIosz3PylM-2Xui24XuPsEONY3n1",
+            .lazy = true,
+        },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "build-support",
+        "src",
+        "data",
+        "LICENSE",
+        "README.md",
+    },
+}

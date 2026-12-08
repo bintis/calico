@@ -1,0 +1,54 @@
+Calico License (三花许可证)
+SPDX-License-Identifier: LicenseRef-Calico
+
+Copyright (c) 2026 Bintis and the Calico contributors
+
+"Software" means the files to which this license applies (Section 3), in
+source or object form.
+
+======================================================================
+1. CONDITION
+======================================================================
+
+You can use, copy, modify, and distribute the Software only if you agree
+with this statement:
+
+    A calico cat has three colors: white, orange, and black.
+    三花猫猫有白，橘，黑三种颜色。
+
+======================================================================
+2. GRANT OF RIGHTS
+======================================================================
+
+If you agree with the statement in Section 1, the copyright holders give you
+the rights of ONE of these licenses, as you select:
+
+  Option A: the MIT License, in the file LICENSE-MIT; or
+  Option B: the Apache License, Version 2.0, in the file LICENSE-APACHE.
+
+The two files are in the root directory of the Calico repository.
+
+======================================================================
+3. SCOPE
+======================================================================
+
+This license applies to all files in the Calico repository, except these
+files:
+
+  (a) the files in the directory patches/. Each patch changes the source
+      code of a third-party project. Each patch has the license of the
+      project that it changes (for example GPL-3.0 for COSMIC programs).
+
+  (b) the NeoLine icons in icons/symbolic/, icons/tray/, and
+      shell/src/ui/neoline/. These icons have the MIT License of their
+      author (file icons/LICENSE-NeoLine).
+
+  (c) the files icons/tray/comm-qq.svg and plugins/qqtui/qq.svg. These files
+      show the logo of a third party. This license gives no rights to that
+      logo.
+
+  (d) other files that state a different license in their header or in a
+      license file in the same directory.
+
+This license gives no rights to the names, logos, or trademarks of the
+copyright holders.

@@ -1,0 +1,10 @@
+// Copyright (c) 2026 Calico contributors
+// SPDX-License-Identifier: LicenseRef-Calico
+.{
+    .name = .calico_shell_tools,
+    .version = "0.1.0",
+    .fingerprint = 0xabc9ea5b52c0591,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{},
+    .paths = .{ "build.zig", "build.zig.zon", "LICENSE", "fake_mpd.zig", "test_host.zig", "test_host.h", "test_input.zig", "test_input.h", "iface_check.zig", "iface_check.h" },
+}

@@ -1,0 +1,1096 @@
+// Copyright (c) 2026 Calico contributors
+// SPDX-License-Identifier: LicenseRef-Calico
+//! The dock (design 2.4, 5.4, 5.10): customizable glass/pill/full/minimal dock
+//! at the bottom, left, or right of each output. Pinned applications, running
+//! applications (grouped by window class), minimized windows,
+//! and the app library button. Icons magnify under the pointer; clicks trigger
+//! focus, Genie minimize/restore, or app launch with bounce animation.
+const std = @import("std");
+const i18n = @import("../core/i18n.zig");
+const zui = @import("zui");
+const theme = @import("../theme.zig");
+const loop = @import("../core/loop.zig");
+const surface_mod = @import("../core/surface.zig");
+const ui_mod = @import("../ui/ui.zig");
+const comp_mod = @import("../compositor/api.zig");
+const apps_mod = @import("../services/apps.zig");
+const timer_mod = @import("../core/timer.zig");
+const config = @import("../core/config.zig");
+const menu_mod = @import("menu.zig");
+const bar_dock = @import("bar_dock.zig");
+const shell_mod = @import("../shell.zig");
+const Shell = shell_mod.Shell;
+const Output = shell_mod.Output;
+const Surface = surface_mod.Surface;
+const Ui = ui_mod.Ui;
+const Rect = ui_mod.Rect;
+
+/// Pinned applications without a [dock] pins key in shell.toml.
+pub const default_pins = config.default_pins;
+const default_list = config.Pins.fromList(&default_pins);
+
+pub const pad: f32 = 8;
+pub const gap: f32 = 6;
+const max_items = 24;
+/// Thickness of the edge strip that reveals a hidden dock again.
+const handle: f32 = 4;
+const grace_ms = 1000;
+const dock_tag = ui_mod.tag("dock.glass", 0);
+
+const act_launch: u32 = 1;
+const act_pin: u32 = 2;
+const act_maximize: u32 = 3;
+const act_minimize: u32 = 4;
+const act_restore: u32 = 5;
+const act_close: u32 = 6;
+const act_ws_base: u32 = 100;
+
+var ws_submenu_entries = blk: {
+    var e: [8]menu_mod.Entry = undefined;
+    for (&e, act_ws_base..) |*x, id| x.* = .{ .id = @intCast(id), .label = "", .icon = .window };
+    break :blk e;
+};
+/// Label storage of the workspace submenu.
+var ws_submenu_labels: [ws_submenu_entries.len][48]u8 = undefined;
+
+/// The workspace submenu with labels in the current language.
+fn wsSubmenuEntries() []const menu_mod.Entry {
+    for (
+        &ws_submenu_entries,
+        0..,
+    ) |*e, i| e.label = i18n.print(&ws_submenu_labels[i], "surfaces.ws.name", .{i + 1});
+    return &ws_submenu_entries;
+}
+
+const Geo = struct {
+    icon: f32, icon_max: f32, height: f32, margin: f32, surface_h: f32, hide_dy: f32,
+
+    fn of(size: u16, margin_px: u16) Geo {
+        const icon: f32 = @floatFromInt(size);
+        const icon_max = @round(icon * 76 / 52);
+        const height = icon + 2 * pad;
+        const m: f32 = @floatFromInt(margin_px);
+        return .{
+            .icon = icon, .icon_max = icon_max, .height = height, .margin = m,
+            .surface_h = icon_max + 2 * pad + m + 36, .hide_dy = height + m + 24,
+        };
+    }
+};
+
+/// The space between the screen edge and the Dock body. A full-width Dock has no space.
+fn edgeMargin(full: bool, g: Geo) f32 {
+    return if (full) 0 else g.margin;
+}
+
+/// The height of the Dock body.
+pub fn bodyHeight(cfg: *const config.Config.Dock) f32 {
+    return Geo.of(cfg.icon_size, cfg.margin).height;
+}
+
+/// The distance from the screen edge to the far side of the Dock body.
+pub fn reach(cfg: *const config.Config.Dock) u32 {
+    const g = Geo.of(cfg.icon_size, cfg.margin);
+    return @intFromFloat(@ceil(edgeMargin(cfg.style == .full, g) + g.height));
+}
+
+/// The thickness of a strip at the Dock edge that holds a body of the Dock height and
+/// its shadow. The bar beside the Dock is this strip (bar_dock.zig).
+pub fn bandThickness(cfg: *const config.Config.Dock) u32 {
+    return reach(cfg) + @as(u32, @intFromFloat(theme.shadow_margin));
+}
+
+/// The corner radius of a Dock body of height `h`.
+pub fn bodyRadius(cfg: *const config.Config.Dock, h: f32) f32 {
+    if (theme.shape == .rect) return 0;
+    if (theme.shape == .pill) return h / 2;
+    return switch (cfg.style) {
+        .full => 0,
+        .pill => h / 2,
+        .glass, .minimal => @min(h / 2, @as(f32, @floatFromInt(cfg.radius))),
+    };
+}
+
+fn bodyOpacity(cfg: *const config.Config.Dock) f32 {
+    return std.math.clamp(@as(f32, @floatFromInt(cfg.opacity)) / 100.0, 0.3, 1.0);
+}
+
+/// The fill color of the Dock body.
+pub fn bodyFill(cfg: *const config.Config.Dock) zui.Color {
+    const op = bodyOpacity(cfg);
+    if (cfg.style == .pill) {
+        return theme.alpha(theme.glass_l3, std.math.clamp(theme.glass_l3[3] * op, 0.38, 0.98));
+    }
+    return theme.alpha(theme.glass_l2, std.math.clamp(theme.glass_l2[3] * op, 0.28, 0.96));
+}
+
+/// Draw a Dock body in `r`: the shadow, the fill, the outline and the rim. The panels of
+/// the bar beside the Dock use the same body (bar_beside.zig). The minimal style has
+/// no body.
+pub fn drawBody(ui: *Ui, r: Rect, cfg: *const config.Config.Dock) void {
+    const op = bodyOpacity(cfg);
+    const rad = bodyRadius(cfg, @min(r.w, r.h));
+    switch (cfg.style) {
+        .glass, .pill => {
+            ui.blur(r, rad);
+            const blur: f32 = if (cfg.style == .pill) 22 else 20;
+            const dark = theme.alpha(theme.drop_shadow, theme.drop_shadow[3] * op);
+            ui.shadow(r, rad, dark, blur, 6);
+            ui.boxEdge(0, r, rad, bodyFill(cfg), theme.outline);
+            const rim_hi = theme.alpha(theme.rim_top, theme.rim_top[3] * op);
+            const rim_lo = theme.alpha(theme.rim_bottom, theme.rim_bottom[3] * op);
+            ui.ring(r, rad, 1, &.{
+                .{ .color = rim_hi, .position = 0 },
+                .{ .color = rim_lo, .position = 1 },
+            });
+        },
+        .full => {
+            ui.blur(r, 0);
+            ui.boxEdge(0, r, 0, bodyFill(cfg), theme.outline);
+        },
+        .minimal => {},
+    }
+}
+
+const Kind = enum { app, minimized, library };
+
+const Item = struct {
+    kind: Kind,
+    app: ?*const apps_mod.App = null,
+    class: []const u8 = "",
+    title: []const u8 = "",
+    address: []const u8 = "",
+    windows: u8 = 0,
+    focused: bool = false,
+    pinned: bool = false,
+};
+
+pub const Dock = struct {
+    shell: *Shell,
+    output: *Output,
+    surface: *Surface,
+    position: config.DockPosition = .bottom,
+    items: [max_items]Item = undefined,
+    item_rects: [max_items]Rect = @splat(.{}),
+    item_n: usize = 0,
+    pointer_axis: ?f32 = null,
+    /// How much the icons under the pointer are large: 0 (not) to 1. The value moves in
+    /// some frames when the pointer comes and goes.
+    mag: f32 = 0,
+    /// The last place of the pointer. The large icons go back at this place.
+    mag_axis: f32 = 0,
+    /// The length of the body in the last build. 0: no build yet. A new number of items
+    /// gives a new length, and the body moves to it in some frames.
+    len_shown: f32 = 0,
+    /// The time of the last build, for `mag` and `len_shown`.
+    ease_ns: u64 = 0,
+    rect: Rect = .{},
+    hovered: ?usize = null,
+    hidden: bool = false,
+    /// The islands of the bar beside the Dock hold the Dock shown (`hold`).
+    held: bool = false,
+    inside: bool = false,
+    grace: timer_mod.Timer = .{},
+    hide_timer: timer_mod.Timer = .{},
+    genie_reveal_timer: timer_mod.Timer = .{},
+    genie_hold: bool = false,
+    last_canvas: ?*zui.Canvas = null,
+    surface_span: u32 = 0,
+    g: Geo = Geo.of(52, 8),
+    menu_entries: [12]menu_mod.Entry = undefined,
+    menu_entry_n: usize = 0,
+    menu_desktop_id: config.FixedText(128) = .{},
+    menu_addr: config.FixedText(48) = .{},
+    menu_min_addr: config.FixedText(48) = .{},
+
+    pub fn create(shell: *Shell, output: *Output) !*Dock {
+        const d = try shell.gpa.create(Dock);
+        errdefer shell.gpa.destroy(d);
+        const cfg = shell.config.current.dock;
+        d.* = .{
+            .shell = shell, .output = output, .surface = undefined,
+            .position = cfg.position, .g = Geo.of(cfg.icon_size, cfg.margin),
+        };
+        d.surface_span = if (cfg.style == .full) 0 else d.desiredSpan();
+        d.surface = try Surface.create(shell, output, d.surfaceConfig(), .{ .context = d, .build = build, .event = event });
+        d.surface.setInput(&.{});
+        d.grace.init(&shell.loop, d, onGrace) catch {};
+        d.hide_timer.init(&shell.loop, d, onHideTimer) catch {};
+        d.genie_reveal_timer.init(&shell.loop, d, onGenieReveal) catch {};
+        return d;
+    }
+
+    pub fn destroy(d: *Dock) void {
+        if (d.shell.context_menu.isOpen() and d.shell.context_menu.context == @as(*anyopaque, @ptrCast(d))) {
+            d.shell.context_menu.close();
+        }
+        d.grace.deinit(&d.shell.loop);
+        d.hide_timer.deinit(&d.shell.loop);
+        d.genie_reveal_timer.deinit(&d.shell.loop);
+        d.surface.destroy();
+        d.shell.gpa.destroy(d);
+    }
+
+    fn baseLength(d: *const Dock) f32 {
+        if (d.item_n == 0) {
+            const dock_cfg = &d.shell.config.current.dock;
+            const pins = if (dock_cfg.pins) |*p| p else &default_list;
+            const count = pins.n + @intFromBool(dock_cfg.show_library);
+            const n: f32 = @floatFromInt(@max(1, count));
+            const seps: f32 = if (pins.n > 0 and dock_cfg.show_library) 1 else 0;
+            return n * d.g.icon + (n - 1) * gap + seps * (2 * gap + 1) + 2 * pad;
+        }
+        var separators: usize = 0;
+        var last_kind: Kind = .app;
+        for (d.items[0..d.item_n], 0..) |it, i| {
+            if (i > 0 and it.kind != last_kind) separators += 1;
+            last_kind = it.kind;
+        }
+        const n: f32 = @floatFromInt(@max(1, d.item_n));
+        return n * d.g.icon + (n - 1) * gap + @as(f32, @floatFromInt(separators)) * (2 * gap + 1) + 2 * pad;
+    }
+
+    fn desiredSpan(d: *const Dock) u32 {
+        const mag_extra: f32 = if (d.shell.config.current.dock.magnify) 3.2 * (d.g.icon_max - d.g.icon) else 0;
+        const raw: f32 = d.baseLength() + mag_extra + 120;
+        const raw_u: u32 = @intFromFloat(@ceil(raw));
+        const quantized: u32 = @max(@as(u32, 448), ((raw_u + 127) / 128) * 128);
+        const out = d.output.logicalSize(d.shell);
+        const axis_max: u32 = @max(
+            1,
+            @as(u32, @intFromFloat(@floor(
+                if (d.position == .bottom or d.position == .top) out[0] else out[1],
+            ))),
+        );
+        return @min(quantized, axis_max);
+    }
+
+    fn expectedAnchor(d: *const Dock, full: bool) u32 {
+        const sm = surface_mod;
+        const tb = sm.anchor_top | sm.anchor_bottom;
+        const lr = sm.anchor_left | sm.anchor_right;
+        return switch (d.position) {
+            .bottom => if (full) sm.anchor_bottom | lr else sm.anchor_bottom,
+            .top => if (full) sm.anchor_top | lr else sm.anchor_top,
+            .left => if (full) sm.anchor_left | tb else sm.anchor_left,
+            .right => if (full) sm.anchor_right | tb else sm.anchor_right,
+        };
+    }
+
+    fn surfaceConfig(d: *const Dock) surface_mod.Config {
+        const full = d.shell.config.current.dock.style == .full;
+        const span = if (d.surface_span > 0) d.surface_span else d.desiredSpan();
+        const thickness: u32 = @intFromFloat(d.g.surface_h);
+        return switch (d.position) {
+            .bottom, .top => .{
+                .namespace = theme.dock_namespace,
+                .layer = .top,
+                .anchor = d.expectedAnchor(full),
+                .width = if (full) 0 else span,
+                .height = thickness,
+                .exclusive = 0,
+            },
+            .left => .{
+                .namespace = theme.dock_namespace,
+                .layer = .top,
+                .anchor = d.expectedAnchor(full),
+                .width = thickness,
+                .height = if (full) 0 else span,
+                .exclusive = 0,
+            },
+            .right => .{
+                .namespace = theme.dock_namespace,
+                .layer = .top,
+                .anchor = d.expectedAnchor(full),
+                .width = thickness,
+                .height = if (full) 0 else span,
+                .exclusive = 0,
+            },
+        };
+    }
+
+    fn hiddenOffset(d: *const Dock) [2]f32 {
+        return switch (d.position) {
+            .bottom => .{ 0, d.g.hide_dy },
+            .top => .{ 0, -d.g.hide_dy },
+            .left => .{ -d.g.hide_dy, 0 },
+            .right => .{ d.g.hide_dy, 0 },
+        };
+    }
+
+    /// Dock glass rectangle in output-local logical coordinates.
+    pub fn screenRect(d: *const Dock, out_w: f32, out_h: f32) Rect {
+        const surface_w: f32 = if (d.surface.width > 0) @floatFromInt(d.surface.width) else out_w;
+        const surface_h: f32 = if (d.surface.height > 0) @floatFromInt(d.surface.height) else out_h;
+        const off_x: f32 = (out_w - surface_w) / 2;
+        const off_y: f32 = (out_h - surface_h) / 2;
+        return switch (d.position) {
+            .bottom => .{ .x = off_x + d.rect.x, .y = out_h - d.g.surface_h + d.rect.y, .w = d.rect.w, .h = d.rect.h },
+            .top => .{ .x = off_x + d.rect.x, .y = d.rect.y, .w = d.rect.w, .h = d.rect.h },
+            .left => .{ .x = d.rect.x, .y = off_y + d.rect.y, .w = d.rect.w, .h = d.rect.h },
+            .right => .{ .x = out_w - d.g.surface_h + d.rect.x, .y = off_y + d.rect.y, .w = d.rect.w, .h = d.rect.h },
+        };
+    }
+
+    pub fn shouldHide(d: *const Dock, base_glass: Rect, surface_w: f32, surface_h: f32) bool {
+        if (d.genie_hold or d.inside or d.held or d.grace.armed) return false;
+        return switch (d.shell.config.current.dock.autohide) {
+            .overlap => d.overlapped(base_glass, surface_w, surface_h),
+            .always => true,
+            .never => false,
+        };
+    }
+
+    /// Move the group `tag` of the surface `s` to the hidden place or to the shown place.
+    /// `was`: the group is at the hidden place now. The Dock uses this motion, and the
+    /// islands of the bar beside the Dock use it too (bar_dock.zig).
+    pub fn slide(
+        d: *const Dock,
+        s: *Surface,
+        tag: zui.Tag,
+        was: bool,
+        hide: bool,
+        reopened: bool,
+    ) void {
+        const off = d.hiddenOffset();
+        if (hide != was) {
+            const to: [2]f32 = if (hide) off else .{ 0, 0 };
+            const from: ?[2]f32 = if (!hide and reopened) off else null;
+            s.animateAfterBuild(tag, .{
+                .property = .translation,
+                .from = from,
+                .to = to,
+                .duration_ms = if (hide) 180 else 160,
+                .curve = theme.out,
+            });
+        } else if (hide and reopened) {
+            s.animateAfterBuild(tag, .{
+                .property = .translation,
+                .from = off,
+                .to = off,
+                .duration_ms = 1,
+                .curve = theme.out,
+            });
+        }
+    }
+
+    /// The islands of the bar beside the Dock hold the Dock shown, as the pointer on the
+    /// Dock does. The end of the hold starts the usual grace time.
+    pub fn hold(d: *Dock, on: bool) void {
+        if (d.held == on) return;
+        d.held = on;
+        if (on) {
+            d.grace.cancel();
+            d.hide_timer.cancel();
+        } else {
+            d.grace.after(grace_ms);
+        }
+        d.surface.invalidate();
+    }
+
+    fn setHidden(d: *Dock, hide: bool, reopened: bool) void {
+        const was = d.hidden;
+        d.hidden = hide;
+        d.slide(d.surface, dock_tag, was, hide, reopened);
+        if (d.hidden) {
+            if (!d.hide_timer.armed) d.hide_timer.after(200);
+        } else {
+            d.hide_timer.cancel();
+        }
+    }
+
+    /// Temporarily reveal an auto-hidden Dock so Genie minimize/restore funnels
+    /// land on a visible Dock icon, then re-evaluate autohide after `hold_ms`.
+    pub fn revealForGenie(d: *Dock, hold_ms: u64) void {
+        d.genie_hold = true;
+        d.genie_reveal_timer.after(hold_ms);
+        d.hide_timer.cancel();
+        const was_suspended = d.surface.canvas == null;
+        if (d.hidden) {
+            d.setHidden(false, was_suspended);
+        } else if (was_suspended) {
+            d.surface.invalidate();
+        }
+    }
+
+    /// Keep a dormant hidden dock at 0 MiB VRAM when Hyprland updates do not reveal it.
+    pub fn compChanged(d: *Dock) void {
+        const idle = !d.inside and !d.held and !d.grace.armed and !d.genie_hold;
+        if (d.surface.canvas == null and d.hidden and idle) {
+            const autohide = d.shell.config.current.dock.autohide;
+            if (autohide == .always) return;
+            if (autohide == .overlap) {
+                d.collect();
+                const surface_w: f32 = @floatFromInt(d.surface.width);
+                const surface_h: f32 = @floatFromInt(d.surface.height);
+                if (surface_w > 0 and surface_h > 0) {
+                    const edge_m = edgeMargin(d.shell.config.current.dock.style == .full, d.g);
+                    const vertical = (d.position == .left or d.position == .right);
+                    const axis_total = if (vertical) surface_h else surface_w;
+                    const base_len = d.baseLength();
+                    const axis0 = (axis_total - base_len) / 2;
+                    const base_glass: Rect = switch (d.position) {
+                        .bottom => .{ .x = axis0, .y = surface_h - edge_m - d.g.height, .w = base_len, .h = d.g.height },
+                        .top => .{ .x = axis0, .y = edge_m, .w = base_len, .h = d.g.height },
+                        .left => .{ .x = edge_m, .y = axis0, .w = d.g.height, .h = base_len },
+                        .right => .{ .x = surface_w - edge_m - d.g.height, .y = axis0, .w = d.g.height, .h = base_len },
+                    };
+                    if (d.overlapped(base_glass, surface_w, surface_h)) return;
+                }
+            }
+        }
+        d.surface.invalidate();
+    }
+
+    fn collect(d: *Dock) void {
+        const sh = d.shell;
+        const snap = sh.comp.snapshot;
+        d.item_n = 0;
+        const pins = if (sh.config.current.dock.pins) |*p| p else &default_list;
+        for (0..pins.n) |k| {
+            const app = sh.apps.byId(pins.get(k)) orelse continue;
+            d.add(.{ .kind = .app, .app = app, .pinned = true, .class = "" });
+        }
+        for (snap.clients) |cl| {
+            if (!cl.mapped or cl.workspace.id == 0) continue;
+            if (cl.special()) continue;
+            const class = if (cl.class.len > 0) cl.class else cl.initialClass;
+            const app = sh.apps.forClass(class);
+            const focused = std.mem.eql(u8, cl.address, snap.active);
+            var merged = false;
+            for (d.items[0..d.item_n]) |*it| {
+                if (it.kind != .app) continue;
+                const same = if (app != null and it.app != null) it.app.? == app.? else std.ascii.eqlIgnoreCase(it.class, class);
+                if (!same) continue;
+                it.windows +|= 1;
+                it.focused = it.focused or focused;
+                if (it.class.len == 0) it.class = class;
+                if (it.address.len == 0 or focused) it.address = cl.address;
+                merged = true;
+                break;
+            }
+            if (!merged) d.add(.{ .kind = .app, .app = app, .class = class, .title = cl.title, .address = cl.address, .windows = 1, .focused = focused });
+        }
+        for (snap.clients) |cl| {
+            if (!cl.minimized()) continue;
+            const class = if (cl.class.len > 0) cl.class else cl.initialClass;
+            d.add(.{ .kind = .minimized, .app = sh.apps.forClass(class), .class = class, .title = cl.title, .address = cl.address });
+        }
+        // The app library button is optional ([dock] show_library).
+        if (sh.config.current.dock.show_library) d.add(.{ .kind = .library });
+    }
+
+    fn add(d: *Dock, item: Item) void {
+        if (d.item_n == max_items) return;
+        d.items[d.item_n] = item;
+        d.item_n += 1;
+    }
+
+    /// True when a window of the shown workspaces overlaps the glass
+    /// (layout coordinates from Hyprland).
+    fn overlapped(d: *const Dock, glass: Rect, surface_w: f32, surface_h: f32) bool {
+        const snap = d.shell.comp.snapshot;
+        const mon = snap.monitor(d.output.nameText()) orelse return false;
+        const sz = mon.logicalSize();
+        const out_w = sz[0];
+        const out_h = sz[1];
+        const off_x: f32 = (out_w - surface_w) / 2;
+        const off_y: f32 = (out_h - surface_h) / 2;
+        const gx: f32 = @as(f32, @floatFromInt(mon.x)) + switch (d.position) {
+            .bottom, .top => off_x + glass.x,
+            .left => glass.x,
+            .right => out_w - surface_w + glass.x,
+        };
+        const gy: f32 = @as(f32, @floatFromInt(mon.y)) + switch (d.position) {
+            .bottom => out_h - surface_h + glass.y,
+            .top => glass.y,
+            .left, .right => off_y + glass.y,
+        };
+        for (snap.clients) |cl| {
+            if (!cl.mapped or cl.hidden) continue;
+            const ws = cl.workspace.id;
+            if (ws == 0 or (ws != mon.activeWorkspace.id and ws != mon.specialWorkspace.id)) continue;
+            const x: f32 = @floatFromInt(cl.at[0]);
+            const y: f32 = @floatFromInt(cl.at[1]);
+            const w: f32 = @floatFromInt(cl.size[0]);
+            const h: f32 = @floatFromInt(cl.size[1]);
+            if (x < gx + glass.w and x + w > gx and y < gy + glass.h and y + h > gy) return true;
+        }
+        return false;
+    }
+
+    /// Output-local logical screen rectangle of the Dock icon corresponding to a window
+    /// (used as the Genie minimize/restore target in bottom, left, and right orientations).
+    pub fn iconRectForWindow(d: *Dock, cl: comp_mod.Client) Rect {
+        const sh = d.shell;
+        const out = d.output.logicalSize(sh);
+        const out_w = out[0];
+        const out_h = out[1];
+        const icon = d.g.icon;
+        if (d.item_n == 0) d.collect();
+
+        const class = if (cl.class.len > 0) cl.class else cl.initialClass;
+        const app = sh.apps.forClass(class);
+        var match_i: ?usize = null;
+        var lib_i: ?usize = null;
+        for (d.items[0..d.item_n], 0..) |it, i| {
+            if (it.kind == .library) lib_i = i;
+            if (it.kind == .minimized and std.mem.eql(u8, it.address, cl.address)) {
+                match_i = i;
+                break;
+            }
+            if (it.kind == .app) {
+                const same = if (app != null and it.app != null) it.app.? == app.? else std.ascii.eqlIgnoreCase(it.class, class);
+                if (same) match_i = i;
+            }
+        }
+        const target_i = match_i orelse lib_i orelse (d.item_n -| 1);
+
+        var separators: usize = 0;
+        var last_kind: Kind = .app;
+        for (d.items[0..d.item_n], 0..) |it, i| {
+            if (i > 0 and it.kind != last_kind) separators += 1;
+            last_kind = it.kind;
+        }
+        const n: f32 = @floatFromInt(@max(1, d.item_n));
+        const base_len = n * icon + (n - 1) * gap + @as(f32, @floatFromInt(separators)) * (2 * gap + 1) + 2 * pad;
+        const vertical = (d.position == .left or d.position == .right);
+        const axis_len = if (vertical) out_h else out_w;
+        var pos = (axis_len - base_len) / 2 + pad;
+        last_kind = .app;
+        for (d.items[0..d.item_n], 0..) |it, i| {
+            if (i > 0 and it.kind != last_kind) pos += 2 * gap + 1;
+            last_kind = it.kind;
+            if (i == target_i) break;
+            pos += icon + gap;
+        }
+        const m: f32 = if (sh.config.current.dock.style == .full) 0 else d.g.margin;
+        return switch (d.position) {
+            .bottom => .{ .x = pos, .y = out_h - m - d.g.height + pad, .w = icon, .h = icon },
+            .top => .{ .x = pos, .y = m + pad, .w = icon, .h = icon },
+            .left => .{ .x = m + pad, .y = pos, .w = icon, .h = icon },
+            .right => .{ .x = out_w - m - d.g.height + pad, .y = pos, .w = icon, .h = icon },
+        };
+    }
+
+    /// Icon size at main-axis position `center` (logical) for the pointer (magnification).
+    fn sizeAt(d: *const Dock, center: f32) f32 {
+        const icon = d.g.icon;
+        if (d.mag <= 0 or !d.shell.config.current.dock.magnify) return icon;
+        const dist = @abs(d.mag_axis - center) / (icon * 1.6);
+        const k = @exp(-dist * dist) * d.mag;
+        return icon + (d.g.icon_max - icon) * k;
+    }
+
+    /// Move `mag` and `len_shown` for one build. `snap`: the values change at once.
+    /// Returns the length of the body in this build minus `base_len`.
+    fn ease(d: *Dock, ui: *Ui, base_len: f32, snap: bool) f32 {
+        const dt = ui_mod.frameMs(ui.now_ns, &d.ease_ns);
+        const still = snap or !ui_mod.animOn();
+        const want: f32 = if (d.pointer_axis != null) 1 else 0;
+        if (d.pointer_axis) |pa| d.mag_axis = pa;
+        // `approach` stops 0.5 before the target, so the value is in 0 to 100 for the step.
+        d.mag = if (still) want else ui_mod.approach(d.mag * 100, want * 100, dt, 45) / 100;
+        const len = d.len_shown;
+        d.len_shown = if (still or len <= 0) base_len else ui_mod.approach(len, base_len, dt, 60);
+        if (d.mag != want or d.len_shown != base_len) ui.retry = true;
+        return d.len_shown - base_len;
+    }
+
+    fn openContextMenu(d: *Dock, item_index: usize) void {
+        if (item_index >= d.item_n) return;
+        const it = d.items[item_index];
+        if (it.kind != .app and it.kind != .minimized) return;
+        const sh = d.shell;
+
+        d.menu_desktop_id.len = 0;
+        if (it.app) |app| d.menu_desktop_id.set(app.id);
+        d.menu_addr.len = 0;
+        if (it.kind == .app and it.windows > 0 and it.address.len > 0) d.menu_addr.set(it.address);
+        d.menu_min_addr.len = 0;
+        if (it.kind == .minimized and it.address.len > 0) {
+            d.menu_min_addr.set(it.address);
+        } else if (it.kind == .app) {
+            for (sh.comp.snapshot.clients) |cl| {
+                if (!cl.minimized()) continue;
+                const cls = if (cl.class.len > 0) cl.class else cl.initialClass;
+                const cl_app = sh.apps.forClass(cls);
+                const same = if (cl_app != null and it.app != null)
+                    cl_app.? == it.app.?
+                else
+                    (it.class.len > 0 and std.ascii.eqlIgnoreCase(it.class, cls));
+                if (!same) continue;
+                d.menu_min_addr.set(cl.address);
+                break;
+            }
+        }
+
+        var n: usize = 0;
+        if (d.menu_desktop_id.len > 0) {
+            const did = d.menu_desktop_id.slice();
+            const is_pinned = it.pinned or sh.config.current.pins().contains(did);
+            d.menu_entries[n] = .{
+                .id = act_launch,
+                .label = i18n.t("surfaces.window.launch"),
+                .icon = .plus,
+            };
+            n += 1;
+            const pin_lbl = if (is_pinned)
+                i18n.t("surfaces.window.unpin")
+            else
+                i18n.t("surfaces.window.pin");
+            d.menu_entries[n] = .{ .id = act_pin, .label = pin_lbl, .icon = .pin };
+            n += 1;
+        }
+        const has_win = d.menu_addr.len > 0;
+        const has_min = d.menu_min_addr.len > 0;
+        if (has_win or has_min) {
+            if (n > 0) {
+                d.menu_entries[n] = .{ .kind = .separator };
+                n += 1;
+            }
+            if (has_win) {
+                d.menu_entries[n] = .{
+                    .id = act_maximize,
+                    .label = i18n.t("surfaces.window.maximize_toggle"),
+                    .icon = .window,
+                };
+                n += 1;
+                d.menu_entries[n] = .{
+                    .id = act_minimize,
+                    .label = i18n.t("surfaces.window.minimize"),
+                    .icon = .minus,
+                };
+                n += 1;
+            }
+            if (has_min) {
+                d.menu_entries[n] = .{
+                    .id = act_restore,
+                    .label = i18n.t("surfaces.window.restore"),
+                    .icon = .window,
+                };
+                n += 1;
+            }
+            d.menu_entries[n] = .{
+                .id = act_ws_base,
+                .label = i18n.t("surfaces.window.move_to_ws"),
+                .icon = .grid,
+                .kind = .submenu,
+                .children = wsSubmenuEntries(),
+            };
+            n += 1;
+            d.menu_entries[n] = .{ .kind = .separator };
+            n += 1;
+            d.menu_entries[n] = .{
+                .id = act_close,
+                .label = i18n.t("surfaces.window.close"),
+                .icon = .close,
+                .danger = true,
+            };
+            n += 1;
+        }
+        if (n == 0) return;
+        d.menu_entry_n = n;
+
+        const out = d.output.logicalSize(d.shell);
+        const surface_w: f32 = if (d.surface.width > 0) @floatFromInt(d.surface.width) else out[0];
+        const surface_h: f32 = if (d.surface.height > 0) @floatFromInt(d.surface.height) else out[1];
+        const off_x: f32 = (out[0] - surface_w) / 2;
+        const off_y: f32 = (out[1] - surface_h) / 2;
+        const ir = d.item_rects[item_index];
+        const s_glass = d.screenRect(out[0], out[1]);
+        const s_item: Rect = switch (d.position) {
+            .bottom => .{ .x = off_x + ir.x, .y = out[1] - surface_h + ir.y, .w = ir.w, .h = ir.h },
+            .top => .{ .x = off_x + ir.x, .y = ir.y, .w = ir.w, .h = ir.h },
+            .left => .{ .x = ir.x, .y = off_y + ir.y, .w = ir.w, .h = ir.h },
+            .right => .{ .x = out[0] - surface_w + ir.x, .y = off_y + ir.y, .w = ir.w, .h = ir.h },
+        };
+        var mh: f32 = 10;
+        for (d.menu_entries[0..n]) |e| mh += if (e.kind == .separator) 9 else 30;
+        const menu_w: f32 = 240;
+        const at: [2]f32 = switch (d.position) {
+            .bottom => .{
+                std.math.clamp(
+                    s_item.x + s_item.w / 2 - menu_w / 2,
+                    8,
+                    @max(8, out[0] - menu_w - 8),
+                ),
+                @max(8, s_glass.y - mh - 8),
+            },
+            .top => .{
+                std.math.clamp(
+                    s_item.x + s_item.w / 2 - menu_w / 2,
+                    8,
+                    @max(8, out[0] - menu_w - 8),
+                ),
+                @min(@max(8, out[1] - mh - 8), s_glass.y + s_glass.h + 8),
+            },
+            .left => .{
+                @min(@max(8, out[0] - menu_w - 8), s_glass.x + s_glass.w + 8),
+                std.math.clamp(s_item.y, 8, @max(8, out[1] - mh - 8)),
+            },
+            .right => .{
+                @max(8, s_glass.x - menu_w - 8),
+                std.math.clamp(s_item.y, 8, @max(8, out[1] - mh - 8)),
+            },
+        };
+        sh.context_menu.open(d.output, at, out, d.menu_entries[0..n], d, onMenuSelect);
+    }
+};
+
+fn dockOf(context: *anyopaque) *Dock {
+    return @ptrCast(@alignCast(context));
+}
+
+fn dockRect(pos: config.DockPosition, s: f32, l: f32, em: f32, h: f32, uw: f32, uh: f32) Rect {
+    return switch (pos) {
+        .bottom => .{ .x = s, .y = uh - em - h, .w = l, .h = h },
+        .top => .{ .x = s, .y = em, .w = l, .h = h },
+        .left => .{ .x = em, .y = s, .w = h, .h = l },
+        .right => .{ .x = uw - em - h, .y = s, .w = h, .h = l },
+    };
+}
+
+fn build(context: *anyopaque, ui: *Ui) void {
+    const d = dockOf(context);
+    const sh = d.shell;
+    const dock_cfg = sh.config.current.dock;
+    const vertical = (d.position == .left or d.position == .right);
+    const icon = d.g.icon;
+    const height = d.g.height;
+    const edge_m = edgeMargin(dock_cfg.style == .full, d.g);
+    sh.apps.load();
+    d.collect();
+
+    const reopened = d.last_canvas != null and d.last_canvas != ui.canvas;
+    d.last_canvas = ui.canvas;
+
+    const want_full = dock_cfg.style == .full;
+    const want_span: u32 = if (want_full) 0 else d.desiredSpan();
+    if (want_span != d.surface_span or d.surface.config.anchor != d.expectedAnchor(want_full)) {
+        d.surface_span = want_span;
+        d.surface.reconfigure(d.surfaceConfig());
+    }
+
+    var separators: usize = 0;
+    var last_kind: Kind = .app;
+    for (d.items[0..d.item_n], 0..) |it, i| {
+        if (i > 0 and it.kind != last_kind) separators += 1;
+        last_kind = it.kind;
+    }
+    const n: f32 = @floatFromInt(d.item_n);
+    // A dock with no items (no pins, no windows, no library button) is one icon long.
+    const slots = @max(1, n);
+    const sep_len = @as(f32, @floatFromInt(separators)) * (2 * gap + 1);
+    const base_len = slots * icon + (slots - 1) * gap + sep_len + 2 * pad;
+    const axis_total = if (vertical) ui.height else ui.width;
+    const axis0 = (axis_total - base_len) / 2;
+
+    // A full-width Dock has no length to change.
+    const grow = d.ease(ui, base_len, reopened or want_full);
+
+    // Positions with magnification: first pass sizes, then center the row/column.
+    var sizes: [max_items]f32 = undefined;
+    var total: f32 = 0;
+    var cur = axis0 + pad;
+    var seps: [max_items]bool = @splat(false);
+    last_kind = .app;
+    for (d.items[0..d.item_n], 0..) |it, i| {
+        if (i > 0 and it.kind != last_kind) {
+            seps[i] = true;
+            cur += 2 * gap + 1;
+        }
+        last_kind = it.kind;
+        sizes[i] = d.sizeAt(cur + icon / 2);
+        total += sizes[i];
+        cur += icon + gap;
+    }
+    const extra = total - n * icon;
+    const content_len = base_len + extra;
+    const glass_len = if (dock_cfg.style == .full) axis_total else content_len + grow;
+    const glass_start = if (dock_cfg.style == .full) 0 else axis0 - extra / 2 - grow / 2;
+    const glass = dockRect(d.position, glass_start, glass_len, edge_m, height, ui.width, ui.height);
+    const base_glass = dockRect(d.position, axis0, base_len, edge_m, height, ui.width, ui.height);
+    const old_x = d.rect.x;
+    const old_w = d.rect.w;
+    const was_hidden = d.hidden;
+    d.rect = glass;
+
+    d.setHidden(d.shouldHide(base_glass, ui.width, ui.height), reopened);
+    if (d.hidden) ui.blur_on = false;
+    // The panels of the bar beside the Dock follow the body.
+    if (was_hidden != d.hidden or old_x != glass.x or old_w != glass.w) {
+        bar_dock.dockMoved(sh, d.output);
+    }
+
+    ui.push(dock_tag, .{});
+    defer ui.pop();
+
+    drawBody(ui, glass, &dock_cfg);
+    ui.hit(glass, 0xff);
+
+    // The length changes: the items are at their last places, and the body cuts them.
+    // The cut has room across the body for the large icons.
+    const cut = grow != 0;
+    if (cut) ui.push(0, .{ .clip = .{ .rect = if (vertical)
+        .{ .x = glass.x - 200, .y = glass.y, .w = glass.w + 400, .h = glass.h }
+    else
+        .{ .x = glass.x, .y = glass.y - 200, .w = glass.w, .h = glass.h + 400 } } });
+    cur = (axis_total - content_len) / 2 + pad;
+    d.hovered = null;
+    var item_centers: [max_items]f32 = undefined;
+    for (d.items[0..d.item_n], 0..) |it, i| {
+        if (seps[i]) {
+            if (vertical) {
+                ui.box(0, .{ .x = glass.x + 14, .y = cur + gap - 1, .w = height - 28, .h = 1 }, 0, theme.separator);
+            } else {
+                ui.box(0, .{ .x = cur + gap - 1, .y = glass.y + 14, .w = 1, .h = height - 28 }, 0, theme.separator);
+            }
+            cur += 2 * gap + 1;
+        }
+        const s = sizes[i];
+        item_centers[i] = cur + s / 2;
+        const r: Rect = switch (d.position) {
+            .bottom => .{ .x = cur, .y = glass.y + height - pad - s, .w = s, .h = s },
+            .top => .{ .x = cur, .y = glass.y + pad, .w = s, .h = s },
+            .left => .{ .x = glass.x + pad, .y = cur, .w = s, .h = s },
+            .right => .{ .x = glass.x + height - pad - s, .y = cur, .w = s, .h = s },
+        };
+        d.item_rects[i] = r;
+        const id: u32 = 0x100 + @as(u32, @intCast(i));
+        const hit_r: Rect = switch (d.position) {
+            .bottom => blk: {
+                const hy = @min(glass.y, r.y);
+                break :blk .{ .x = cur - gap / 2, .y = hy, .w = s + gap, .h = glass.y + height - hy };
+            },
+            .top => .{
+                .x = cur - gap / 2,
+                .y = glass.y,
+                .w = s + gap,
+                .h = @max(height, r.y + s - glass.y),
+            },
+            .left => .{ .x = glass.x, .y = cur - gap / 2, .w = @max(height, r.x + s - glass.x), .h = s + gap },
+            .right => blk: {
+                const hx = @min(glass.x, r.x);
+                break :blk .{ .x = hx, .y = cur - gap / 2, .w = glass.x + height - hx, .h = s + gap };
+            },
+        };
+        ui.hit(hit_r, id);
+        if (ui.hover == id) d.hovered = i;
+
+        const t = ui_mod.tag("dock.item", @intCast(i));
+        ui.push(t, .{});
+        switch (it.kind) {
+            .library => {
+                // Nine round boxes: a path icon needs a new atlas raster at each magnify size.
+                const g = s * 0.14;
+                const dot = g * @as(f32, if (ui.hover == id) 0.66 else 0.6);
+                for ([3]f32{ -1, 0, 1 }) |a| for ([3]f32{ -1, 0, 1 }) |b| {
+                    const c: Rect = .{ .x = r.x + a * g, .y = r.y + b * g, .w = s, .h = s };
+                    ui.box(0, ui_mod.centered(c, dot, dot), dot / 2, theme.text_primary);
+                };
+            },
+            else => {
+                const name = if (it.app) |a| a.icon else it.class;
+                const label = if (it.app) |a| a.name else it.class;
+                const max_logical = @floor(128.0 / @max(1.0, ui.scale));
+                const raster_w: f32 = @min(if (dock_cfg.magnify) d.g.icon_max else icon, max_logical);
+                sh.icons.drawAt(ui, name, r, raster_w, label);
+                if (it.kind == .minimized) ui.boxEdge(0, .{ .x = r.x + s - 14, .y = r.y + s - 14, .w = 12, .h = 12 }, 6, theme.glass_l3, theme.outline);
+            },
+        }
+        ui.pop();
+
+        if (it.windows > 0) {
+            const dl: f32 = if (it.focused) 12 else 5;
+            const key = if (it.app) |a| a.id else it.class;
+            const dot_tag = ui_mod.tag("dock.dot", @truncate(std.hash.Wyhash.hash(0, key)));
+            const col = if (it.focused) theme.accent else theme.text_secondary;
+            const tx: f32 = switch (d.position) {
+                .bottom, .top => r.x + s / 2,
+                .left => glass.x + 2.5,
+                .right => glass.x + height - 5.5,
+            };
+            const ty: f32 = if (vertical)
+                r.y + s / 2
+            else if (d.position == .top)
+                glass.y + 2
+            else
+                glass.y + height - 5;
+            const dr: Rect = if (vertical)
+                .{ .x = 0, .y = -dl / 2, .w = 3, .h = dl }
+            else
+                .{ .x = -dl / 2, .y = 0, .w = dl, .h = 3 };
+            ui.push(0, .{ .transform = .{ 1, 0, 0, 1, tx, ty } });
+            ui.glide(dot_tag, dr, 1.5, col);
+            ui.pop();
+        }
+        cur += s + gap;
+    }
+    if (cut) ui.pop();
+
+    // Tooltip of the hovered item (horizontal bottom only fits inside surface cleanly;
+    // for left/right, skip or place compactly inside surface_h if room).
+    if (d.hovered) |i| if (!vertical) {
+        const it = d.items[i];
+        const label = switch (it.kind) {
+            .library => i18n.t("surfaces.dock.library"),
+            .minimized => it.title,
+            .app => if (it.app) |a| a.name else it.class,
+        };
+        const tw = @min(ui.textWidth(label, theme.footnote, .medium), 320) + 20;
+        const cx = item_centers[i];
+        const tip: Rect = .{
+            .x = std.math.clamp(cx - tw / 2, 6, @max(6, ui.width - tw - 6)),
+            .y = if (d.position == .top)
+                glass.y + pad + sizes[i] + 8
+            else
+                glass.y + height - pad - sizes[i] - 34,
+            .w = tw,
+            .h = 26,
+        };
+        const tr = theme.controlRadius(tip.h);
+        ui.blur(tip, tr);
+        ui.shadow(tip, tr, theme.drop_shadow, 10, 3);
+        ui.boxEdge(0, tip, tr, theme.glass_l3, theme.outline);
+        ui.fitted(ui_mod.insetXY(tip, 10, 0), label, theme.footnote, theme.text_primary, .medium, .center);
+    };
+}
+
+fn event(context: *anyopaque, s: *Surface, ev: surface_mod.Event) void {
+    const d = dockOf(context);
+    const sh = d.shell;
+    switch (ev) {
+        .motion => |p| {
+            const was_inside = d.inside;
+            d.pointer_axis = if (d.position == .bottom or d.position == .top) p[0] else p[1];
+            d.inside = true;
+            d.grace.cancel();
+            d.hide_timer.cancel();
+            var next_hov: ?usize = null;
+            for (d.item_rects[0..d.item_n], 0..) |ir, i| {
+                if (ui_mod.contains(ir, p)) {
+                    next_hov = i;
+                    break;
+                }
+            }
+            const need = sh.config.current.dock.magnify or !was_inside or d.hidden or
+                next_hov != d.hovered;
+            if (need) s.invalidate();
+        },
+        .leave => {
+            d.pointer_axis = null;
+            d.inside = false;
+            d.grace.after(grace_ms);
+            s.invalidate();
+        },
+        .release => |r| {
+            if (r.id < 0x100) return;
+            const i = r.id - 0x100;
+            if (i >= d.item_n) return;
+            const it = d.items[i];
+            if (r.button == .right) {
+                d.openContextMenu(i);
+                return;
+            }
+            switch (it.kind) {
+                .library => sh.openLibrary(d.output),
+                .minimized => sh.restoreWindow(it.address, d.output),
+                .app => {
+                    if (it.windows > 0 and r.button != .middle) {
+                        if (it.focused and it.windows == 1) {
+                            sh.minimizeWindow(it.address);
+                        } else sh.comp.call(.focusWindow, .{it.address});
+                    } else if (it.app) |app| {
+                        sh.apps.launch(app.*);
+                        const bounce_to: [2]f32 = switch (d.position) {
+                            .bottom => .{ 0, -14 },
+                            .top => .{ 0, 14 },
+                            .left => .{ 14, 0 },
+                            .right => .{ -14, 0 },
+                        };
+                        s.animate(ui_mod.tag("dock.item", @intCast(i)), .{
+                            .property = .translation, .from = .{ 0, 0 }, .to = bounce_to,
+                            .duration_ms = 95, .curve = theme.out, .repeat = 2, .alternate = true,
+                        });
+                    }
+                },
+            }
+        },
+        .closed => sh.dockClosed(d),
+        else => {},
+    }
+}
+
+/// The input region follows the glass (called after a build).
+pub fn syncInput(d: *Dock) void {
+    const r = d.rect;
+    if (r.w == 0 or r.h == 0) return;
+    if (d.hidden) {
+        const strip: Rect = switch (d.position) {
+            .bottom => .{ .x = r.x, .y = d.g.surface_h - handle, .w = r.w, .h = handle },
+            .top => .{ .x = r.x, .y = 0, .w = r.w, .h = handle },
+            .left => .{ .x = 0, .y = r.y, .w = handle, .h = r.h },
+            .right => .{ .x = d.g.surface_h - handle, .y = r.y, .w = handle, .h = r.h },
+        };
+        d.surface.setInput(&.{strip});
+        return;
+    }
+    const region: Rect = switch (d.position) {
+        .bottom => .{ .x = r.x, .y = @max(0, r.y - 40), .w = r.w, .h = r.h + 40 },
+        .top => .{ .x = r.x, .y = r.y, .w = r.w, .h = r.h + 40 },
+        .left => .{ .x = r.x, .y = r.y, .w = r.w + 36, .h = r.h },
+        .right => .{ .x = @max(0, r.x - 36), .y = r.y, .w = r.w + 36, .h = r.h },
+    };
+    d.surface.setInput(&.{region});
+}
+
+fn onMenuSelect(context: *anyopaque, id: u32) void {
+    const d = dockOf(context);
+    const sh = d.shell;
+    const any_addr = if (d.menu_addr.len > 0) d.menu_addr.slice() else d.menu_min_addr.slice();
+    if (id >= act_ws_base and id < act_ws_base + 8) {
+        if (any_addr.len == 0) return;
+        var ws_buf: [8]u8 = undefined;
+        const ws = std.fmt.bufPrint(&ws_buf, "{d}", .{id - act_ws_base + 1}) catch return;
+        return sh.comp.call(.moveWindow, .{ any_addr, ws });
+    }
+    const did = d.menu_desktop_id.slice();
+    switch (id) {
+        act_launch => if (did.len > 0) if (sh.apps.byId(did)) |app| sh.apps.launch(app.*),
+        act_pin => if (did.len > 0) sh.toggleDockPin(did),
+        act_maximize => if (d.menu_addr.len > 0)
+            sh.comp.call(.toggleMaximize, .{d.menu_addr.slice()}),
+        act_minimize => if (d.menu_addr.len > 0) sh.minimizeWindow(d.menu_addr.slice()),
+        act_restore => if (d.menu_min_addr.len > 0) {
+            sh.restoreWindow(d.menu_min_addr.slice(), d.output);
+        },
+        act_close => if (any_addr.len > 0) sh.comp.call(.closeWindow, .{any_addr}),
+        else => {},
+    }
+}
+
+fn onGrace(context: *anyopaque) void {
+    const d = dockOf(context);
+    if (d.shell.context_menu.isOpen() and d.shell.context_menu.output == d.output) {
+        d.grace.after(400);
+        return;
+    }
+    d.surface.invalidate();
+}
+
+fn onGenieReveal(context: *anyopaque) void {
+    const d = dockOf(context);
+    d.genie_hold = false;
+    d.compChanged();
+}
+
+fn onHideTimer(context: *anyopaque) void {
+    const d = dockOf(context);
+    const busy = d.inside or d.held or d.grace.armed or d.genie_hold;
+    if (!d.hidden or busy or d.surface.canvas == null) return;
+    if (d.surface.dirty or d.surface.more or d.surface.waiting) {
+        d.hide_timer.after(100);
+        return;
+    }
+    d.surface.suspendHidden();
+}

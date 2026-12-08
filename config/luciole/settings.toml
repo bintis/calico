@@ -1,0 +1,10 @@
+# Calico: Luciole settings that match the shell style.
+# Copy the [browser] keys into ~/.config/luciole/settings.toml.
+# The colors come from ~/.config/luciole/colors.toml.
+schema_version = 1
+
+[browser]
+# "auto": use the [colors] table of colors.toml (the current COSMIC mode).
+color_scheme = "auto"
+# Glass window: Hyprland blurs the background behind the window.
+background_opacity = 0.85

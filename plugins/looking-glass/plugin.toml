@@ -1,0 +1,23 @@
+# Looking Glass: the display of a virtual machine (looking-glass-client).
+# The plugin reserves one workspace for the Looking Glass window:
+# - the Looking Glass window always goes to that workspace,
+# - a different window cannot stay on that workspace,
+# - the bar shows the workspace with the name "LG".
+# A click on the applet starts Looking Glass or shows its workspace.
+# The plugin is off by default because it moves windows.
+name = "Looking Glass"
+kind = "applet"
+zone = "right"
+enabled = false
+interval_ms = 5000
+icon = "monitor"
+icon_only = true
+description = "Looking Glass · 独占一个工作区 · 点击打开"
+exec = "./status.sh"
+on_click = "./open.sh"
+# Reserved workspace contribution (docs/plugins.md). The option with the
+# key "workspace" gives the workspace number.
+workspace.class = "looking-glass-client"
+workspace.name = "LG"
+option = "workspace|工作区|choice|9=9,8=8,7=7,6=6,5=5,4=4,3=3,2=2,10=10"
+option = "fullscreen|全屏显示|toggle|true"

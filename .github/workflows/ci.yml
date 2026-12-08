@@ -1,0 +1,97 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  shell-checks:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Zig 0.17.1
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+
+      - name: Install system build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build meson pkg-config \
+            git curl jq shellcheck ca-certificates \
+            libwayland-dev libwayland-bin wayland-protocols \
+            libvulkan-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev \
+            libxkbcommon-dev libpng-dev libturbojpeg0-dev libwebp-dev \
+            libpam0g-dev libglib2.0-dev \
+            libfcitx5core-dev fcitx5-modules-dev
+
+      - name: Build static plutovg + plutosvg
+        run: bash .github/scripts/build-plutosvg.sh
+
+      - name: Fetch Wayland protocol XMLs
+        run: bash .github/scripts/fetch-protocols.sh "$RUNNER_TEMP/protocols" "$GITHUB_ENV"
+
+      - name: Fetch locked zui dependency
+        run: |
+          ZUI_REV="$(jq -r '.nodes.zui.locked.rev' flake.lock)"
+          echo "Cloning bintis/zui @ ${ZUI_REV}"
+          rm -rf shell/deps/zui
+          mkdir -p shell/deps
+          git clone --filter=blob:none https://github.com/bintis/zui.git shell/deps/zui
+          git -C shell/deps/zui checkout "$ZUI_REV"
+
+      - name: Run Zig unit tests & i18n lint
+        working-directory: shell
+        run: |
+          export PKG_CONFIG_PATH="/usr/local/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+          zig build test
+          zig build i18n
+
+      - name: Verify ReleaseFast build & git diff hygiene
+        run: |
+          git diff --check
+          export PKG_CONFIG_PATH="/usr/local/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+          (cd shell && zig build -Dlint=false -Doptimize=ReleaseFast)
+          test -x shell/zig-out/bin/calico-shell
+          test -x shell/zig-out/bin/calicoctl
+
+      - name: Build addons & login1 shim
+        run: |
+          cmake -S addons/fcitx5-calico-grid -B "$RUNNER_TEMP/build-grid" -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/build-grid"
+          cc -O2 -Wall -Wextra \
+            $(pkg-config --cflags gio-2.0 gio-unix-2.0) \
+            -o "$RUNNER_TEMP/calico-login1-shim" \
+            src/calico-login1-shim.c \
+            $(pkg-config --libs gio-2.0 gio-unix-2.0) -lpam
+
+      - name: Shellcheck installer, plugin scripts & CI scripts
+        run: |
+          shellcheck -S warning install.sh
+          shellcheck -S warning plugins/*/*.sh
+          shellcheck -S warning .github/scripts/*.sh || true
+
+  nix-eval:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@main
+
+      - name: Evaluate Flake outputs
+        run: |
+          nix flake show --no-write-lock-file
+          nix eval .#packages.x86_64-linux.calico-shell.drvPath --raw
+          echo

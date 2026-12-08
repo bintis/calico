@@ -1,0 +1,488 @@
+Calico: smooth and correct placement of input method popups (fcitx5).
+
+- The popup moves to a new position on a critically damped spring, relative
+  to the owner surface. A new target keeps the current position and speed.
+  The spring settles in animations:ime_popup_ms (default 264 ms; 0 = off).
+  A target jump adds a start speed, so the popup starts to move at once.
+  With the default, the curve stays within 2.5 % of the Denial curve
+  (180 ms easeOutCubic) and has the same start speed.
+  It jumps without animation at first show, after a hide longer than
+  300 ms, and when the text field or window changes. fcitx5 destroys the
+  popup at each hide; the relay keeps the motion state for the next popup.
+- The renderer puts the popup on whole physical pixels.
+- The popup uses the monitor under the text cursor, stays inside it on all
+  four sides, and enters the monitor that shows it (not the mouse monitor).
+- A missing monitor no longer dereferences a null pointer.
+
+diff --git a/src/config/values/ConfigValues.cpp b/src/config/values/ConfigValues.cpp
+index deabc8a..a4c4d22 100644
+--- a/src/config/values/ConfigValues.cpp
++++ b/src/config/values/ConfigValues.cpp
+@@ -346,6 +346,7 @@ std::vector<SP<IValue>> Values::getConfigValues() {
+          */
+ 
+         MS<Bool>("animations:enabled", "enable animations", true),
++        MS<Int>("animations:ime_popup_ms", "time in ms for an input method popup to settle at a new position. 0 disables the animation.", 264, {.min = 0, .max = 1000}),
+         MS<Bool>("animations:workspace_wraparound", "changes the direction of slide animations between the first and last workspaces", false),
+ 
+         /*
+diff --git a/src/managers/input/InputMethodPopup.cpp b/src/managers/input/InputMethodPopup.cpp
+index cbb516e..ea28046 100644
+--- a/src/managers/input/InputMethodPopup.cpp
++++ b/src/managers/input/InputMethodPopup.cpp
+@@ -1,6 +1,8 @@
+ #include "InputMethodPopup.hpp"
+ #include "InputManager.hpp"
+ #include "../../Compositor.hpp"
++#include "../../animation/AnimationManager.hpp"
++#include "../../config/ConfigValue.hpp"
+ #include "../../protocols/FractionalScale.hpp"
+ #include "../../protocols/InputMethodV2.hpp"
+ #include "../../protocols/core/Compositor.hpp"
+@@ -8,6 +10,33 @@
+ #include "../../state/MonitorState.hpp"
+ #include "../../render/Renderer.hpp"
+ 
++#include <algorithm>
++#include <chrono>
++#include <cmath>
++
++// Calico: a popup that was hidden for a shorter time than this moves from
++// the last position. Fcitx5 hides the popup after each committed word and
++// shows a new one at the next key.
++static constexpr auto IME_POPUP_REMAP_WINDOW = std::chrono::milliseconds(300);
++// At w*T = 8.5, about 0.1 % of the distance is left at the settle time T.
++static constexpr double IME_POPUP_SETTLE_FACTOR = 8.5;
++// Start speed for a target jump, as a fraction of w * jump. Denial moves
++// the popup in 180 ms with easeOutCubic, which starts at 3 / 0.18 s = 16.7
++// jumps per second. With animations:ime_popup_ms = 264 (w = 32.2 / s), a
++// factor of 0.518 gives the same start speed, and the whole curve stays
++// within 2.5 % of the Denial curve.
++static constexpr double IME_POPUP_START_KICK = 0.518;
++
++static double imePopupOmega() {
++    static auto PANIMENABLED = CConfigValue<Config::INTEGER>("animations:enabled");
++    static auto PSETTLEMS    = CConfigValue<Config::INTEGER>("animations:ime_popup_ms");
++
++    if (!*PANIMENABLED || *PSETTLEMS <= 0)
++        return 0.0;
++
++    return IME_POPUP_SETTLE_FACTOR / (sc<double>(*PSETTLEMS) / 1000.0);
++}
++
+ CInputPopup::CInputPopup(SP<CInputMethodPopupV2> popup_) : m_popup(popup_) {
+     m_listeners.commit  = popup_->m_events.commit.listen([this] { onCommit(); });
+     m_listeners.map     = popup_->m_events.map.listen([this] { onMap(); });
+@@ -15,6 +44,20 @@ CInputPopup::CInputPopup(SP<CInputMethodPopupV2> popup_) : m_popup(popup_) {
+     m_listeners.destroy = popup_->m_events.destroy.listen([this] { onDestroy(); });
+     m_surface           = Desktop::View::CWLSurface::create();
+     m_surface->assign(popup_->surface());
++
++    // Calico: continue from the popup that fcitx5 destroyed last.
++    const auto& CARRY = g_pInputManager->m_relay.m_popupCarry;
++    if (CARRY.valid) {
++        m_motion        = CARRY.motion;
++        m_visualLocal   = CARRY.visualLocal;
++        m_lastOwner     = CARRY.owner;
++        m_lastTextInput = CARRY.textInput;
++        m_hiddenSince   = CARRY.hiddenSince;
++        m_shown         = true;
++        m_hidden        = true;
++        if (m_motion.active)
++            Animation::mgr()->requestTick();
++    }
+ }
+ 
+ SP<Desktop::View::CWLSurface> CInputPopup::queryOwner() {
+@@ -27,6 +70,18 @@ SP<Desktop::View::CWLSurface> CInputPopup::queryOwner() {
+ }
+ 
+ void CInputPopup::onDestroy() {
++    // Calico: keep the state for the next popup. See SInputPopupCarry.
++    if (m_shown) {
++        g_pInputManager->m_relay.m_popupCarry = {
++            .motion      = m_motion,
++            .visualLocal = m_visualLocal,
++            .owner       = m_lastOwner,
++            .textInput   = m_lastTextInput,
++            .hiddenSince = m_hidden ? m_hiddenSince : Time::steadyNow(),
++            .valid       = true,
++        };
++    }
++
+     g_pInputManager->m_relay.removePopup(this);
+ }
+ 
+@@ -36,7 +91,7 @@ void CInputPopup::onMap() {
+     updateBox();
+     damageEntire();
+ 
+-    const auto PMONITOR = State::monitorState()->query().vec(globalBox().middle()).run();
++    const auto PMONITOR = State::monitorState()->query().vec(targetGlobalBox().middle()).run();
+ 
+     if (!PMONITOR)
+         return;
+@@ -47,6 +102,9 @@ void CInputPopup::onMap() {
+ void CInputPopup::onUnmap() {
+     LOG(Log::DEBUG, "Unmapped an IME Popup");
+ 
++    m_hidden      = true;
++    m_hiddenSince = Time::steadyNow();
++
+     damageEntire();
+ }
+ 
+@@ -77,6 +135,99 @@ void CInputPopup::damageSurface() {
+     g_pHyprRenderer->damageSurface(m_surface->resource(), pos.x, pos.y);
+ }
+ 
++void CInputPopup::damageVisual() {
++    if (!queryOwner())
++        return;
++
++    // The renderer puts the popup on whole physical pixels. Damage a small
++    // margin, so that the rounded position is always inside the damage.
++    CBox box = globalBox();
++    box.expand(2);
++    g_pHyprRenderer->damageBox(box);
++}
++
++void CInputPopup::sampleMotion(const Time::steady_tp& now, Vector2D& offset, Vector2D& velocity) const {
++    const double OMEGA = imePopupOmega();
++    const double T     = std::max(0.0, std::chrono::duration<double>(now - m_motion.t0).count());
++
++    if (!m_motion.active || OMEGA <= 0.0) {
++        offset   = {};
++        velocity = {};
++        return;
++    }
++
++    // Critically damped spring, exact solution:
++    //   d(t) = (d0 + (v0 + w*d0) * t) * exp(-w*t)
++    //   v(t) = (v0 - w * (v0 + w*d0) * t) * exp(-w*t)
++    // The position does not depend on the tick rate.
++    const double   DECAY = std::exp(-OMEGA * T);
++    const Vector2D B     = m_motion.velocity + m_motion.offset * OMEGA;
++    offset               = (m_motion.offset + B * T) * DECAY;
++    velocity             = (m_motion.velocity - B * (OMEGA * T)) * DECAY;
++}
++
++void CInputPopup::moveTo(const Vector2D& targetLocal, bool warp) {
++    const auto NOW = Time::steadyNow();
++
++    if (!warp && targetLocal == m_motion.target)
++        return;
++
++    Vector2D offset, velocity;
++    sampleMotion(NOW, offset, velocity);
++    const Vector2D OLDTARGET = m_motion.target;
++    const Vector2D CURRENT   = m_motion.active ? OLDTARGET + offset : m_visualLocal;
++    const Vector2D DELTA     = CURRENT - targetLocal;
++    const double   OMEGA     = imePopupOmega();
++
++    m_motion.target = targetLocal;
++
++    if (warp || OMEGA <= 0.0 || DELTA.size() < 0.5) {
++        m_motion.active   = false;
++        m_motion.offset   = {};
++        m_motion.velocity = {};
++        m_visualLocal     = targetLocal;
++        return;
++    }
++
++    // The position stays continuous. The jump of the target adds a start
++    // speed toward the new target, so the popup starts to move at once, as
++    // in Denial. A popup that already moves keeps its speed in addition.
++    // From rest (OLDTARGET == CURRENT), this is -kick * w * DELTA.
++    m_motion.offset   = DELTA;
++    m_motion.velocity = (m_motion.active ? velocity : Vector2D{}) + (targetLocal - OLDTARGET) * (IME_POPUP_START_KICK * OMEGA);
++    m_motion.t0       = NOW;
++    m_motion.active   = true;
++
++    Animation::mgr()->requestTick();
++}
++
++void CInputPopup::onAnimationTick() {
++    if (!m_motion.active)
++        return;
++
++    if (!queryOwner()) {
++        m_motion.active = false;
++        m_visualLocal   = m_motion.target;
++        return;
++    }
++
++    Vector2D offset, velocity;
++    sampleMotion(Time::steadyNow(), offset, velocity);
++
++    damageVisual();
++
++    if (offset.size() < 0.1 && velocity.size() < 4.0) {
++        m_motion.active = false;
++        m_visualLocal   = m_motion.target;
++    } else
++        m_visualLocal = m_motion.target + offset;
++
++    damageVisual();
++
++    if (m_motion.active)
++        Animation::mgr()->requestTick();
++}
++
+ void CInputPopup::updateBox() {
+     if (!m_popup->m_mapped)
+         return;
+@@ -103,50 +254,88 @@ void CInputPopup::updateBox() {
+         cursorBoxParent = {0, 0, sc<int>(parentBox.w), sc<int>(parentBox.h)};
+     }
+ 
+-    Vector2D   currentPopupSize = m_surface->getViewporterCorrectedSize() / m_surface->resource()->m_current.scale;
++    Vector2D currentPopupSize = m_surface->getViewporterCorrectedSize() / m_surface->resource()->m_current.scale;
+ 
+-    PHLMONITOR pMonitor = State::monitorState()->query().vec(parentBox.middle()).run();
++    // Calico: use the monitor under the text cursor, not the monitor under the
++    // middle of the window. A window can span two monitors.
++    const Vector2D CARET    = parentBox.pos() + cursorBoxParent.pos();
++    PHLMONITOR     pMonitor = State::monitorState()->query().vec(CARET + Vector2D{0.0, cursorBoxParent.height}).run();
++    if (!pMonitor)
++        pMonitor = State::monitorState()->query().vec(parentBox.middle()).run();
++    if (!pMonitor)
++        return;
+ 
+-    Vector2D   popupOffset(0, 0);
++    // Calico: keep the popup inside the monitor on all four sides. Put it
++    // below the text cursor. If it does not fit there, put it above.
++    const Vector2D MONPOS  = pMonitor->m_position;
++    const Vector2D MONSIZE = pMonitor->m_size;
++    const double   MAXX    = std::max(MONPOS.x, MONPOS.x + MONSIZE.x - currentPopupSize.x);
++    const double   MAXY    = std::max(MONPOS.y, MONPOS.y + MONSIZE.y - currentPopupSize.y);
++    const double   BELOW   = CARET.y + cursorBoxParent.height;
++    const double   ABOVE   = CARET.y - currentPopupSize.y;
++    Vector2D       popupGlobal;
++    popupGlobal.x = std::clamp(CARET.x, MONPOS.x, MAXX);
++    popupGlobal.y = std::clamp(BELOW + currentPopupSize.y > MONPOS.y + MONSIZE.y ? ABOVE : BELOW, MONPOS.y, MAXY);
++
++    const Vector2D POPUPLOCAL = popupGlobal - parentBox.pos();
++
++    CBox           cursorBoxLocal(cursorBoxParent.pos() - POPUPLOCAL, cursorBoxParent.size());
++    m_popup->sendInputRectangle(cursorBoxLocal);
+ 
+-    if (parentBox.y + cursorBoxParent.y + cursorBoxParent.height + currentPopupSize.y > pMonitor->m_position.y + pMonitor->m_size.y)
+-        popupOffset.y -= currentPopupSize.y;
+-    else
+-        popupOffset.y = cursorBoxParent.height;
++    CBox       popupBoxParent(POPUPLOCAL, currentPopupSize);
++    const bool boxChanged = popupBoxParent != m_lastBoxLocal;
+ 
+-    double popupOverflow = parentBox.x + cursorBoxParent.x + currentPopupSize.x - (pMonitor->m_position.x + pMonitor->m_size.x);
+-    if (popupOverflow > 0)
+-        popupOffset.x -= popupOverflow;
++    // Calico: jump without animation when the popup shows for the first time,
++    // when it was hidden for a long time, or when the text field or window
++    // changes. Otherwise move from the current position.
++    const auto OWNERRESOURCE = OWNER ? OWNER->resource() : nullptr;
++    const bool WARP          = !m_shown || (m_hidden && Time::steadyNow() - m_hiddenSince > IME_POPUP_REMAP_WINDOW) || m_lastOwner.lock() != OWNERRESOURCE ||
++        m_lastTextInput != PFOCUSEDTI;
+ 
+-    CBox cursorBoxLocal({-popupOffset.x, -popupOffset.y}, cursorBoxParent.size());
+-    m_popup->sendInputRectangle(cursorBoxLocal);
++    if (boxChanged || WARP)
++        damageVisual(); // damage the old location before updating
+ 
+-    CBox       popupBoxParent(cursorBoxParent.pos() + popupOffset, currentPopupSize);
+-    const bool boxChanged = popupBoxParent != m_lastBoxLocal;
+-    if (boxChanged)
+-        damageEntire(); // damage the old location before updating
++    m_lastBoxLocal  = popupBoxParent;
++    m_shown         = true;
++    m_hidden        = false;
++    m_lastOwner     = OWNERRESOURCE;
++    m_lastTextInput = PFOCUSEDTI;
+ 
+-    m_lastBoxLocal = popupBoxParent;
++    moveTo(POPUPLOCAL, WARP);
+ 
+     // Since a redraw request is not always sent when only the position is updated,
+     // a manual redraw may be required in some cases.
+-    if (boxChanged)
+-        damageEntire();
++    if (boxChanged || WARP)
++        damageVisual();
+ 
+     damageSurface();
+ 
+-    if (const auto PM = State::monitorState()->query().vec(g_pInputManager->getMouseCoordsInternal()).run(); PM && PM->m_id != m_lastMonitor) {
++    // Calico: the popup enters the monitor that shows it, not the monitor
++    // under the mouse. Send that monitor's scale when the monitor changes.
++    if (const auto PM = State::monitorState()->query().vec(targetGlobalBox().middle()).run(); PM && PM->m_id != m_lastMonitor) {
+         const auto PML = State::monitorState()->query().id(m_lastMonitor).run();
+ 
+         if (PML)
+             m_surface->resource()->leave(PML->m_self.lock());
+ 
+         m_surface->resource()->enter(PM->m_self.lock());
++        PROTO::fractional->sendScale(m_surface->resource(), PM->m_scale);
+ 
+         m_lastMonitor = PM->m_id;
+     }
+ }
+ 
++CBox CInputPopup::targetGlobalBox() {
++    const auto OWNER = queryOwner();
++
++    if (!OWNER)
++        return {};
++
++    CBox parentBox = OWNER->getSurfaceBoxGlobal().value_or(CBox{0, 0, 500, 500});
++
++    return m_lastBoxLocal.copy().translate(parentBox.pos());
++}
++
+ CBox CInputPopup::globalBox() {
+     const auto OWNER = queryOwner();
+ 
+@@ -156,7 +345,7 @@ CBox CInputPopup::globalBox() {
+     }
+     CBox parentBox = OWNER->getSurfaceBoxGlobal().value_or(CBox{0, 0, 500, 500});
+ 
+-    return m_lastBoxLocal.copy().translate(parentBox.pos());
++    return CBox{m_visualLocal, m_lastBoxLocal.size()}.translate(parentBox.pos());
+ }
+ 
+ bool CInputPopup::isVecInPopup(const Vector2D& point) {
+diff --git a/src/managers/input/InputMethodPopup.hpp b/src/managers/input/InputMethodPopup.hpp
+index 42731fb..b453872 100644
+--- a/src/managers/input/InputMethodPopup.hpp
++++ b/src/managers/input/InputMethodPopup.hpp
+@@ -4,8 +4,35 @@
+ #include "../../macros.hpp"
+ #include "../../helpers/math/Math.hpp"
+ #include "../../helpers/signal/Signal.hpp"
++#include "../../helpers/time/Time.hpp"
+ 
+ class CInputMethodPopupV2;
++class CTextInput;
++
++// Calico: position animation of an IME popup. The popup moves to its target
++// on a critically damped spring. The values are relative to the owner
++// surface, so the popup stays attached when the window moves. A new target
++// keeps the current position and velocity, so the motion has no jump and
++// no sudden change of speed.
++struct SInputPopupMotion {
++    Vector2D        target;
++    Vector2D        offset;   // position - target, at t0
++    Vector2D        velocity; // logical px per second, at t0
++    Time::steady_tp t0;
++    bool            active = false;
++};
++
++// Calico: fcitx5 destroys its popup surface role each time the candidate
++// window hides, and makes a new one when it shows again. The relay keeps
++// the state of the last popup, so that the next popup continues from it.
++struct SInputPopupCarry {
++    SInputPopupMotion      motion;
++    Vector2D               visualLocal;
++    WP<CWLSurfaceResource> owner;
++    CTextInput*            textInput = nullptr; // compared only, never dereferenced
++    Time::steady_tp        hiddenSince;
++    bool                   valid = false;
++};
+ 
+ class CInputPopup {
+   public:
+@@ -18,16 +45,25 @@ class CInputPopup {
+ 
+     // If a popup's base surface (ti -> owner) is not focused,
+     // don't show the popup.
+-    bool                   shouldBeRendered();
++    bool shouldBeRendered();
+ 
++    // The visual box: the target box with the current animation offset.
+     CBox                   globalBox();
+     SP<CWLSurfaceResource> getSurface();
+ 
+     void                   onCommit();
+ 
++    // Calico: advance the position animation. CInputMethodRelay calls this
++    // on each animation tick.
++    void onAnimationTick();
++
+   private:
+     SP<Desktop::View::CWLSurface> queryOwner();
+     void                          updateBox();
++    CBox                          targetGlobalBox();
++    void                          moveTo(const Vector2D& targetLocal, bool warp);
++    void                          sampleMotion(const Time::steady_tp& now, Vector2D& offset, Vector2D& velocity) const;
++    void                          damageVisual();
+ 
+     void                          onDestroy();
+     void                          onMap();
+@@ -38,6 +74,14 @@ class CInputPopup {
+     CBox                          m_lastBoxLocal;
+     MONITORID                     m_lastMonitor = MONITOR_INVALID;
+ 
++    SInputPopupMotion             m_motion;
++    Vector2D                m_visualLocal;
++    bool                    m_shown  = false;
++    bool                    m_hidden = true;
++    Time::steady_tp         m_hiddenSince;
++    WP<CWLSurfaceResource>  m_lastOwner;
++    CTextInput*             m_lastTextInput = nullptr;
++
+     struct {
+         CHyprSignalListener map;
+         CHyprSignalListener unmap;
+diff --git a/src/managers/input/InputMethodRelay.cpp b/src/managers/input/InputMethodRelay.cpp
+index 48229ca..bb9e89f 100644
+--- a/src/managers/input/InputMethodRelay.cpp
++++ b/src/managers/input/InputMethodRelay.cpp
+@@ -12,6 +12,13 @@ CInputMethodRelay::CInputMethodRelay() {
+     m_listeners.newTIV3 = PROTO::textInputV3->m_events.newTextInput.listen([this](const auto& input) { onNewTextInput(input); });
+     m_listeners.newTIV1 = PROTO::textInputV1->m_events.newTextInput.listen([this](const auto& input) { onNewTextInput(input); });
+     m_listeners.newIME  = PROTO::ime->m_events.newIME.listen([this](const auto& ime) { onNewIME(ime); });
++
++    // Calico: advance the position animation of the IME popups.
++    m_listeners.tick = Event::bus()->m_events.tick.listen([this] {
++        for (auto const& p : m_inputMethodPopups) {
++            p->onAnimationTick();
++        }
++    });
+ }
+ 
+ void CInputMethodRelay::onNewIME(SP<CInputMethodV2> pIME) {
+diff --git a/src/managers/input/InputMethodRelay.hpp b/src/managers/input/InputMethodRelay.hpp
+index 0f66fae..ccb5de0 100644
+--- a/src/managers/input/InputMethodRelay.hpp
++++ b/src/managers/input/InputMethodRelay.hpp
+@@ -41,6 +41,9 @@ class CInputMethodRelay {
+ 
+     WP<CInputMethodV2> m_inputMethod;
+ 
++    // Calico: state of the last destroyed IME popup. See SInputPopupCarry.
++    SInputPopupCarry   m_popupCarry;
++
+   private:
+     std::vector<UP<CTextInput>>  m_textInputs;
+     std::vector<UP<CInputPopup>> m_inputMethodPopups;
+@@ -54,6 +57,7 @@ class CInputMethodRelay {
+         CHyprSignalListener commitIME;
+         CHyprSignalListener destroyIME;
+         CHyprSignalListener newPopup;
++        CHyprSignalListener tick;
+     } m_listeners;
+ 
+     friend class Render::IHyprRenderer;
+diff --git a/src/render/Renderer.cpp b/src/render/Renderer.cpp
+index a748a54..31370b2 100644
+--- a/src/render/Renderer.cpp
++++ b/src/render/Renderer.cpp
+@@ -1114,7 +1114,9 @@ void IHyprRenderer::renderLayer(CRenderContext& ctx, PHLLS pLayer, PHLMONITOR pM
+ }
+ 
+ void IHyprRenderer::renderIMEPopup(CRenderContext& ctx, CInputPopup* pPopup, PHLMONITOR pMonitor, const Time::steady_tp& time) {
+-    const auto                       POS = pPopup->globalBox().pos();
++    // Calico: put the popup on whole physical pixels of this monitor. The
++    // text of the candidates then stays sharp while the popup moves.
++    const auto                       POS = ((pPopup->globalBox().pos() - pMonitor->m_position) * pMonitor->m_scale).round() / pMonitor->m_scale + pMonitor->m_position;
+ 
+     CSurfacePassElement::SRenderData renderdata = {pMonitor, time, POS};

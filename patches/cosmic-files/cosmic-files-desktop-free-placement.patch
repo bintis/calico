@@ -1,0 +1,847 @@
+Hyprmic: desktop icons in any grid cell, Sort and Icon size submenus.
+
+- The desktop grid keeps its cells, but each icon can sit in any cell. A drag
+  and drop on the desktop moves the icon to the cell under the pointer. The
+  first move saves the cell of every icon, so the other icons stay in place.
+  Cells are saved by file name, one file per output:
+  $XDG_STATE_HOME/cosmic-files/desktop-positions-<output>.tsv
+- A file dropped from another program goes to the cell under the pointer.
+- Desktop context menu: "Sort" submenu (name, modified, size). A sort forgets
+  the saved cells and arranges the icons again. "Icon size" submenu (large
+  150 %, medium 100 %, small 75 % of the 64 px grid icon).
+- cosmic-files-applet does not own org.freedesktop.FileManager1. It started
+  cosmic-files for "Show in folder"; the default file manager answers instead.
+
+Against cosmic-files epoch-1.11.0.
+
+diff --git a/cosmic-files-applet/src/main.rs b/cosmic-files-applet/src/main.rs
+index a724601..f5884cd 100644
+--- a/cosmic-files-applet/src/main.rs
++++ b/cosmic-files-applet/src/main.rs
+@@ -1,11 +1,10 @@
+ mod file_manager;
+ 
+ fn main() -> Result<(), Box<dyn std::error::Error>> {
+-    //TODO: move file manager service to its own daemon?
+-    let _conn_res = zbus::blocking::connection::Builder::session()?
+-        .name("org.freedesktop.FileManager1")?
+-        .serve_at("/org/freedesktop/FileManager1", file_manager::FileManager)?
+-        .build();
++    // Hyprmic: the desktop does not own org.freedesktop.FileManager1. The
++    // default file manager (D-Bus activation) answers "Show in folder"; this
++    // service would start cosmic-files, which is not installed.
++    let _ = file_manager::FileManager;
+ 
+     cosmic_files::desktop()
+ }
+diff --git a/i18n/en/cosmic_files.ftl b/i18n/en/cosmic_files.ftl
+index 4400c08..6762137 100644
+--- a/i18n/en/cosmic_files.ftl
++++ b/i18n/en/cosmic_files.ftl
+@@ -21,6 +21,9 @@ mounted-drives = Mounted drives
+ trash-folder-icon = Trash folder icon
+ icon-size-and-spacing = Icon size and spacing
+ icon-size = Icon size
++icon-size-large = Large icons
++icon-size-medium = Medium icons
++icon-size-small = Small icons
+ grid-spacing = Grid spacing
+ 
+ # List view
+diff --git a/i18n/zh-CN/cosmic_files.ftl b/i18n/zh-CN/cosmic_files.ftl
+index 3c7925e..11bfb8f 100644
+--- a/i18n/zh-CN/cosmic_files.ftl
++++ b/i18n/zh-CN/cosmic_files.ftl
+@@ -18,6 +18,9 @@ mounted-drives = 已装载驱动器
+ trash-folder-icon = 回收站图标
+ icon-size-and-spacing = 图标大小与间距
+ icon-size = 图标大小
++icon-size-large = 大图标
++icon-size-medium = 中等图标
++icon-size-small = 小图标
+ grid-spacing = 网格间距
+ # List view
+ name = 名称
+diff --git a/src/app.rs b/src/app.rs
+index 77aa67d..6675f1f 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -139,6 +139,7 @@ pub enum Action {
+     CosmicSettingsDesktop,
+     CosmicSettingsDisplays,
+     CosmicSettingsWallpaper,
++    DesktopIconSize(u16),
+     DesktopViewOptions,
+     Delete,
+     EditHistory,
+@@ -213,6 +214,7 @@ impl Action {
+             Self::CosmicSettingsDisplays => Message::CosmicSettings("displays"),
+             Self::CosmicSettingsWallpaper => Message::CosmicSettings("wallpaper"),
+             Self::Delete => Message::Delete(entity_opt),
++            Self::DesktopIconSize(size) => Message::DesktopIconSize(*size),
+             Self::DesktopViewOptions => Message::DesktopViewOptions,
+             Self::EditHistory => Message::ToggleContextPage(ContextPage::EditHistory),
+             Self::EditLocation => Message::TabMessage(entity_opt, tab::Message::EditLocationEnable),
+@@ -346,6 +348,7 @@ pub enum Message {
+     Cut(Option<Entity>),
+     Delete(Option<Entity>),
+     DesktopConfig(DesktopConfig),
++    DesktopIconSize(u16),
+     DesktopViewOptions,
+     DesktopDialogs(bool),
+     DialogCancel,
+@@ -3046,6 +3049,16 @@ impl Application for App {
+                     return self.update_desktop();
+                 }
+             }
++            Message::DesktopIconSize(size) => {
++                if let Some(icon_size) = NonZeroU16::new(size) {
++                    let mut config = self.config.desktop;
++                    config.icon_size = icon_size;
++                    if config != self.config.desktop {
++                        config_set!(desktop, config);
++                        return self.update_desktop();
++                    }
++                }
++            }
+             Message::DesktopViewOptions => {
+                 let mut settings = window::Settings {
+                     decorations: true,
+diff --git a/src/config.rs b/src/config.rs
+index 617c459..7a97ee9 100644
+--- a/src/config.rs
++++ b/src/config.rs
+@@ -22,6 +22,10 @@ pub const CONFIG_VERSION: u64 = 1;
+ pub const ICON_SIZE_LIST: u16 = 32;
+ pub const ICON_SIZE_LIST_CONDENSED: u16 = 48;
+ pub const ICON_SIZE_GRID: u16 = 64;
++// Desktop icon sizes of the context menu, in percent of ICON_SIZE_GRID.
++pub const DESKTOP_ICON_SIZE_SMALL: u16 = 75;
++pub const DESKTOP_ICON_SIZE_MEDIUM: u16 = 100;
++pub const DESKTOP_ICON_SIZE_LARGE: u16 = 150;
+ // TODO: 5 is an arbitrary number. Maybe there's a better icon size max
+ pub const ICON_SCALE_MAX: u16 = 5;
+ 
+diff --git a/src/desktop_layout.rs b/src/desktop_layout.rs
+new file mode 100644
+index 0000000..994a886
+--- /dev/null
++++ b/src/desktop_layout.rs
+@@ -0,0 +1,299 @@
++// SPDX-License-Identifier: GPL-3.0-only
++//! Free placement of desktop icons (Hyprmic patch).
++//!
++//! The desktop grid keeps its cells, but each icon can sit in any cell. The
++//! cell of an icon is saved by file name, one file per output, in
++//! `$XDG_STATE_HOME/cosmic-files/desktop-positions-<output>.tsv`. An icon
++//! without a saved cell fills the first free cell, down each column.
++
++use rustc_hash::{FxHashMap, FxHashSet};
++use std::fs;
++use std::io::Write;
++use std::path::PathBuf;
++
++/// File name to cell, as (row, column).
++pub type Positions = FxHashMap<String, (usize, usize)>;
++
++/// Grid geometry of the last desktop layout, in item view coordinates.
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub struct Geometry {
++    pub pad: f32,
++    pub col_step: f32,
++    pub row_step: f32,
++    pub cols: usize,
++    pub rows: usize,
++}
++
++impl Geometry {
++    /// The cell under a point of the item view, clamped to the grid.
++    pub fn cell_at(&self, x: f32, y: f32) -> (usize, usize) {
++        let col = ((x - self.pad) / self.col_step).floor().max(0.0) as usize;
++        let row = ((y - self.pad) / self.row_step).floor().max(0.0) as usize;
++        (
++            row.min(self.rows.saturating_sub(1)),
++            col.min(self.cols.saturating_sub(1)),
++        )
++    }
++}
++
++fn file_path(output: &str) -> Option<PathBuf> {
++    let name: String = if output.is_empty() {
++        "default".to_string()
++    } else {
++        output
++            .chars()
++            .map(|c| {
++                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
++                    c
++                } else {
++                    '_'
++                }
++            })
++            .collect()
++    };
++    Some(
++        dirs::state_dir()?
++            .join("cosmic-files")
++            .join(format!("desktop-positions-{name}.tsv")),
++    )
++}
++
++/// Reads the saved cells of an output. Each line is `row<TAB>column<TAB>name`.
++pub fn load(output: &str) -> Positions {
++    let mut positions = Positions::default();
++    let Some(path) = file_path(output) else {
++        return positions;
++    };
++    let Ok(text) = fs::read_to_string(&path) else {
++        return positions;
++    };
++    for line in text.lines() {
++        let mut parts = line.splitn(3, '\t');
++        if let (Some(row), Some(col), Some(name)) = (parts.next(), parts.next(), parts.next())
++            && let (Ok(row), Ok(col)) = (row.parse(), col.parse())
++            && !name.is_empty()
++        {
++            positions.insert(name.to_string(), (row, col));
++        }
++    }
++    positions
++}
++
++/// Writes the saved cells of an output. An empty map removes the file.
++pub fn save(output: &str, positions: &Positions) {
++    let Some(path) = file_path(output) else {
++        return;
++    };
++    let result = (|| -> std::io::Result<()> {
++        if positions.is_empty() {
++            return match fs::remove_file(&path) {
++                Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err),
++                _ => Ok(()),
++            };
++        }
++        if let Some(dir) = path.parent() {
++            fs::create_dir_all(dir)?;
++        }
++        let mut entries: Vec<_> = positions
++            .iter()
++            .filter(|(name, _)| !name.contains('\n'))
++            .collect();
++        entries.sort();
++        let tmp = path.with_extension("tsv.tmp");
++        let mut file = fs::File::create(&tmp)?;
++        for (name, (row, col)) in entries {
++            writeln!(file, "{row}\t{col}\t{name}")?;
++        }
++        file.sync_all()?;
++        fs::rename(&tmp, &path)
++    })();
++    if let Err(err) = result {
++        log::warn!(
++            "failed to save desktop positions to {}: {err}",
++            path.display()
++        );
++    }
++}
++
++/// Cells in fill order: down each column, then the next column. When the
++/// screen is full, the next page starts below it.
++fn fill_order(rows: usize, cols: usize) -> impl Iterator<Item = (usize, usize)> {
++    let rows = rows.max(1);
++    let cols = cols.max(1);
++    (0..).flat_map(move |page| {
++        (0..cols).flat_map(move |col| (0..rows).map(move |row| (page * rows + row, col)))
++    })
++}
++
++/// Gives a cell to each item `(index, name)`. A saved cell inside the screen
++/// wins. The other items fill the free cells in item order.
++pub fn assign(
++    items: &[(usize, &str)],
++    positions: &Positions,
++    rows: usize,
++    cols: usize,
++) -> FxHashMap<usize, (usize, usize)> {
++    let mut cells = FxHashMap::default();
++    let mut used = FxHashSet::default();
++    for &(i, name) in items {
++        if let Some(&(row, col)) = positions.get(name)
++            && row < rows
++            && col < cols
++            && used.insert((row, col))
++        {
++            cells.insert(i, (row, col));
++        }
++    }
++    let mut order = fill_order(rows, cols);
++    for &(i, _) in items {
++        if cells.contains_key(&i) {
++            continue;
++        }
++        for cell in order.by_ref() {
++            if used.insert(cell) {
++                cells.insert(i, cell);
++                break;
++            }
++        }
++    }
++    cells
++}
++
++/// The free cell of the screen nearest to `want`.
++fn nearest_free(
++    want: (usize, usize),
++    used: &FxHashSet<(usize, usize)>,
++    rows: usize,
++    cols: usize,
++) -> Option<(usize, usize)> {
++    let (want_row, want_col) = want;
++    (0..rows)
++        .flat_map(|row| (0..cols).map(move |col| (row, col)))
++        .filter(|cell| !used.contains(cell))
++        .min_by_key(|&(row, col)| {
++            let dr = row.abs_diff(want_row);
++            let dc = col.abs_diff(want_col);
++            (dr * dr + dc * dc, col, row)
++        })
++}
++
++/// Moves the icons `moving` so that `anchor` lands on `target`. The other
++/// moved icons keep their offset to the anchor. An icon that has no cell yet
++/// (a file dropped from another program) goes below the target.
++///
++/// `current` is the cell of every icon on the screen. All of them are saved
++/// at their current cell, so the icons that do not move stay in place. A cell
++/// that is in use gives the nearest free cell.
++pub fn move_items(
++    current: &[(String, (usize, usize))],
++    moving: &[String],
++    anchor: Option<&str>,
++    target: (usize, usize),
++    rows: usize,
++    cols: usize,
++) -> Positions {
++    let mut positions = Positions::default();
++    let mut used = FxHashSet::default();
++    for (name, cell) in current {
++        if !moving.contains(name) && cell.0 < rows && cell.1 < cols && used.insert(*cell) {
++            positions.insert(name.clone(), *cell);
++        }
++    }
++
++    let current_cell = |name: &str| {
++        current
++            .iter()
++            .find(|(n, _)| n == name)
++            .map(|(_, cell)| *cell)
++    };
++    let anchor_cell = anchor.and_then(current_cell).or_else(|| {
++        moving
++            .iter()
++            .find_map(|name| current_cell(name))
++    });
++
++    let mut ordered: Vec<&String> = moving.iter().collect();
++    if let Some(anchor) = anchor {
++        ordered.sort_by_key(|name| name.as_str() != anchor);
++    }
++
++    let mut new_items = 0isize;
++    for name in ordered {
++        let (dr, dc) = match (anchor_cell, current_cell(name)) {
++            (Some(a), Some(c)) => (c.0 as isize - a.0 as isize, c.1 as isize - a.1 as isize),
++            _ => {
++                let offset = (new_items, 0);
++                new_items += 1;
++                offset
++            }
++        };
++        let row = (target.0 as isize + dr).clamp(0, rows.saturating_sub(1) as isize) as usize;
++        let col = (target.1 as isize + dc).clamp(0, cols.saturating_sub(1) as isize) as usize;
++        if let Some(cell) = nearest_free((row, col), &used, rows, cols) {
++            used.insert(cell);
++            positions.insert(name.clone(), cell);
++        }
++    }
++    positions
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn assign_fills_columns_and_keeps_saved_cells() {
++        let mut positions = Positions::default();
++        positions.insert("b".into(), (2, 3));
++        let items = [(0, "a"), (1, "b"), (2, "c")];
++        let cells = assign(&items, &positions, 3, 4);
++        assert_eq!(cells[&0], (0, 0));
++        assert_eq!(cells[&1], (2, 3));
++        assert_eq!(cells[&2], (1, 0));
++    }
++
++    #[test]
++    fn saved_cell_outside_screen_is_ignored() {
++        let mut positions = Positions::default();
++        positions.insert("a".into(), (9, 9));
++        let cells = assign(&[(0, "a")], &positions, 3, 4);
++        assert_eq!(cells[&0], (0, 0));
++    }
++
++    #[test]
++    fn move_keeps_other_icons_and_avoids_used_cells() {
++        let current = vec![
++            ("a".to_string(), (0, 0)),
++            ("b".to_string(), (1, 0)),
++            ("c".to_string(), (2, 0)),
++        ];
++        let positions = move_items(&current, &["a".to_string()], Some("a"), (1, 0), 3, 4);
++        assert_eq!(positions["b"], (1, 0));
++        assert_eq!(positions["c"], (2, 0));
++        assert_ne!(positions["a"], (1, 0));
++        assert_ne!(positions["a"], (2, 0));
++    }
++
++    #[test]
++    fn move_group_keeps_offsets() {
++        let current = vec![("a".to_string(), (0, 0)), ("b".to_string(), (1, 0))];
++        let moving = vec!["a".to_string(), "b".to_string()];
++        let positions = move_items(&current, &moving, Some("a"), (0, 2), 3, 4);
++        assert_eq!(positions["a"], (0, 2));
++        assert_eq!(positions["b"], (1, 2));
++    }
++
++    #[test]
++    fn cell_at_clamps() {
++        let geometry = Geometry {
++            pad: 8.0,
++            col_step: 100.0,
++            row_step: 120.0,
++            cols: 4,
++            rows: 3,
++        };
++        assert_eq!(geometry.cell_at(0.0, 0.0), (0, 0));
++        assert_eq!(geometry.cell_at(250.0, 130.0), (1, 2));
++        assert_eq!(geometry.cell_at(9999.0, 9999.0), (2, 3));
++    }
++}
+diff --git a/src/lib.rs b/src/lib.rs
+index f2d04d7..d4f509c 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -18,6 +18,7 @@ pub mod channel;
+ pub mod clipboard;
+ pub mod config;
+ mod context_action;
++mod desktop_layout;
+ pub mod dialog;
+ mod key_bind;
+ pub(crate) mod large_image;
+diff --git a/src/menu.rs b/src/menu.rs
+index 4caa701..fc8f889 100644
+--- a/src/menu.rs
++++ b/src/menu.rs
+@@ -305,16 +305,43 @@ pub fn context_menu<'a>(
+                 }
+ 
+                 children.push(menu::Item::Divider);
+-                // TODO: Nested menu
+-                children.push(sort_item(fl!("sort-by-name"), HeadingOptions::Name));
+-                children.push(sort_item(fl!("sort-by-modified"), HeadingOptions::Modified));
+-                children.push(sort_item(fl!("sort-by-size"), HeadingOptions::Size));
+-                if matches!(tab.location, Location::Desktop(..)) {
++                if let Location::Desktop(_, _, desktop_config) = &tab.location {
++                    // Sort arranges the icons again and forgets moved cells.
++                    children.push(menu::Item::Folder(
++                        fl!("sort"),
++                        vec![
++                            sort_item(fl!("sort-by-name"), HeadingOptions::Name),
++                            sort_item(fl!("sort-by-modified"), HeadingOptions::Modified),
++                            sort_item(fl!("sort-by-size"), HeadingOptions::Size),
++                        ],
++                    ));
++                    let icon_size = desktop_config.icon_size.get();
++                    let size_item = |label: String, size: u16| {
++                        menu::Item::CheckBox(
++                            label,
++                            None,
++                            icon_size == size,
++                            TabAction(Action::DesktopIconSize(size)),
++                        )
++                    };
++                    children.push(menu::Item::Folder(
++                        fl!("icon-size"),
++                        vec![
++                            size_item(fl!("icon-size-large"), crate::config::DESKTOP_ICON_SIZE_LARGE),
++                            size_item(fl!("icon-size-medium"), crate::config::DESKTOP_ICON_SIZE_MEDIUM),
++                            size_item(fl!("icon-size-small"), crate::config::DESKTOP_ICON_SIZE_SMALL),
++                        ],
++                    ));
+                     children.push(menu::Item::Divider);
+                     children.push(menu_item(
+                         fl!("desktop-view-options"),
+                         Action::DesktopViewOptions,
+                     ));
++                } else {
++                    // TODO: Nested menu
++                    children.push(sort_item(fl!("sort-by-name"), HeadingOptions::Name));
++                    children.push(sort_item(fl!("sort-by-modified"), HeadingOptions::Modified));
++                    children.push(sort_item(fl!("sort-by-size"), HeadingOptions::Size));
+                 }
+             }
+         }
+diff --git a/src/mouse_area.rs b/src/mouse_area.rs
+index cbb7bbb..d19a0e3 100644
+--- a/src/mouse_area.rs
++++ b/src/mouse_area.rs
+@@ -41,9 +41,35 @@ pub struct MouseArea<'a, Message> {
+     on_enter: Option<Box<dyn OnEnterExit<'a, Message>>>,
+     on_exit: Option<Box<dyn OnEnterExit<'a, Message>>>,
+     show_drag_rect: bool,
++    bounds_sink: Option<BoundsSink>,
++}
++
++/// Receives the on-screen bounds of a [`MouseArea`] (layout bounds minus the
++/// scroll offset), written on every update and draw.
++pub type BoundsSink = std::sync::Arc<std::sync::Mutex<Option<Rectangle>>>;
++
++fn store_bounds(sink: Option<&BoundsSink>, layout: Layout<'_>) {
++    if let Some(sink) = sink
++        && let Ok(mut stored) = sink.lock()
++    {
++        let bounds = layout.bounds();
++        let offset = layout.virtual_offset();
++        *stored = Some(Rectangle {
++            x: bounds.x - offset.x,
++            y: bounds.y - offset.y,
++            ..bounds
++        });
++    }
+ }
+ 
+ impl<'a, Message> MouseArea<'a, Message> {
++    /// Writes the on-screen bounds of this area to `sink`.
++    #[must_use]
++    pub fn bounds_sink(mut self, sink: BoundsSink) -> Self {
++        self.bounds_sink = Some(sink);
++        self
++    }
++
+     /// The message to emit when auto scroll changes.
+     #[must_use]
+     pub fn on_auto_scroll(mut self, message: impl OnAutoScroll<'a, Message>) -> Self {
+@@ -313,6 +339,7 @@ impl<'a, Message> MouseArea<'a, Message> {
+             on_exit: None,
+             on_scroll: None,
+             show_drag_rect: false,
++            bounds_sink: None,
+         }
+     }
+ }
+@@ -428,6 +455,7 @@ where
+         cursor: mouse::Cursor,
+         viewport: &Rectangle,
+     ) {
++        store_bounds(self.bounds_sink.as_ref(), layout);
+         self.content.as_widget().draw(
+             &tree.children[0],
+             renderer,
+@@ -526,6 +554,7 @@ fn update<Message: Clone>(
+     state: &mut State,
+     viewport: &Rectangle,
+ ) {
++    store_bounds(widget.bounds_sink.as_ref(), layout);
+     let offset = layout.virtual_offset();
+     let layout_bounds = layout.bounds();
+ 
+diff --git a/src/tab.rs b/src/tab.rs
+index d462c11..b84ee7b 100644
+--- a/src/tab.rs
++++ b/src/tab.rs
+@@ -1832,6 +1832,8 @@ pub enum Message {
+     DndHover(Location),
+     DndEnter(Location),
+     DndLeave(Location),
++    /// Surface position of a drop on the desktop, before its data arrives.
++    DesktopDropPoint(f64, f64),
+     WindowDrag,
+     WindowToggleMaximize,
+     ZoomIn,
+@@ -2836,6 +2838,11 @@ pub struct Tab {
+     time_formatter: DateTimeFormatter<fieldsets::T>,
+     window_id: Option<window::Id>,
+     large_image_manager: LargeImageManager,
++    /// Desktop icon cells by file name (see desktop_layout).
++    desktop_positions: crate::desktop_layout::Positions,
++    desktop_geometry: Cell<Option<crate::desktop_layout::Geometry>>,
++    desktop_grid_bounds: mouse_area::BoundsSink,
++    desktop_drop_point: Option<Point>,
+ }
+ 
+ async fn calculate_dir_size(path: &Path, controller: Controller) -> Result<u64, OperationError> {
+@@ -2946,6 +2953,10 @@ impl Tab {
+         let location_ancestors = location.ancestors();
+         let location_title = location.title();
+         let history = vec![location.clone()];
++        let desktop_positions = match &location {
++            Location::Desktop(_, output, _) => crate::desktop_layout::load(output),
++            _ => crate::desktop_layout::Positions::default(),
++        };
+         Self {
+             location,
+             location_ancestors,
+@@ -2980,7 +2991,68 @@ impl Tab {
+             time_formatter: time_formatter(config.military_time),
+             window_id,
+             large_image_manager: LargeImageManager::new(),
++            desktop_positions,
++            desktop_geometry: Cell::new(None),
++            desktop_grid_bounds: mouse_area::BoundsSink::default(),
++            desktop_drop_point: None,
++        }
++    }
++
++    fn desktop_output(&self) -> Option<&str> {
++        match &self.location {
++            Location::Desktop(_, output, _) => Some(output),
++            _ => None,
++        }
++    }
++
++    /// Forgets the saved desktop icon cells. The icons then fill the grid in
++    /// sort order.
++    fn desktop_clear_positions(&mut self) {
++        self.desktop_positions.clear();
++        if let Some(output) = self.desktop_output() {
++            crate::desktop_layout::save(output, &self.desktop_positions);
++        }
++    }
++
++    /// Places the dropped files at the cell under `point` (surface
++    /// coordinates). Returns true when all files are already in `dir`, so no
++    /// file operation is necessary.
++    fn desktop_place_dropped(&mut self, point: Point, dir: &Path, paths: &[PathBuf]) -> bool {
++        let Some(geometry) = self.desktop_geometry.get() else {
++            return false;
++        };
++        let Some(bounds) = self.desktop_grid_bounds.lock().ok().and_then(|b| *b) else {
++            return false;
++        };
++        let Some(items) = self.items_opt.as_ref() else {
++            return false;
++        };
++        let target = geometry.cell_at(point.x - bounds.x, point.y - bounds.y);
++        let current: Vec<(String, (usize, usize))> = items
++            .iter()
++            .filter_map(|item| Some((item.name.clone(), item.pos_opt.get()?)))
++            .collect();
++        let moving: Vec<String> = paths
++            .iter()
++            .filter_map(|path| Some(path.file_name()?.to_str()?.to_string()))
++            .collect();
++        let anchor = self
++            .clicked
++            .and_then(|i| items.get(i))
++            .map(|item| item.name.clone())
++            .filter(|name| moving.contains(name));
++        self.desktop_positions = crate::desktop_layout::move_items(
++            &current,
++            &moving,
++            anchor.as_deref(),
++            target,
++            geometry.rows,
++            geometry.cols,
++        );
++        if let Some(output) = self.desktop_output() {
++            crate::desktop_layout::save(output, &self.desktop_positions);
+         }
++        paths.iter().all(|path| path.parent() == Some(dir))
+     }
+ 
+     pub fn title(&self) -> String {
+@@ -4656,6 +4728,9 @@ impl Tab {
+             },
+             Message::SetSort(heading_option, dir) => {
+                 if !matches!(self.location, Location::Search(..)) {
++                    if matches!(self.location, Location::Desktop(..)) {
++                        self.desktop_clear_positions();
++                    }
+                     self.sort_name = heading_option;
+                     self.sort_direction = dir;
+                     if !matches!(self.location, Location::Desktop(..)) {
+@@ -4720,6 +4795,9 @@ impl Tab {
+             }
+             Message::ToggleSort(heading_option) => {
+                 if !matches!(self.location, Location::Search(..)) {
++                    if matches!(self.location, Location::Desktop(..)) {
++                        self.desktop_clear_positions();
++                    }
+                     let heading_sort = if self.sort_name == heading_option {
+                         !self.sort_direction
+                     } else {
+@@ -4739,8 +4817,18 @@ impl Tab {
+                     self.sort_name = heading_option;
+                 }
+             }
++            Message::DesktopDropPoint(x, y) => {
++                self.desktop_drop_point = Some(Point::new(x as f32, y as f32));
++            }
+             Message::Drop(Some((to, mut from))) => {
+                 self.dnd_hovered = None;
++                if let Some(point) = self.desktop_drop_point.take()
++                    && matches!(self.mode, Mode::Desktop)
++                    && let Location::Desktop(dir, ..) = &to
++                    && self.desktop_place_dropped(point, &dir.clone(), &from.paths)
++                {
++                    return commands;
++                }
+                 match to {
+                     Location::Desktop(to, ..)
+                     | Location::Path(to)
+@@ -5724,6 +5812,25 @@ impl Tab {
+             rows_m1 + 1
+         };
+ 
++        let is_desktop = matches!(self.mode, Mode::Desktop);
++        if is_desktop {
++            self.desktop_geometry
++                .set(Some(crate::desktop_layout::Geometry {
++                    pad: f32::from(space_xxs),
++                    col_step: (item_width + column_spacing as usize) as f32,
++                    row_step: (item_height + grid_spacing as usize) as f32,
++                    cols,
++                    rows,
++                }));
++        }
++        let desktop_spacer = || {
++            Element::from(
++                widget::column::with_capacity(0)
++                    .width(Length::Fixed(item_width as f32))
++                    .height(Length::Fixed(item_height as f32)),
++            )
++        };
++
+         //TODO: move to function
+         let visible_rect = {
+             // Use cached content height to clamp scroll offset after resize
+@@ -5759,6 +5866,17 @@ impl Tab {
+             let mut page_row = 0;
+             let mut hidden = 0;
+             let mut grid_elements = Vec::new();
++            // Desktop: each icon has a cell of its own (desktop_layout).
++            let desktop_cells = is_desktop.then(|| {
++                let visible: Vec<(usize, &str)> = items
++                    .iter()
++                    .filter(|(_, item)| show_hidden || !item.hidden)
++                    .map(|&(i, item)| (i, item.name.as_str()))
++                    .collect();
++                crate::desktop_layout::assign(&visible, &self.desktop_positions, rows, cols)
++            });
++            let mut desktop_elements: BTreeMap<(usize, usize), Element<Message>> =
++                BTreeMap::new();
+             for &(i, item) in &items {
+                 if !show_hidden && item.hidden {
+                     item.pos_opt.set(None);
+@@ -5766,6 +5884,12 @@ impl Tab {
+                     hidden += 1;
+                     continue;
+                 }
++                if let Some(cells) = &desktop_cells
++                    && let Some(&(cell_row, cell_col)) = cells.get(&i)
++                {
++                    row = cell_row;
++                    col = cell_col;
++                }
+                 item.pos_opt.set(Some((row, col)));
+                 let item_rect = Rectangle::new(
+                     Point::new(
+@@ -5853,7 +5977,13 @@ impl Tab {
+                         .on_middle_press(move |_| Message::MiddleClick(i))
+                         .on_enter(move || Message::HighlightActivate(i))
+                         .on_exit(move || Message::HighlightDeactivate(i));
+-                    grid_elements[row].push(Element::from(mouse_area));
++                    if is_desktop {
++                        desktop_elements.insert((row, col), Element::from(mouse_area));
++                    } else {
++                        grid_elements[row].push(Element::from(mouse_area));
++                    }
++                } else if is_desktop {
++                    desktop_elements.insert((row, col), desktop_spacer());
+                 } else {
+                     // Add a spacer if the row is empty, so scroll works
+                     if grid_elements[row].is_empty() {
+@@ -5886,11 +6016,37 @@ impl Tab {
+                 }
+             }
+ 
+-            for row_elements in grid_elements {
+-                for element in row_elements {
+-                    grid = grid.push(element);
++            if is_desktop {
++                // Rows in order; an empty cell before an icon gets a spacer.
++                let last_row = desktop_elements.keys().map(|&(r, _)| r).max();
++                let mut cells = desktop_elements.into_iter().peekable();
++                if let Some(last_row) = last_row {
++                    for r in 0..=last_row {
++                        let mut c = 0;
++                        while cells.peek().is_some_and(|((cell_row, _), _)| *cell_row == r) {
++                            let Some(((_, cell_col), element)) = cells.next() else {
++                                break;
++                            };
++                            while c < cell_col {
++                                grid = grid.push(desktop_spacer());
++                                c += 1;
++                            }
++                            grid = grid.push(element);
++                            c += 1;
++                        }
++                        if c == 0 {
++                            grid = grid.push(desktop_spacer());
++                        }
++                        grid = grid.insert_row();
++                    }
++                }
++            } else {
++                for row_elements in grid_elements {
++                    for element in row_elements {
++                        grid = grid.push(element);
++                    }
++                    grid = grid.insert_row();
+                 }
+-                grid = grid.insert_row();
+             }
+ 
+             if count == 0 {
+@@ -5931,6 +6087,8 @@ impl Tab {
+             }
+         }
+ 
++        // The drag icon walks the selection row by row.
++        dnd_items.sort_by_key(|&(_, cell, _)| cell);
+         let drag_list = (!dnd_items.is_empty()).then(|| {
+             let mut dnd_grid = widget::grid()
+                 .column_spacing(column_spacing)
+@@ -6003,6 +6161,11 @@ impl Tab {
+             .on_drag_end(|_| Message::DragEnd)
+             .show_drag_rect(self.mode.multiple())
+             .on_release(|_| Message::ClickRelease(None));
++        let mouse_area = if is_desktop {
++            mouse_area.bounds_sink(self.desktop_grid_bounds.clone())
++        } else {
++            mouse_area
++        };
+ 
+         (drag_list, mouse_area.into(), true)
+     }
+@@ -6626,7 +6789,8 @@ impl Tab {
+             }
+         })
+         .on_enter(move |_, _, _| Message::DndEnter(tab_location_2.clone()))
+-        .on_leave(move || Message::DndLeave(tab_location_3.clone()));
++        .on_leave(move || Message::DndLeave(tab_location_3.clone()))
++        .on_drop(Message::DesktopDropPoint);
+ 
+         dnd_dest.into()
+     }

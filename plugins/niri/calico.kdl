@@ -1,0 +1,39 @@
+// calico-shell on niri: a sample configuration.
+// Copy the parts that you need into $XDG_CONFIG_HOME/niri/config.kdl.
+// niri reads this file directly when the configuration has this line:
+//     include "/path/to/calico.kdl"
+// The niri driver of calico-shell needs no setting in this file.
+// The driver reads $NIRI_SOCKET. niri sets it for each program that it starts.
+
+// Start the shell with the session.
+spawn-at-startup "calico-shell"
+
+binds {
+    // Launcher.
+    Mod+R { spawn "calico-shell" "launcher" "toggle"; }
+    Mod+Slash { spawn "calico-shell" "launcher" "toggle"; }
+    // Clipboard history.
+    Mod+V { spawn "calico-shell" "clipboard" "toggle"; }
+    // Window switcher.
+    Alt+Tab { spawn "calico-shell" "switcher" "next"; }
+    // Settings.
+    Mod+Comma { spawn "calico-shell" "settings"; }
+    // Lock the session.
+    Mod+L { spawn "calico-shell" "lock"; }
+    // The overview of niri. calico-shell has no overview of its own on niri.
+    Mod+A { toggle-overview; }
+}
+
+// Keep the notifications of the shell out of a screen recording.
+layer-rule {
+    match namespace="^calico-notifications$"
+    block-out-from "screencast"
+}
+
+// The appearance settings of the shell: gaps, border, shadow, blur,
+// animations, input and cursor. The niri driver writes them to
+// $XDG_CONFIG_HOME/calico-shell/appearance.kdl when a setting changes.
+// To use them, put this line at the end of config.kdl. A value in the file
+// replaces the same value above the line. niri reloads the configuration
+// when the file changes.
+//     include optional=true "~/.config/calico-shell/appearance.kdl"

@@ -1,0 +1,77 @@
+Add decoration:blur:acrylic:skip_layers.
+
+The acrylic blur draws a lens edge, a bright rim and a highlight on every
+blurred surface. On a full-width bar (the COSMIC panel) the rim shows as a
+stray light line along the bottom edge. The new option is a regex for layer
+namespaces. A layer that matches, and its popups, get plain blur without the
+lens, rim and highlight. Windows keep the acrylic material.
+
+Example (Lua config):
+  decoration = { blur = { acrylic = { skip_layers = "^(Panel)$" } } }
+
+--- a/src/config/values/ConfigValues.cpp
++++ b/src/config/values/ConfigValues.cpp
+@@ -288,6 +288,7 @@
+         MS<Float>("decoration:blur:acrylic:aberration", "relative chromatic separation in the acrylic lens", 0.025F,
+                   {.min = 0, .max = 0.25, .refresh = Supplementary::REFRESH_BLUR_FB}),
+         MS<Color>("decoration:blur:acrylic:tint", "acrylic tint color. Alpha controls optical absorption.", 0x14EEF5FF, {.refresh = Supplementary::REFRESH_BLUR_FB}),
++        MS<String>("decoration:blur:acrylic:skip_layers", "regex of layer namespaces that get plain blur without the acrylic lens and rim", STRVAL_EMPTY),
+ 
+         MS<Float>("decoration:blur:drops:speed", "animation speed for drops blur. 0 disables the animation. Enabling will significantly increase GPU usage.", 3.F,
+                   {.min = 0, .max = 10, .refresh = Supplementary::REFRESH_BLUR_FB}),
+--- a/src/render/ElementRenderer.cpp
++++ b/src/render/ElementRenderer.cpp
+@@ -7,6 +7,10 @@
+ #include "../desktop/view/window/WindowPresentation.hpp"
+ #include "render/pass/ClearPassElement.hpp"
+ #include "render/transformer/TransformerList.hpp"
++#include "../desktop/view/LayerSurface.hpp"
++#include "../config/ConfigValue.hpp"
++#include <optional>
++#include <regex>
+ #include <hyprutils/memory/SharedPtr.hpp>
+ #include <hyprutils/memory/UniquePtr.hpp>
+ #include <hyprutils/utils/ScopeGuard.hpp>
+@@ -16,6 +20,31 @@
+ 
+ using namespace Render;
+ 
++// decoration:blur:acrylic:skip_layers: a regex for layer namespaces. A layer
++// that matches (and its popups) gets plain blur: no acrylic lens, rim or
++// highlight. The acrylic rim on a full-width bar looks like a stray line.
++static bool acrylicSkipsLayer(const PHLLSREF& layer) {
++    static auto        PSKIP = CConfigValue<std::string>("decoration:blur:acrylic:skip_layers");
++    static std::string cachedPattern;
++    static std::optional<std::regex> cachedRegex;
++
++    if (!layer)
++        return false;
++
++    const std::string PATTERN = *PSKIP;
++    if (PATTERN.empty() || PATTERN == STRVAL_EMPTY)
++        return false;
++
++    if (PATTERN != cachedPattern) {
++        cachedPattern = PATTERN;
++        try {
++            cachedRegex = std::regex(PATTERN);
++        } catch (...) { cachedRegex.reset(); }
++    }
++
++    return cachedRegex && std::regex_search(layer->m_namespace, *cachedRegex);
++}
++
+ void IElementRenderer::drawElement(CRenderContext& ctx, WP<IPassElement> element, const CRegion& damage) {
+     if (!element)
+         return;
+@@ -468,6 +497,10 @@
+         ctx.m_data.clipBox = {};
+     }};
+ 
++    // No blur shape: the blur finish skips the acrylic lens, rim and highlight.
++    if (element->m_data.blur && acrylicSkipsLayer(element->m_data.currentLS))
++        element->m_data.blurShapeInvalid = true;
++
+     if (element->m_data.blur) {
+         // make a damage region for this window
+         CRegion texDamage = element->m_data.useProvidedDamage ? element->m_data.damage : m_renderData.damage;

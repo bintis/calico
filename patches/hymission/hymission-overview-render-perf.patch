@@ -1,0 +1,171 @@
+From 03ba0cf9b8742b91300ef5935f067289a21eb2a4 Mon Sep 17 00:00:00 2001
+Subject: [PATCH] overview: reduce per-frame render, damage, and non-visible monitor overhead
+
+In Hyprland 0.57.2, scaled overview previews fail IElementRenderer::drawTex's
+unscaled opaque-region fast path and trigger O(surfaces) full-resolution live
+blur passes and backdrop copies every frame. Additionally, IElementRenderer::drawElement
+dispatches EK_SURFACE directly to preDrawSurface/drawSurface without calling
+IPassElement::draw, so drawSurface reads renderData->blur directly.
+
+- Suppress per-surface live/precompute blur for overview-transformed window
+  surfaces (including popups and strip snapshots) in shouldSuppressSurfaceBlur,
+  prepareSurfaceRenderData, and rendererDrawElementHook (saving and restoring
+  renderData->blur). Layer surfaces keep their blur untouched.
+- Override debug:damage_tracking to 1 (DAMAGE_TRACKING_MONITOR) instead of 0
+  (DAMAGE_TRACKING_NONE) so idle overview frames do not redraw continuously at
+  full monitor refresh rate while still avoiding partial-damage artifacts.
+- Exclude disabled, mirrored, and non-wl_output (e.g. audio-only) monitors from
+  multi-monitor overview collection so forceall does not schedule frames or
+  inflate spatial layout bounds for non-visible outputs.
+
+diff --git a/src/overview_controller.cpp b/src/overview_controller.cpp
+--- a/src/overview_controller.cpp
++++ b/src/overview_controller.cpp
+@@ -88,6 +88,7 @@
+ #include <hyprland/src/managers/input/trackpad/gestures/WorkspaceSwipeGesture.hpp>
+ #include <hyprland/src/managers/input/UnifiedWorkspaceSwipeGesture.hpp>
+ #include <hyprland/src/protocols/core/Compositor.hpp>
++#include <hyprland/src/protocols/core/Output.hpp>
+ #include <hyprland/src/protocols/LayerShell.hpp>
+ #include <hyprland/src/render/OpenGL.hpp>
+ #include <hyprland/src/render/Renderer.hpp>
+@@ -4650,17 +4651,20 @@ void OverviewController::rendererDrawElementHook(void* rendererThisptr, WP<IPass
+         std::string_view(element->passName()) == "Viewflow Mac simulated shadow");
+     auto* renderData = surfaceRenderDataMutable(element.get());
+     auto  monitor = renderData ? renderData->pMonitor.lock() : PHLMONITOR{};
+-    if (!nativeWindowRenderActive() && renderData && renderData->pWindow && monitor && isVisible() && ownsMonitor(monitor) &&
++    if (!nativeWindowRenderActive() && renderData && renderData->pWindow && monitor && (isVisible() || m_stripPreviewContext.active) && ownsMonitor(monitor) &&
+         shouldApplyOverviewTransform(renderData->pWindow) && previewMonitorForWindow(renderData->pWindow) == monitor) {
+         const float savedAlpha = renderData->alpha;
+         const float savedFadeAlpha = renderData->fadeAlpha;
++        const bool  savedBlur = renderData->blur;
+         renderData->alpha = managedPreviewAlphaFor(renderData->pWindow, savedAlpha);
+         if (!isWindowFadingOut(renderData->pWindow))
+             renderData->fadeAlpha = 1.0F;
++        renderData->blur = false;
+ 
+         m_rendererDrawElementOriginal(rendererThisptr, renderContext(), element, damage);
+         renderData->alpha = savedAlpha;
+         renderData->fadeAlpha = savedFadeAlpha;
++        renderData->blur = savedBlur;
+         return;
+     }
+ 
+@@ -8419,8 +8423,16 @@ std::string OverviewController::collectionSummary(const PHLMONITOR& monitor) con
+             participatingMonitors.push_back(monitor);
+         } else {
+             for (const auto& candidate : ::State::monitorState()->monitors()) {
+-                if (candidate)
+-                    participatingMonitors.push_back(candidate);
++                if (!candidate)
++                    continue;
++                if (candidate != monitor) {
++                    if (!candidate->m_enabled || candidate->isMirror())
++                        continue;
++                    const auto outputIt = PROTO::outputs.find(candidate->m_name);
++                    if (outputIt == PROTO::outputs.end() || !outputIt->second || outputIt->second->isDefunct())
++                        continue;
++                }
++                participatingMonitors.push_back(candidate);
+             }
+         }
+ 
+@@ -9645,15 +9657,14 @@ void OverviewController::renderHiddenStripLayerProxies() const {
+ }
+ 
+ bool OverviewController::shouldSuppressSurfaceBlur(void* surfacePassThisptr) const {
+-    // A strip snapshot is rendered into an arbitrary-size export framebuffer.
+-    // Hyprland's blur path temporarily binds the monitor blur/main FBs, and
+-    // CGLFramebuffer::bind() resets the viewport to monitor->m_pixelSize. On a
+-    // rotated output that swaps the export viewport dimensions mid-pass.
+-    if (!m_stripPreviewContext.active)
++    // Suppress per-surface backdrop/live blur for both strip snapshots and
++    // scaled live overview previews so multi-pass monitor-sized blur does not
++    // run for every scaled window surface and subsurface each frame.
++    if (!isVisible() && !m_stripPreviewContext.active)
+         return false;
+ 
+     const auto* renderData = surfaceRenderDataMutable(surfacePassThisptr);
+-    if (!renderData || !renderData->pWindow || renderData->popup || !renderData->blur)
++    if (!renderData || !renderData->pWindow || !renderData->blur)
+         return false;
+ 
+     const auto monitor = renderData->pMonitor.lock();
+@@ -9677,7 +9688,7 @@ bool OverviewController::prepareSurfaceRenderData(void* surfacePassThisptr, cons
+         return false;
+ 
+     monitor = renderData->pMonitor.lock();
+-    if (!monitor || !isVisible() || !ownsMonitor(monitor) || !shouldApplyOverviewTransform(renderData->pWindow) || previewMonitorForWindow(renderData->pWindow) != monitor)
++    if (!monitor || (!isVisible() && !m_stripPreviewContext.active) || !ownsMonitor(monitor) || !shouldApplyOverviewTransform(renderData->pWindow) || previewMonitorForWindow(renderData->pWindow) != monitor)
+         return false;
+ 
+     snapshot = {
+@@ -9697,20 +9708,13 @@ bool OverviewController::prepareSurfaceRenderData(void* surfacePassThisptr, cons
+ 
+     const bool transformed = transformSurfaceRenderDataForWindow(renderData->pWindow, monitor, *renderData);
+     if (transformed) {
+-        // Moving previews need the backdrop at their displayed position. Keep
+-        // blur planning and drawing on the same live path; the native cached
+-        // desktop blur is not a substitute for the transformed composition.
++        // Overview previews and strip snapshots skip per-surface blur to avoid
++        // O(surfaces) full-resolution backdrop copies and multi-pass blurs.
++        renderData->blur = false;
+         renderData->blockBlurOptimization = true;
+         renderData->alpha = managedPreviewAlphaFor(renderData->pWindow, snapshot.alpha);
+         if (!isWindowFadingOut(renderData->pWindow))
+             renderData->fadeAlpha = 1.0F;
+-        if (m_stripPreviewContext.active) {
+-            // needsLiveBlur()/needsPrecomputeBlur() are hooked as well, but the
+-            // draw path reads this flag again. Keep the entire snapshot pass
+-            // away from monitor-sized blur framebuffers.
+-            renderData->blur = false;
+-            renderData->blockBlurOptimization = true;
+-        }
+     }
+ 
+     if (transformed && debugSurfaceLogsEnabled()) {
+@@ -15197,8 +15201,18 @@ OverviewController::State OverviewController::buildState(const PHLMONITOR& monit
+     if (state.collectionPolicy.onlyActiveMonitor) {
+         addMonitor(monitor);
+     } else {
+-        for (const auto& candidate : ::State::monitorState()->monitors())
++        for (const auto& candidate : ::State::monitorState()->monitors()) {
++            if (!candidate)
++                continue;
++            if (candidate != monitor) {
++                if (!candidate->m_enabled || candidate->isMirror())
++                    continue;
++                const auto outputIt = PROTO::outputs.find(candidate->m_name);
++                if (outputIt == PROTO::outputs.end() || !outputIt->second || outputIt->second->isDefunct())
++                    continue;
++            }
+             addMonitor(candidate);
++        }
+     }
+ 
+     const auto addWorkspace = [&](const PHLWORKSPACE& workspace) {
+@@ -15983,18 +15997,20 @@ void OverviewController::setDamageTrackingOverride(bool disable) {
+             return;
+ 
+         m_damageTrackingBackup = getConfigInt(m_handle, "debug:damage_tracking", 2);
+-        if (m_damageTrackingBackup == 0)
++        if (m_damageTrackingBackup <= 1)
+             return;
+ 
+-        const auto err = setConfigKeyword("debug:damage_tracking", "0");
++        // DAMAGE_TRACKING_MONITOR (1) still damages the full monitor on each
++        // rendered frame without spinning idle redraws at full refresh rate.
++        const auto err = setConfigKeyword("debug:damage_tracking", "1");
+         if (!err.empty()) {
+-            notify("[hymission] failed to disable debug:damage_tracking", CHyprColor(1.0, 0.2, 0.2, 1.0), 4000);
++            notify("[hymission] failed to set debug:damage_tracking=1", CHyprColor(1.0, 0.2, 0.2, 1.0), 4000);
+             return;
+         }
+ 
+         m_damageTrackingOverridden = true;
+         if (debugLogsEnabled())
+-            debugLog("[hymission] disabled debug:damage_tracking");
++            debugLog("[hymission] set debug:damage_tracking=1 for overview");
+         return;
+     }
+ 

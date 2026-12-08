@@ -1,0 +1,114 @@
+Calico: add a text size slider (CosmicTk text_scale) to Appearance.
+
+--- a/cosmic-settings/src/pages/desktop/appearance/mod.rs
++++ b/cosmic-settings/src/pages/desktop/appearance/mod.rs
+@@ -65,6 +65,8 @@
+ 
+     tk_config: Option<Config>,
+     day_time: bool,
++    /// Calico: text size of COSMIC programs in percent (CosmicTk text_scale).
++    text_scale: u32,
+ }
+ 
+ impl Default for Page {
+@@ -94,6 +96,7 @@
+             theme_manager,
+             tk_config,
+             day_time: true,
++            text_scale: cosmic::config::text_scale(),
+         }
+     }
+ }
+@@ -143,6 +146,8 @@
+ 
+     FocusFontInput,
+     GapSize(u32),
++    TextScale(u32),
++    TextScaleCommit,
+     #[cfg(feature = "xdg-portal")]
+     ImportError,
+     #[cfg(feature = "xdg-portal")]
+@@ -243,6 +248,18 @@
+                 self.theme_manager.set_gap_size(gap);
+             }
+ 
++            Message::TextScale(scale) => {
++                self.text_scale = scale.clamp(50, 300);
++            }
++
++            Message::TextScaleCommit => {
++                if let Some(config) = self.tk_config.as_ref()
++                    && let Err(err) = config.set("text_scale", self.text_scale)
++                {
++                    tracing::error!(?err, "Error setting text scale");
++                }
++            }
++
+             Message::Roundness(r) => {
+                 self.roundness = r;
+ 
+@@ -850,6 +867,7 @@
+     crate::slab!(descriptions {
+         interface_font_txt = fl!("interface-font");
+         monospace_font_txt = fl!("monospace-font");
++        text_size_txt = fl!("text-size");
+         icons_and_toolkit_txt = fl!("icons-and-toolkit");
+         shadow_and_corners_txt = fl!("shadow-and-corners");
+     });
+@@ -872,6 +890,29 @@
+                 Message::DrawerOpen(ContextView::MonospaceFont),
+             );
+ 
++            // Calico: text size of COSMIC programs. It does not change the display scale.
++            let text_size = settings::item::builder(&descriptions[text_size_txt]).flex_control(
++                row::with_capacity(2)
++                    .align_y(Alignment::Center)
++                    .spacing(8)
++                    .width(Length::Fill)
++                    .push(
++                        text::body(format!("{}%", page.text_scale))
++                            .width(Length::Fixed(48.0))
++                            .align_x(Alignment::Center),
++                    )
++                    .push(
++                        widget::slider(50..=300, page.text_scale as i32, |v| {
++                            Message::TextScale(v as u32)
++                        })
++                        .step(10)
++                        .on_release(Message::TextScaleCommit)
++                        .width(Length::Fill)
++                        .apply(container)
++                        .max_width(250),
++                    ),
++            );
++
+             let icons_and_toolkit = crate::widget::go_next_item(
+                 &descriptions[icons_and_toolkit_txt],
+                 Message::DrawerOpen(ContextView::IconsAndToolkit),
+@@ -881,6 +922,7 @@
+                 .title(&*section.title)
+                 .add(system_font)
+                 .add(mono_font)
++                .add(text_size)
+                 .add(icons_and_toolkit);
+ 
+             #[cfg(feature = "cosmic-comp-config")]
+--- a/i18n/en/cosmic_settings.ftl
++++ b/i18n/en/cosmic_settings.ftl
+@@ -447,6 +447,7 @@
+ icons-and-toolkit = Icons and toolkit theming
+ interface-font = System font
+ monospace-font = Monospace font
++text-size = Text size
+ shadow-and-corners = Window shadow and corners
+ 
+ ## Desktop: Notifications
+--- a/i18n/zh-CN/cosmic_settings.ftl
++++ b/i18n/zh-CN/cosmic_settings.ftl
+@@ -325,6 +325,7 @@
+ icons-and-toolkit = 图标和工具包主题
+ interface-font = 系统字体
+ monospace-font = 等宽字体
++text-size = 文字大小
+ 
+ ## Desktop: Notifications

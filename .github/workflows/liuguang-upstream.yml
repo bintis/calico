@@ -1,0 +1,169 @@
+name: Track Upstream Liuguang
+
+on:
+  schedule:
+    # Check suluoMISS/liuguang main branch daily at 03:15 UTC
+    - cron: '15 3 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Force rebuild and republish even if upstream SHA is unchanged'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  check-upstream:
+    runs-on: ubuntu-24.04
+    outputs:
+      sha: ${{ steps.check.outputs.sha }}
+      short_sha: ${{ steps.check.outputs.short_sha }}
+      changed: ${{ steps.check.outputs.changed }}
+    steps:
+      - name: Check suluoMISS/liuguang main HEAD
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          UPSTREAM_SHA="$(git ls-remote https://github.com/suluoMISS/liuguang.git refs/heads/main | awk '{print $1}')"
+          [ -n "$UPSTREAM_SHA" ] || { echo "Failed to resolve upstream main SHA" >&2; exit 1; }
+          SHORT_SHA="${UPSTREAM_SHA:0:7}"
+
+          PREV_BODY="$(gh release view liuguang-upstream --json body --jq '.body' 2>/dev/null || true)"
+          if printf '%s' "$PREV_BODY" | grep -Fq "$UPSTREAM_SHA"; then
+            CHANGED="false"
+          else
+            CHANGED="true"
+          fi
+
+          echo "sha=${UPSTREAM_SHA}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "changed=${CHANGED}" >> "$GITHUB_OUTPUT"
+          echo "Upstream main: ${UPSTREAM_SHA} (changed=${CHANGED}, force=${{ inputs.force }})"
+
+  build-ubuntu:
+    needs: check-upstream
+    if: needs.check-upstream.outputs.changed == 'true' || github.event.inputs.force == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository (for packaging scripts)
+        uses: actions/checkout@v4
+
+      - name: Setup Zig 0.17.1
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config git curl dpkg-dev ca-certificates \
+            libwayland-dev libwayland-bin wayland-protocols \
+            libvulkan-dev libdrm-dev libva-dev \
+            libavformat-dev libavcodec-dev libavutil-dev libswscale-dev
+
+      - name: Fetch Wayland protocol XMLs
+        run: bash .github/scripts/fetch-protocols.sh "$RUNNER_TEMP/protocols" "$GITHUB_ENV"
+
+      - name: Build & package upstream liuguang (.deb & .tar.gz)
+        run: |
+          git clone --branch main --single-branch https://github.com/suluoMISS/liuguang.git "$RUNNER_TEMP/liuguang"
+          git -C "$RUNNER_TEMP/liuguang" checkout "${{ needs.check-upstream.outputs.sha }}"
+          bash .github/scripts/package-liuguang.sh --mode deb-tar --src "$RUNNER_TEMP/liuguang" --out "$PWD/dist"
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: liuguang-ubuntu
+          path: dist/*
+
+  build-arch:
+    needs: check-upstream
+    if: needs.check-upstream.outputs.changed == 'true' || github.event.inputs.force == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository (for packaging scripts)
+        uses: actions/checkout@v4
+
+      - name: Fetch Zig 0.17.1, protocols, and upstream liuguang
+        run: |
+          mkdir -p "$RUNNER_TEMP/zig" "$RUNNER_TEMP/protocols" dist
+          curl -fsSL "https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz" \
+            | tar -xJ --strip-components=1 -C "$RUNNER_TEMP/zig"
+          bash .github/scripts/fetch-protocols.sh "$RUNNER_TEMP/protocols" >/dev/null
+          git clone --branch main --single-branch https://github.com/suluoMISS/liuguang.git "$RUNNER_TEMP/liuguang"
+          git -C "$RUNNER_TEMP/liuguang" checkout "${{ needs.check-upstream.outputs.sha }}"
+
+      - name: Build Arch Linux package in archlinux container
+        run: |
+          docker run --rm \
+            -v "$PWD:/work" \
+            -v "$RUNNER_TEMP/zig:/opt/zig:ro" \
+            -v "$RUNNER_TEMP/protocols:/opt/protocols:ro" \
+            -v "$RUNNER_TEMP/liuguang:/opt/liuguang" \
+            -e "LIUGUANG_WAYLAND_PROTOCOLS=/opt/protocols/wayland-protocols" \
+            -e "LIUGUANG_WLR_PROTOCOLS=/opt/protocols/wlr-protocols" \
+            -w /work \
+            archlinux:latest \
+            bash -euo pipefail -c '
+              pacman -Syu --noconfirm --needed \
+                base-devel git sudo pkgconf wayland wayland-protocols \
+                vulkan-headers vulkan-icd-loader libdrm libva ffmpeg
+              export PATH="/opt/zig:$PATH"
+              bash .github/scripts/package-liuguang.sh --mode arch --src /opt/liuguang --out /work/dist
+            '
+
+      - name: Upload Arch artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: liuguang-arch
+          path: dist/*.pkg.tar.zst
+
+  publish:
+    needs: [check-upstream, build-ubuntu, build-arch]
+    if: needs.check-upstream.outputs.changed == 'true' || github.event.inputs.force == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: assets
+        run: |
+          sha256sum * > SHA256SUMS.txt
+          ls -lh
+
+      - name: Publish rolling liuguang-upstream release (non-latest)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.check-upstream.outputs.sha }}
+          SHORT_SHA: ${{ needs.check-upstream.outputs.short_sha }}
+        run: |
+          NOTES_FILE="$RUNNER_TEMP/notes.md"
+          cat > "$NOTES_FILE" <<EOF
+          Rolling build of upstream [\`suluoMISS/liuguang\`](https://github.com/suluoMISS/liuguang) \`main\` for Calico's \`liuguang\` plugin.
+
+          - Upstream commit: \`${SHA}\` (\`${SHORT_SHA}\`)
+          - Built with: \`zig build -Dgui=false -Doptimize=ReleaseFast\`
+          EOF
+
+          # Keep calico-shell's versioned release as /releases/latest (--latest=false)
+          if gh release view liuguang-upstream >/dev/null 2>&1; then
+            gh release upload liuguang-upstream assets/* --clobber
+            gh release edit liuguang-upstream \
+              --title "Liuguang Upstream (${SHORT_SHA})" \
+              --notes-file "$NOTES_FILE" \
+              --latest=false
+          else
+            gh release create liuguang-upstream assets/* \
+              --title "Liuguang Upstream (${SHORT_SHA})" \
+              --notes-file "$NOTES_FILE" \
+              --latest=false
+          fi

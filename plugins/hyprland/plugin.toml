@@ -1,0 +1,11 @@
+# Hyprland: the compositor driver of calico-shell for Hyprland.
+# The driver is native code in the shell binary. Its source is in this
+# directory (driver.zig). This file is the switch of the driver: the shell
+# starts the driver only when this plugin is enabled and the session runs
+# Hyprland. See docs/compositors.md and "Contribution: compositor" in
+# docs/plugins.md.
+name = "Hyprland"
+kind = "compositor"
+enabled = true
+description = "Hyprland 合成器驱动 · 工作区、窗口和布局"
+compositor.driver = "hyprland"

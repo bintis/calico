@@ -1,0 +1,144 @@
+Calico: global text size for COSMIC programs (CosmicTk text_scale).
+
+Apply with patch -p1 inside the Cargo vendor directory that holds
+iced_core-0.14.0, iced_graphics-0.14.0 and libcosmic-1.0.0.
+
+--- a/iced_core-0.14.0/src/text.rs
++++ b/iced_core-0.14.0/src/text.rs
+@@ -726,3 +726,19 @@
+ 
+ into_fragment!(f32);
+ into_fragment!(f64);
++
++// Calico: global text scale. iced_graphics multiplies the size and the line
++// height of every paragraph by this value. libcosmic sets it from the
++// CosmicTk "text_scale" key. It changes only text, not the display scale.
++static TEXT_SCALE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f80_0000);
++
++/// Returns the global text scale (1.0 = 100%).
++pub fn scale() -> f32 {
++    f32::from_bits(TEXT_SCALE.load(std::sync::atomic::Ordering::Relaxed))
++}
++
++/// Sets the global text scale. The value is limited to 0.5..=4.0.
++pub fn set_scale(scale: f32) {
++    let scale = if scale.is_finite() { scale.clamp(0.5, 4.0) } else { 1.0 };
++    TEXT_SCALE.store(scale.to_bits(), std::sync::atomic::Ordering::Relaxed);
++}
+--- a/iced_graphics-0.14.0/src/text/paragraph.rs
++++ b/iced_graphics-0.14.0/src/text/paragraph.rs
+@@ -81,8 +81,8 @@
+         let mut buffer = cosmic_text::Buffer::new(
+             font_system.raw(),
+             cosmic_text::Metrics::new(
+-                text.size.into(),
+-                text.line_height.to_absolute(text.size).into(),
++                text.size.0 * core::text::scale(),
++                text.line_height.to_absolute(text.size).0 * core::text::scale(),
+             ),
+         );
+ 
+@@ -125,8 +125,8 @@
+         let mut buffer = cosmic_text::Buffer::new(
+             font_system.raw(),
+             cosmic_text::Metrics::new(
+-                text.size.into(),
+-                text.line_height.to_absolute(text.size).into(),
++                text.size.0 * core::text::scale(),
++                text.line_height.to_absolute(text.size).0 * core::text::scale(),
+             ),
+         );
+ 
+@@ -144,11 +144,12 @@
+                         let size = span.size.unwrap_or(text.size);
+ 
+                         attrs.metrics(cosmic_text::Metrics::new(
+-                            size.into(),
++                            size.0 * core::text::scale(),
+                             span.line_height
+                                 .unwrap_or(text.line_height)
+                                 .to_absolute(size)
+-                                .into(),
++                                .0
++                                * core::text::scale(),
+                         ))
+                     }
+                 };
+@@ -218,8 +219,9 @@
+         let metrics = paragraph.buffer.metrics();
+ 
+         if paragraph.version != font_system.version
+-            || metrics.font_size != text.size.0
+-            || metrics.line_height != text.line_height.to_absolute(text.size).0
++            || metrics.font_size != text.size.0 * core::text::scale()
++            || metrics.line_height
++                != text.line_height.to_absolute(text.size).0 * core::text::scale()
+             || paragraph.font != text.font
+             || paragraph.shaping != text.shaping
+             || paragraph.wrapping != text.wrapping
+--- a/libcosmic-1.0.0/src/app/cosmic.rs
++++ b/libcosmic-1.0.0/src/app/cosmic.rs
+@@ -1369,6 +1369,8 @@
+                     crate::icon_theme::set_default(config.icon_theme.clone());
+                 }
+ 
++                // Calico: a new text scale reshapes all paragraphs at the next layout.
++                iced_core::text::set_scale(crate::config::text_scale_of(&config));
+                 *crate::config::COSMIC_TK.write().unwrap() = config;
+             }
+ 
+--- a/libcosmic-1.0.0/src/config/mod.rs
++++ b/libcosmic-1.0.0/src/config/mod.rs
+@@ -17,7 +17,7 @@
+ const SANS_FAMILY_DEFAULT: &str = "Open Sans";
+ 
+ pub static COSMIC_TK: LazyLock<RwLock<CosmicTk>> = LazyLock::new(|| {
+-    RwLock::new(
++    let tk = RwLock::new(
+         CosmicTk::config()
+             .map(|c| {
+                 CosmicTk::get_entry(&c).unwrap_or_else(|(errors, mode)| {
+@@ -34,9 +34,23 @@
+                 })
+             })
+             .unwrap_or_default(),
+-    )
++    );
++    // Calico: apply the text scale before the first layout.
++    iced_core::text::set_scale(text_scale_of(&tk.read().unwrap()));
++    tk
+ });
+ 
++/// Calico: text scale of a toolkit config (1.0 = 100%).
++pub fn text_scale_of(tk: &CosmicTk) -> f32 {
++    tk.text_scale.clamp(50, 400) as f32 / 100.0
++}
++
++/// Calico: text scale in percent (100 = normal size).
++#[allow(clippy::missing_panics_doc)]
++pub fn text_scale() -> u32 {
++    COSMIC_TK.read().unwrap().text_scale
++}
++
+ /// Apply the theme to other toolkits.
+ #[allow(clippy::missing_panics_doc)]
+ pub fn apply_theme_global() -> bool {
+@@ -109,6 +123,10 @@
+ 
+     /// Mono font family
+     pub monospace_font: FontConfig,
++
++    /// Calico: text size in percent (100 = normal). It changes only the text
++    /// size of COSMIC programs, not the display scale.
++    pub text_scale: u32,
+ }
+ 
+ impl Default for CosmicTk {
+@@ -132,6 +150,7 @@
+                 stretch: iced::font::Stretch::Normal,
+                 style: iced::font::Style::Normal,
+             },
++            text_scale: 100,
+         }
+     }
+ }

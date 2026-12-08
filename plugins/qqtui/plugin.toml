@@ -1,0 +1,17 @@
+# QQ (qqtui): QQ in a terminal. A click on the applet opens the qqtui window
+# below the applet; the next click closes it. QQ stays online.
+name = "QQ"
+kind = "applet"
+zone = "right"
+enabled = true
+interval_ms = 0
+icon = "qq.svg"
+icon_only = true
+description = "终端 QQ（qqtui）· 点击打开或收起窗口"
+window = "./run.sh"
+terminal = "ghostty"
+window_w = 980
+window_h = 640
+option = "window_size|窗口大小|choice|820x540=小,980x640=中,1200x780=大"
+option = "background|窗口背景|choice|shell=跟随外观,terminal=终端默认"
+option = "terminal|终端|choice|ghostty=Ghostty,kitty=Kitty,foot=Foot"
