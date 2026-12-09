@@ -29,7 +29,7 @@
 |---|---|
 | NixOS，或已安装 Nix 包管理器 | [方式一：NixOS 与 Nix（直接用 Flake）](#方式一nixos-与-nix直接用-flake) |
 | Arch Linux / EndeavourOS / Manjaro 等 | [方式二：Arch Linux（GitHub Actions 预编译包）](#方式二arch-linuxgithub-actions-预编译包) |
-| Ubuntu（推荐 24.04 LTS 及以上）/ Debian / Pop!_OS 等 | [方式三：Ubuntu 与 Debian（.deb 安装包）](#方式三ubuntu-与-debiandeb-安装包) |
+| Ubuntu 26.04 LTS 及以上 / 基于 26.04 的 Pop!_OS 等 | [方式三：Ubuntu 与 Debian（.deb 安装包）](#方式三ubuntu-与-debiandeb-安装包) |
 | Fedora / openSUSE / Gentoo / 无 `sudo` 权限机器 | [方式四：通用 Linux 二进制包（解压即用）](#方式四通用-linux-二进制包解压即用) |
 
 ---
@@ -154,7 +154,7 @@ sudo pacman -U ./calico-shell-*-x86_64.pkg.tar.zst
 
 ### 方式三：Ubuntu 与 Debian（.deb 安装包）
 
-适用于 Ubuntu（推荐 **Ubuntu 24.04 LTS** 及更新版本）、Debian（13 / Testing 及以上）等使用 `apt` 的发行版。`.deb` 安装包同样内置了 `calico-shell`、`calicoctl`、应用图标与全部官方插件。
+适用于 **Ubuntu 26.04 LTS** 及更新版本，以及基于它的发行版。安装包在 Ubuntu 26.04 上构建：calico-shell 需要 libwayland 1.23+ 与较新的 Vulkan 头文件，因此 Ubuntu 24.04 / 25.x 与 Debian 13 无法运行（请改用 Nix Flake）。`.deb` 安装包同样内置了 `calico-shell`、`calicoctl`、应用图标与全部官方插件。
 
 #### 第 1 步：下载 `.deb` 安装包
 

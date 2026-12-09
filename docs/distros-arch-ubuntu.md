@@ -2,7 +2,7 @@
 
 **English** | [简体中文](distros-arch-ubuntu.zh-CN.md) · [Manual Hyprland Guide](hyprland-manual-setup.md) · [← Back to Install Guide](install.md)
 
-This guide gives clean, reproducible example setups for **fresh current-stable Arch Linux** and **Ubuntu (24.04 LTS / 25.04)** installations—covering packages, Vulkan drivers, Fcitx5 Kimpanel IME, compositor starter configs, and a baseline `~/.config/calico-shell/shell.toml`.
+This guide gives clean, reproducible example setups for **fresh current-stable Arch Linux** and **Ubuntu 26.04 LTS** installations—covering packages, Vulkan drivers, Fcitx5 Kimpanel IME, compositor starter configs, and a baseline `~/.config/calico-shell/shell.toml`.
 
 ---
 
@@ -197,7 +197,7 @@ log_level = "info"
 
 ---
 
-## 2. Ubuntu Current Stable (24.04 LTS Noble / 25.04)
+## 2. Ubuntu Current Stable (26.04 LTS Resolute)
 
 ### Step 1: Install Base Packages & `.deb`
 
@@ -255,7 +255,7 @@ Verify Vulkan works inside a graphical session with `vulkaninfo --summary`.
   ```
 
 - **Option B (Hyprland on Ubuntu)**:
-  Ubuntu 24.04 stock `apt` repos do not carry Hyprland 0.57+. Either install a current Hyprland PPA / build from source and reuse the Arch `hyprland.conf` above (replacing `/usr/lib/polkit-gnome/...` with `/usr/libexec/polkit-gnome-authentication-agent-1`), or install standalone Nix and run `nix run github:bintis/calico#hyprland-calico`.
+  Ubuntu stock `apt` repos do not carry Hyprland 0.57+. Either install a current Hyprland PPA / build from source and reuse the Arch `hyprland.conf` above (replacing `/usr/lib/polkit-gnome/...` with `/usr/libexec/polkit-gnome-authentication-agent-1`), or install standalone Nix and run `nix run github:bintis/calico#hyprland-calico`.
 
 ### Step 3: Set Fcitx5 as Default on Ubuntu
 

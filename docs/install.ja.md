@@ -29,7 +29,7 @@
 |---|---|
 | NixOS、または Nix パッケージマネージャ導入済み環境 | [方法 1: NixOS と Nix (Flake)](#方法-1-nixos-と-nix-flake) |
 | Arch Linux / EndeavourOS / Manjaro など | [方法 2: Arch Linux (GitHub Actions ビルド済みパッケージ)](#方法-2-arch-linux-github-actions-ビルド済みパッケージ) |
-| Ubuntu（24.04 LTS 以降推奨）/ Debian / Pop!_OS など | [方法 3: Ubuntu と Debian (.deb パッケージ)](#方法-3-ubuntu-と-debian-deb-パッケージ) |
+| Ubuntu 26.04 LTS 以降 / 26.04 ベースの Pop!_OS など | [方法 3: Ubuntu と Debian (.deb パッケージ)](#方法-3-ubuntu-と-debian-deb-パッケージ) |
 | Fedora / openSUSE / Gentoo / `sudo` 権限のない環境 | [方法 4: 汎用 Linux バイナリアーカイブ (解凍してすぐ使える)](#方法-4-汎用-linux-バイナリアーカイブ-解凍してすぐ使える) |
 
 ---
@@ -154,7 +154,7 @@ sudo pacman -U ./calico-shell-*-x86_64.pkg.tar.zst
 
 ### 方法 3: Ubuntu と Debian (.deb パッケージ)
 
-Ubuntu（**Ubuntu 24.04 LTS** 以降を推奨）や Debian（13 / Testing 以降）など `apt` 系ディストリビューション向けです。`.deb` にも `calico-shell`、`calicoctl`、アイコン、すべての公式プラグインが含まれています。
+**Ubuntu 26.04 LTS** 以降と、それをベースにしたディストリビューション向けです。パッケージは Ubuntu 26.04 でビルドされます。calico-shell は libwayland 1.23+ と新しい Vulkan ヘッダーを必要とするため、Ubuntu 24.04 / 25.x と Debian 13 では動作しません（Nix Flake を使ってください）。`.deb` にも `calico-shell`、`calicoctl`、アイコン、すべての公式プラグインが含まれています。
 
 #### ステップ 1：`.deb` パッケージをダウンロード
 

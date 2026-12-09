@@ -194,7 +194,9 @@ build() {
 package() {
   install -Dm755 "\$srcdir/calico-login1-shim" "\$pkgdir/usr/bin/calico-login1-shim"
   mkdir -p "\$pkgdir/usr/share/dbus-1/system.d"
-  cat > "\$pkgdir/usr/share/dbus-1/system.d/org.freedesktop.login1.conf" <<'DBUS_EOF'
+  # Own file name: systemd ships org.freedesktop.login1.conf, and dbus reads every
+  # system.d/*.conf, so a same-named file would conflict with (or replace) logind's policy.
+  cat > "\$pkgdir/usr/share/dbus-1/system.d/org.calico.login1-shim.conf" <<'DBUS_EOF'
 <!DOCTYPE busconfig PUBLIC
  "-//freedesktop//DTD D-BUS Bus Configuration 1.0//EN"
  "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">

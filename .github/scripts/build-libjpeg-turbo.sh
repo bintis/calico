@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: LicenseRef-Calico
 #
 # Build and install static libjpeg-turbo 3 (TurboJPEG 3 API, tj3*) into
-# /usr/local on Ubuntu 24.04, whose libturbojpeg0-dev is 2.1.5 (no tj3Init).
+# /usr/local on Ubuntu, whose libturbojpeg0-dev is 2.1.5 (no tj3Init).
 # Static, so the .deb / .tar.gz does not depend on the distro's 2.x library.
 set -euo pipefail
 

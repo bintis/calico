@@ -2,8 +2,8 @@
 # Copyright (c) 2026 Calico contributors
 # SPDX-License-Identifier: LicenseRef-Calico
 #
-# Build and install static plutovg + plutosvg into /usr/local on Ubuntu 24.04
-# (libplutosvg-dev is absent from Ubuntu 24.04 apt repositories, and static
+# Build and install static plutovg + plutosvg into /usr/local on Ubuntu
+# (libplutosvg-dev is absent from the Ubuntu apt repositories, and static
 # linking ensures generated .deb / .tar.gz artifacts have no missing .so dep).
 set -euo pipefail
 

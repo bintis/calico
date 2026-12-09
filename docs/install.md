@@ -29,7 +29,7 @@ Choose one of the installation methods below:
 |---|---|
 | NixOS, or any Linux with Nix installed | [Method 1: NixOS and Nix (Flake)](#method-1-nixos-and-nix-flake) |
 | Arch Linux / EndeavourOS / Manjaro | [Method 2: Arch Linux (GitHub Actions Prebuilt Package)](#method-2-arch-linux-github-actions-prebuilt-package) |
-| Ubuntu (24.04 LTS+ recommended) / Debian / Pop!_OS | [Method 3: Ubuntu and Debian (.deb Package)](#method-3-ubuntu-and-debian-deb-package) |
+| Ubuntu 26.04 LTS+ / Pop!_OS and other Ubuntu 26.04-based | [Method 3: Ubuntu and Debian (.deb Package)](#method-3-ubuntu-and-debian-deb-package) |
 | Fedora / openSUSE / Gentoo / No `sudo` access | [Method 4: Generic Linux Binary Archive (Extract and Run)](#method-4-generic-linux-binary-archive-extract-and-run) |
 
 ---
@@ -154,7 +154,7 @@ sudo pacman -U ./calico-shell-*-x86_64.pkg.tar.zst
 
 ### Method 3: Ubuntu and Debian (.deb Package)
 
-Works on Ubuntu (**Ubuntu 24.04 LTS** or newer recommended), Debian (13 / Testing+), and other `apt`-based distributions. The `.deb` package bundles `calico-shell`, `calicoctl`, icons, desktop entry, and all official plugins.
+Works on **Ubuntu 26.04 LTS** or newer and distributions based on it. The package is built on Ubuntu 26.04: calico-shell needs libwayland 1.23+ and current Vulkan headers, so Ubuntu 24.04 / 25.x and Debian 13 cannot run it (use the Nix Flake there). The `.deb` package bundles `calico-shell`, `calicoctl`, icons, desktop entry, and all official plugins.
 
 #### Step 1: Download the `.deb` Package
 

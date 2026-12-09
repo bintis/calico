@@ -139,7 +139,9 @@ cc -O2 -Wall -Wextra \
   $(pkg-config --libs gio-2.0 gio-unix-2.0) -lpam
 strip --strip-unneeded "$ADDON_STAGE/bin/calico-login1-shim"
 
-cat > "$ADDON_STAGE/share/dbus-1/system.d/org.freedesktop.login1.conf" <<'EOF'
+# Own file name: systemd ships org.freedesktop.login1.conf, and dbus reads every
+# system.d/*.conf, so a same-named file would conflict with (or replace) logind's policy.
+cat > "$ADDON_STAGE/share/dbus-1/system.d/org.calico.login1-shim.conf" <<'EOF'
 <!DOCTYPE busconfig PUBLIC
  "-//freedesktop//DTD D-BUS Bus Configuration 1.0//EN"
  "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
@@ -195,7 +197,7 @@ dpkg-deb --build --root-owner-group "$DEB_GRID" \
 DEB_SHIM="$WORK/deb-shim"
 mkdir -p "$DEB_SHIM/DEBIAN" "$DEB_SHIM/usr/bin" "$DEB_SHIM/usr/share/dbus-1/system.d"
 cp -a "$ADDON_STAGE/bin/calico-login1-shim" "$DEB_SHIM/usr/bin/"
-cp -a "$ADDON_STAGE/share/dbus-1/system.d/org.freedesktop.login1.conf" "$DEB_SHIM/usr/share/dbus-1/system.d/"
+cp -a "$ADDON_STAGE/share/dbus-1/system.d/org.calico.login1-shim.conf" "$DEB_SHIM/usr/share/dbus-1/system.d/"
 SHIM_SHLIBS="$(
   cd "$WORK/shlib"
   dpkg-shlibdeps -O "$DEB_SHIM/usr/bin/calico-login1-shim" \

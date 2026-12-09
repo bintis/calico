@@ -2,7 +2,7 @@
 
 [English](distros-arch-ubuntu.md) | **简体中文** · [Hyprland 完整手动指南](hyprland-manual-setup.zh-CN.md) · [← 返回安装教程](install.zh-CN.md)
 
-本文档面向**全新安装（或纯净桌面）的当前稳定版 Arch Linux 与 Ubuntu（24.04 LTS / 25.04）用户**，给出可以直接复制使用的安装命令、显卡 Vulkan / Wayland 环境准备、Fcitx5 输入法配置、合成器配置与 `calico-shell` 示例配置文件。
+本文档面向**全新安装（或纯净桌面）的当前稳定版 Arch Linux 与 Ubuntu 26.04 LTS 用户**，给出可以直接复制使用的安装命令、显卡 Vulkan / Wayland 环境准备、Fcitx5 输入法配置、合成器配置与 `calico-shell` 示例配置文件。
 
 ---
 
@@ -215,11 +215,11 @@ log_level = "info"
 
 ---
 
-## 二、Ubuntu（当前稳定版：24.04 LTS Noble / 25.04）
+## 二、Ubuntu（当前稳定版：26.04 LTS Resolute）
 
 ### 1. 安装基础依赖与 `.deb` 包
 
-在纯净 Ubuntu 24.04 LTS / 25.04 下安装 Vulkan、Wayland 字体、Emoji 字体、Fcitx5、音频控制及 `calico-shell`：
+在纯净 Ubuntu 26.04 LTS 下安装 Vulkan、Wayland 字体、Emoji 字体、Fcitx5、音频控制及 `calico-shell`：
 
 ```bash
 sudo apt update
@@ -279,7 +279,7 @@ Ubuntu 官方 `apt` 仓库中是否自带新版 Hyprland / niri 取决于具体�
     ```
 
 - **方式 B（Ubuntu 上用 Hyprland）**：
-  - Ubuntu 24.04 官方源中的 Hyprland 版本较旧或未收录最新 0.57+；如需在 Ubuntu 上运行 Hyprland 0.57+ 完整体验，可通过第三方/自编译新版 Hyprland，或直接安装独立 **Nix 包管理器**（不影响 Ubuntu 原生系统）一键拉起 `calico-suite`：
+  - Ubuntu 官方源中的 Hyprland 版本较旧或未收录最新 0.57+；如需在 Ubuntu 上运行 Hyprland 0.57+ 完整体验，可通过第三方/自编译新版 Hyprland，或直接安装独立 **Nix 包管理器**（不影响 Ubuntu 原生系统）一键拉起 `calico-suite`：
     ```bash
     nix run github:bintis/calico#hyprland-calico
     ```

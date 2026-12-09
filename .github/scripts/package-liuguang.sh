@@ -104,7 +104,7 @@ EOF
       | sed -n 's/^shlibs:Depends=//p'
   )"
   # liuguang dlopens libavcodec/libavformat/libavutil/libswscale/libva/libdrm/libvulkan at runtime
-  DEB_DEPENDS="${SHLIBS_DEP}, libvulkan1, libva2, libdrm2, libavcodec-extra | libavcodec60 | libavcodec61, libavformat60 | libavformat61, libavutil58 | libavutil59, libswscale7 | libswscale8"
+  DEB_DEPENDS="${SHLIBS_DEP}, libvulkan1, libva2, libdrm2, libavcodec62 | libavcodec61 | libavcodec60 | libavcodec-extra, libavformat62 | libavformat61 | libavformat60, libavutil60 | libavutil59 | libavutil58, libswscale9 | libswscale8 | libswscale7"
 
   cat > "$DEB_ROOT/DEBIAN/control" <<EOF
 Package: liuguang
