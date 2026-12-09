@@ -7,6 +7,7 @@
 # linking ensures generated .deb / .tar.gz artifacts have no missing .so dep).
 set -euo pipefail
 
+CC_CPU="${CC_CPU:-x86-64-v2}"
 WORK="$(mktemp -d /tmp/plutosvg-build-XXXXXX)"
 trap 'rm -rf "$WORK"' EXIT
 
@@ -14,6 +15,7 @@ git clone --depth 1 --branch v1.3.2 https://github.com/sammycage/plutovg.git "$W
   || git clone --depth 1 https://github.com/sammycage/plutovg.git "$WORK/plutovg"
 cmake -S "$WORK/plutovg" -B "$WORK/plutovg/build" -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_C_FLAGS="-march=${CC_CPU}" \
   -DCMAKE_INSTALL_PREFIX=/usr/local \
   -DCMAKE_INSTALL_LIBDIR=lib \
   -DBUILD_SHARED_LIBS=OFF \
@@ -26,6 +28,7 @@ git clone --depth 1 --branch v0.0.7 https://github.com/sammycage/plutosvg.git "$
 PKG_CONFIG_PATH="/usr/local/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" \
 cmake -S "$WORK/plutosvg" -B "$WORK/plutosvg/build" -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_C_FLAGS="-march=${CC_CPU}" \
   -DCMAKE_INSTALL_PREFIX=/usr/local \
   -DCMAKE_INSTALL_LIBDIR=lib \
   -DBUILD_SHARED_LIBS=OFF \

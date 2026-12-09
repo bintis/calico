@@ -13,6 +13,7 @@ VERSION="${VERSION:-$(sed -n 's/.*\.version = "\([^"]*\)".*/\1/p' shell/build.zi
 OUT_DIR="${OUT_DIR:-$ROOT/dist}"
 # Portable CPU baseline: zig defaults to the build host CPU (AVX-512 on CI runners).
 ZIG_CPU="${ZIG_CPU:-x86_64_v2}"
+CC_CPU="${CC_CPU:-x86-64-v2}"
 mkdir -p "$OUT_DIR"
 
 WORK="$(mktemp -d /tmp/calico-pkg-XXXXXX)"
@@ -121,6 +122,7 @@ mkdir -p "$ADDON_STAGE/bin" "$ADDON_STAGE/share/dbus-1/system.d"
 
 cmake -S "$ROOT/addons/fcitx5-calico-grid" -B "$WORK/build-fcitx5" -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_CXX_FLAGS="-march=${CC_CPU}" \
   -DCMAKE_INSTALL_PREFIX=/usr
 cmake --build "$WORK/build-fcitx5"
 DESTDIR="$ADDON_STAGE" cmake --install "$WORK/build-fcitx5"
@@ -132,7 +134,7 @@ if [ -d "$ADDON_STAGE/usr" ]; then
 fi
 
 # Build calico-login1-shim
-cc -O2 -Wall -Wextra \
+cc -O2 -march="${CC_CPU}" -Wall -Wextra \
   $(pkg-config --cflags gio-2.0 gio-unix-2.0) \
   -o "$ADDON_STAGE/bin/calico-login1-shim" \
   "$ROOT/src/calico-login1-shim.c" \

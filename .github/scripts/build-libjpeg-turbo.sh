@@ -8,12 +8,14 @@
 set -euo pipefail
 
 VER="${LIBJPEG_TURBO_VERSION:-3.2.1}"
+CC_CPU="${CC_CPU:-x86-64-v2}"
 WORK="$(mktemp -d /tmp/libjpeg-turbo-XXXXXX)"
 trap 'rm -rf "$WORK"' EXIT
 
 git clone --quiet --depth 1 --branch "$VER" https://github.com/libjpeg-turbo/libjpeg-turbo.git "$WORK/src"
 cmake -S "$WORK/src" -B "$WORK/build" -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_C_FLAGS="-march=${CC_CPU}" \
   -DCMAKE_INSTALL_PREFIX=/usr/local \
   -DCMAKE_INSTALL_LIBDIR=lib \
   -DENABLE_SHARED=OFF \
