@@ -273,20 +273,77 @@ pub fn env(name: [*:0]const u8, default: []const u8) []const u8 {
     return std.mem.span(p);
 }
 
-/// The path of the calico-shell program that runs now. The wrapper of the Nix
-/// package runs `.calico-shell-wrapped`: the result is then the wrapper
-/// `calico-shell` in the same directory. The default is "calico-shell".
+const FileId = struct { dev_major: u32, dev_minor: u32, ino: u64 };
+
+fn statOf(path: []const u8) ?FileId {
+    var zbuf: [std.fs.max_path_bytes]u8 = undefined;
+    if (path.len >= zbuf.len) return null;
+    @memcpy(zbuf[0..path.len], path);
+    zbuf[path.len] = 0;
+    var st: linux.Statx = undefined;
+    const rc = linux.statx(linux.AT.FDCWD, zbuf[0..path.len :0].ptr, 0, linux.STATX.BASIC_STATS, &st);
+    if (linux.errno(rc) != .SUCCESS) return null;
+    return .{ .dev_major = st.dev_major, .dev_minor = st.dev_minor, .ino = st.ino };
+}
+
+fn sameFile(a: FileId, b: FileId) bool {
+    return a.dev_major == b.dev_major and a.dev_minor == b.dev_minor and a.ino == b.ino;
+}
+
+/// The first PATH entry that is the same file as `target` (device + inode),
+/// or null.
+fn pathLookup(buf: *[std.fs.max_path_bytes]u8, name: []const u8, target: FileId) ?[]const u8 {
+    const path_env = env("PATH", "");
+    var it = std.mem.splitScalar(u8, path_env, ':');
+    while (it.next()) |dir| {
+        if (dir.len == 0) continue;
+        const joined = std.fmt.bufPrint(buf, "{s}/{s}", .{ dir, name }) catch continue;
+        const st = statOf(joined) orelse continue;
+        if (sameFile(st, target)) return joined;
+    }
+    return null;
+}
+
+/// The command that starts the calico-shell program that runs now, for use in
+/// generated configuration files. A Nix store path dies with garbage
+/// collection, so a bare `calico-shell` wins whenever a PATH entry is the
+/// same file as the running program: the shell then survives store cleanup
+/// through the stable PATH location. The wrapper of the Nix package runs
+/// `.calico-shell-wrapped`: the result is then the wrapper `calico-shell` in
+/// the same directory. The default is the bare name "calico-shell".
 pub fn selfExe(buf: *[std.fs.max_path_bytes]u8) []const u8 {
     const name = "calico-shell";
     const wrapped = "/.calico-shell-wrapped";
-    const rc = linux.readlink("/proc/self/exe", buf, buf.len);
+    var real: [std.fs.max_path_bytes]u8 = undefined;
+    const rc = linux.readlink("/proc/self/exe", &real, real.len);
     if (linux.errno(rc) != .SUCCESS or rc == 0) return name;
-    const p = buf[0..rc];
-    if (std.mem.endsWith(u8, p, "/" ++ name)) return p;
-    if (!std.mem.endsWith(u8, p, wrapped)) return name;
-    const dir_len = p.len - wrapped.len;
-    const tail = std.fmt.bufPrint(buf[dir_len..], "/" ++ name, .{}) catch return name;
-    return buf[0 .. dir_len + tail.len];
+    const p = real[0..rc];
+
+    // Resolve the command path the same way as before: direct binary or the
+    // Nix wrapper in the directory of the wrapped binary.
+    var resolved: []const u8 = "";
+    if (std.mem.endsWith(u8, p, "/" ++ name)) {
+        resolved = p;
+    } else if (std.mem.endsWith(u8, p, wrapped)) {
+        const dir_len = p.len - wrapped.len;
+        const tail = std.fmt.bufPrint(buf[dir_len..], "/" ++ name, .{}) catch return name;
+        resolved = buf[0 .. dir_len + tail.len];
+    } else {
+        return name;
+    }
+
+    // Prefer the bare name when PATH reaches the same file: the generated
+    // config then does not depend on a store path or an install location.
+    const st = statOf(resolved) orelse return name;
+    var lbuf: [std.fs.max_path_bytes]u8 = undefined;
+    if (pathLookup(&lbuf, name, st) != null) return name;
+    if (!std.mem.eql(u8, resolved, p)) {
+        // The wrapper path case wrote into buf already.
+        return resolved;
+    }
+    if (resolved.len > buf.len) return name;
+    @memcpy(buf[0..resolved.len], resolved);
+    return buf[0..resolved.len];
 }
 
 /// Ignore SIGCHLD: the kernel reaps children at once.

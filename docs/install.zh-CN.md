@@ -327,34 +327,42 @@ calico-shell
 
 #### 如果你用 Hyprland
 
-编辑 `~/.config/hypr/hyprland.conf`，加上以下内容（如果原来有 `exec-once = waybar` 记得删掉或用 `#` 注释掉）：
+Hyprland 0.57 起只读 Lua 配置 `~/.config/hypr/hyprland.lua`（旧的 `hyprland.conf` 格式会被完全忽略）。分两种情况：
 
-```ini
-# 登录桌面时自动启动 calico-shell
-exec-once = calico-shell
+- **全新安装**（`~/.config/hypr/hyprland.lua` 还不存在）：`calico-shell` 首次运行会自动写入完整配置，包括全部快捷键，无需手工编辑。
+- **已有配置**：`calico-shell` 只读取你的文件、在新手引导里显示实际绑定与冲突，绝不修改它。手工加入下面的片段即可（如原来有 waybar 的自启动，记得删掉）：
 
-# 常用快捷键
-bind = SUPER, R, exec, calico-shell launcher toggle
-bind = SUPER, slash, exec, calico-shell launcher toggle
-bind = SUPER, V, exec, calico-shell clipboard toggle
-bind = SUPER, comma, exec, calico-shell settings
-bind = SUPER, L, exec, calico-shell lock
-bind = SUPER, M, exec, calico-shell minimize
-bind = ALT, Tab, exec, calico-shell switcher next
-bind = ALT SHIFT, Tab, exec, calico-shell switcher prev
+```lua
+-- 登录桌面时自动启动 calico-shell（Lua 里没有 exec-once，用 hyprland.start 事件）
+hl.on("hyprland.start", function ()
+    hl.exec_cmd("calico-shell")
+end)
 
-# 音量键（带屏幕 OSD 提示）
-bindel = , XF86AudioRaiseVolume, exec, calico-shell volume up
-bindel = , XF86AudioLowerVolume, exec, calico-shell volume down
-bindl = , XF86AudioMute, exec, calico-shell volume mute
+-- 常用快捷键（与新手引导的统一键位表一致）
+hl.bind("SUPER + R",  hl.dsp.exec_cmd("calico-shell launcher toggle"))
+hl.bind("SUPER + V",  hl.dsp.exec_cmd("calico-shell clipboard toggle"))
+hl.bind("SUPER + I",  hl.dsp.exec_cmd("calico-shell settings"))
+hl.bind("SUPER + E",  hl.dsp.exec_cmd("calico-shell edit toggle"))
+hl.bind("SUPER + Q",  hl.dsp.window.close())
+hl.bind("ALT + Tab",  hl.dsp.exec_cmd("calico-shell switcher next"))
+hl.bind("ALT + SHIFT + Tab", hl.dsp.exec_cmd("calico-shell switcher prev"))
+
+-- 音量键（带屏幕 OSD 提示）
+hl.bind("XF86AudioRaiseVolume", hl.dsp.exec_cmd("calico-shell volume up"),   { locked = true, repeating = true })
+hl.bind("XF86AudioLowerVolume", hl.dsp.exec_cmd("calico-shell volume down"), { locked = true, repeating = true })
+hl.bind("XF86AudioMute",        hl.dsp.exec_cmd("calico-shell volume mute"), { locked = true })
 ```
 
-> **Hyprland 0.57+ Lua 配置用户提示**：如果你使用的是 `~/.config/hypr/hyprland.lua`，可以在文件末尾加入下面两行，这样在 `calico-shell settings` 里修改的外观、圆角、模糊和快捷键在重启后也能自动生效：
+> **让设置中心的修改在重启后自动生效**：在 `~/.config/hypr/hyprland.lua` 文件末尾加入下面三行：
 >
 > ```lua
-> pcall(dofile, (os.getenv("XDG_CONFIG_HOME") or (os.getenv("HOME") .. "/.config")) .. "/calico-shell/hyprland.lua")
-> pcall(dofile, (os.getenv("XDG_CONFIG_HOME") or (os.getenv("HOME") .. "/.config")) .. "/calico-shell/binds.lua")
+> local cfgDir = (os.getenv("XDG_CONFIG_HOME") or (os.getenv("HOME") .. "/.config")) .. "/calico-shell"
+> pcall(dofile, cfgDir .. "/hyprland.lua")
+> pcall(dofile, cfgDir .. "/binds.lua")
+> pcall(dofile, cfgDir .. "/window-rules.lua")
 > ```
+>
+> 完整的视觉/输入法/权限配置示例见 [Arch 与 Ubuntu 纯净配置指南](distros-arch-ubuntu.zh-CN.md) 第 5 节。
 
 #### 如果你用 niri
 
@@ -366,10 +374,11 @@ spawn-at-startup "calico-shell"
 
 binds {
     Mod+R { spawn "calico-shell" "launcher" "toggle"; }
-    Mod+Slash { spawn "calico-shell" "launcher" "toggle"; }
     Mod+V { spawn "calico-shell" "clipboard" "toggle"; }
-    Mod+Comma { spawn "calico-shell" "settings"; }
-    Mod+L { spawn "calico-shell" "lock"; }
+    Mod+I { spawn "calico-shell" "settings"; }
+    Mod+E { spawn "calico-shell" "edit" "toggle"; }
+    Mod+Q { close-window; }
+    Mod+S { toggle-overview; }
     Alt+Tab { spawn "calico-shell" "switcher" "next"; }
     Alt+Shift+Tab { spawn "calico-shell" "switcher" "prev"; }
 }
@@ -377,6 +386,8 @@ binds {
 // 让设置程序修改的外观参数持久化生效（建议放在文件最后一行）
 include optional=true "~/.config/calico-shell/appearance.kdl"
 ```
+
+注意：`include` 需要 niri 25.11 以上版本，`optional=true` 需要 niri 26.04 以上版本。如果 niri 版本更旧，可以删掉 `optional=true`，并手动创建空文件 `~/.config/calico-shell/appearance.kdl`。
 
 #### 如果你用 COSMIC 或 umbriel
 

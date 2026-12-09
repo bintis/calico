@@ -14,6 +14,7 @@
 pub const ipc = @import("ipc.zig");
 pub const lua = @import("lua.zig");
 pub const binds = @import("binds.zig");
+pub const keys = @import("keys.zig");
 pub const rules = @import("rules.zig");
 /// Driver contract: the settings contributions (see settings_extra.zig).
 pub const settings = @import("settings_extra.zig");
@@ -25,6 +26,7 @@ test {
     _ = ipc;
     _ = lua;
     _ = binds;
+    _ = keys;
     _ = rules;
     _ = settings;
     _ = settings.keys;

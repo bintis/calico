@@ -21,7 +21,10 @@ sudo pacman -S --needed \
   hyprland xdg-desktop-portal-hyprland xdg-desktop-portal-gtk \
   wl-clipboard grim slurp hyprpicker brightnessctl playerctl \
   networkmanager pipewire wireplumber polkit-gnome \
-  noto-fonts noto-fonts-cjk noto-fonts-emoji ttf-inter
+  kitty noto-fonts noto-fonts-cjk noto-fonts-emoji inter-font
+
+# Enable the network service (installing alone leaves the network menu empty)
+sudo systemctl enable --now NetworkManager
 
 # 3) Fcitx5 (optional, for CJK input + Kimpanel candidate bar)
 sudo pacman -S --needed fcitx5 fcitx5-rime fcitx5-chinese-addons
@@ -68,91 +71,137 @@ org.freedesktop.impl.portal.GlobalShortcuts=hyprland
 org.freedesktop.impl.portal.Settings=gtk
 ```
 
-### Step 5: Starter `~/.config/hypr/hyprland.conf` (Stock Upstream Arch Hyprland)
+### Step 5: Starter `~/.config/hypr/hyprland.lua` (Stock Hyprland 0.57+)
 
-```ini
-monitor=,preferred,auto,auto
+**Hyprland 0.57 reads Lua only** (`~/.config/hypr/hyprland.lua`). The old `hyprland.conf` format is fully ignored. Do not use it.
 
-env = XDG_CURRENT_DESKTOP,Hyprland
-env = XDG_SESSION_TYPE,wayland
-env = GDK_BACKEND,wayland
-env = QT_QPA_PLATFORM,wayland
-env = SDL_VIDEODRIVER,wayland
-env = ELECTRON_OZONE_PLATFORM_HINT,wayland
-env = FCITX_NO_X11,1
+About the key bindings: `calico-shell` ships one canonical key table (see below). The rules are:
 
-exec-once = dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP
-exec-once = /usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1
-exec-once = fcitx5 -d
-exec-once = calico-shell
+- **Fresh install** (`~/.config/hypr/hyprland.lua` does not exist): the first run of `calico-shell` writes this full configuration, keys included. **This happens only when the file does not exist.**
+- **Existing configuration**: `calico-shell` only reads it, and the onboarding guide shows the real binding and the conflicts of each key. **It never modifies your file.** If you want the canonical keys, click "Write recommended keys" in the guide. The write first backs the file up as `hyprland.lua.calico-backup`.
 
-general {
-    border_size = 1
-    gaps_in = 6
-    gaps_out = 10
-    layout = dwindle
-    col.active_border = rgba(ffffff24)
-    col.inactive_border = rgba(ffffff0d)
-    resize_on_border = true
-}
+```lua
+-- ~/.config/hypr/hyprland.lua
+hl.monitor({ output = "", mode = "preferred", position = "auto", scale = "auto" })
 
-decoration {
-    rounding = 16
-    blur {
-        enabled = true
-        size = 6
-        passes = 3
-        vibrancy = 0.17
-        popups = true
-        input_methods = true
-    }
-}
+-- Screenshot tools without a permission dialog on each use (Hyprland 0.57+)
+hl.permission("/usr/(bin|local/bin)/grim", "screencopy", "allow")
+hl.permission("/usr/(lib|libexec|lib64)/xdg-desktop-portal-hyprland", "screencopy", "allow")
 
-layerrule = blur on, ignore_alpha 0.12, no_anim on, match:namespace ^(calico-bar|calico-dock)$
-layerrule = blur on, ignore_alpha 0.25, no_anim on, match:namespace ^calico-(popup|menu|notifications|osd|launcher|clipboard|ime|guide)$
-layerrule = blur on, ignore_alpha 0.50, no_anim on, match:namespace ^calico-switcher$
-layerrule = no_anim on, match:namespace ^calico-(genie|edit|power)$
-windowrule = float on, center on, match:class ^com\.calico\.Settings$
+hl.env("XDG_CURRENT_DESKTOP", "Hyprland")
+hl.env("XDG_SESSION_TYPE", "wayland")
+hl.env("GDK_BACKEND", "wayland")
+hl.env("QT_QPA_PLATFORM", "wayland")
+hl.env("SDL_VIDEODRIVER", "wayland")
+hl.env("ELECTRON_OZONE_PLATFORM_HINT", "wayland")
+hl.env("FCITX_NO_X11", "1")
 
-$mainMod = SUPER
-bind = $mainMod, Return, exec, kitty
-bind = $mainMod, R, exec, calico-shell launcher toggle
-bind = $mainMod, slash, exec, calico-shell launcher toggle
-bind = $mainMod, V, exec, calico-shell clipboard toggle
-bind = $mainMod, comma, exec, calico-shell settings
-bind = $mainMod, L, exec, calico-shell lock
-bind = $mainMod, M, exec, calico-shell minimize
-bind = $mainMod, Q, killactive
-bind = $mainMod, G, togglefloating
-bind = $mainMod, F, fullscreen, 0
-bind = $mainMod, Space, exec, fcitx5-remote -t
-bind = ALT, Tab, exec, calico-shell switcher next
-bind = ALT SHIFT, Tab, exec, calico-shell switcher prev
+-- Autostart (Lua has no exec-once; use the hyprland.start event)
+hl.on("hyprland.start", function ()
+    hl.exec_cmd("fcitx5 -d")
+    hl.exec_cmd("calico-shell")
+    hl.exec_cmd("/usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1")
+end)
 
-bindel = , XF86AudioRaiseVolume, exec, calico-shell volume up
-bindel = , XF86AudioLowerVolume, exec, calico-shell volume down
-bindl  = , XF86AudioMute, exec, calico-shell volume mute
-bindel = , XF86MonBrightnessUp, exec, brightnessctl set +5%
-bindel = , XF86MonBrightnessDown, exec, brightnessctl set 5%-
+hl.config({
+    general = {
+        border_size = 1,
+        gaps_in  = 6,
+        gaps_out = 10,
+        layout   = "dwindle",
+        col = {
+            active_border   = "rgba(ffffff24)",
+            inactive_border = "rgba(ffffff0d)",
+        },
+        resize_on_border = true,
+    },
+    decoration = {
+        rounding = 16,
+        blur = {
+            enabled       = true,
+            size          = 6,
+            passes        = 3,
+            vibrancy      = 0.17,
+            popups        = true,
+            input_methods = true,
+        },
+    },
+})
 
-bind = $mainMod, left,  movefocus, l
-bind = $mainMod, right, movefocus, r
-bind = $mainMod, up,    movefocus, u
-bind = $mainMod, down,  movefocus, d
-bind = $mainMod, 1, workspace, 1
-bind = $mainMod, 2, workspace, 2
-bind = $mainMod, 3, workspace, 3
-bind = $mainMod, 4, workspace, 4
-bind = $mainMod, 5, workspace, 5
-bind = $mainMod SHIFT, 1, movetoworkspace, 1
-bind = $mainMod SHIFT, 2, movetoworkspace, 2
-bind = $mainMod SHIFT, 3, movetoworkspace, 3
-bind = $mainMod SHIFT, 4, movetoworkspace, 4
-bind = $mainMod SHIFT, 5, movetoworkspace, 5
+-- Standard blur rules of the calico-shell layers
+for _, ns in ipairs({ "calico-bar", "calico-dock" }) do
+    hl.layer_rule({
+        name = ns, match = { namespace = "^" .. ns .. "$" },
+        blur = true, ignore_alpha = 0.12, no_anim = true,
+    })
+end
+for _, ns in ipairs({
+    "calico-popup", "calico-menu", "calico-notifications",
+    "calico-osd", "calico-launcher", "calico-clipboard",
+    "calico-ime", "calico-guide",
+}) do
+    hl.layer_rule({
+        name = ns, match = { namespace = "^" .. ns .. "$" },
+        blur = true, ignore_alpha = 0.25, no_anim = true,
+    })
+end
+hl.layer_rule({
+    name = "calico-switcher", match = { namespace = "^calico-switcher$" },
+    blur = true, ignore_alpha = 0.50, no_anim = true,
+})
+for _, ns in ipairs({ "calico-genie", "calico-edit", "calico-power" }) do
+    hl.layer_rule({
+        name = ns, match = { namespace = "^" .. ns .. "$" }, no_anim = true,
+    })
+end
+hl.window_rule({
+    name = "calico-settings", match = { class = "^com\\.calico\\.Settings$" },
+    float = true, center = true,
+})
 
-bindm = $mainMod, mouse:272, movewindow
-bindm = $mainMod, mouse:273, resizewindow
+-- Canonical calico-shell keys (same as the onboarding guide and the niri table)
+hl.bind("SUPER + Return", hl.dsp.exec_cmd("kitty"))
+hl.bind("SUPER + R",      hl.dsp.exec_cmd("calico-shell launcher toggle"))
+hl.bind("SUPER + V",      hl.dsp.exec_cmd("calico-shell clipboard toggle"))
+hl.bind("SUPER + I",      hl.dsp.exec_cmd("calico-shell settings"))
+hl.bind("SUPER + E",      hl.dsp.exec_cmd("calico-shell edit toggle"))
+hl.bind("SUPER + Q",      hl.dsp.window.close())
+hl.bind("ALT + Tab",      hl.dsp.exec_cmd("calico-shell switcher next"))
+hl.bind("ALT + SHIFT + Tab", hl.dsp.exec_cmd("calico-shell switcher prev"))
+hl.bind("SUPER + Space",  hl.dsp.exec_cmd("fcitx5-remote -t"))
+
+-- The window overview needs the hymission plugin (optional); SUPER+S binds only with it
+if hl.plugin and hl.plugin.hymission then
+    hl.bind("SUPER + S", function () hl.plugin.hymission.toggle("forceall") end)
+end
+
+-- Volume and brightness (with OSD)
+hl.bind("XF86AudioRaiseVolume",  hl.dsp.exec_cmd("calico-shell volume up"),   { locked = true, repeating = true })
+hl.bind("XF86AudioLowerVolume",  hl.dsp.exec_cmd("calico-shell volume down"), { locked = true, repeating = true })
+hl.bind("XF86AudioMute",         hl.dsp.exec_cmd("calico-shell volume mute"), { locked = true })
+hl.bind("XF86MonBrightnessUp",   hl.dsp.exec_cmd("brightnessctl set +5%"),    { locked = true, repeating = true })
+hl.bind("XF86MonBrightnessDown", hl.dsp.exec_cmd("brightnessctl set 5%-"),    { locked = true, repeating = true })
+
+-- Focus and workspaces 1..5
+for _, d in ipairs({ "left", "right", "up", "down" }) do
+    hl.bind("SUPER + " .. d, hl.dsp.focus({ direction = d }))
+end
+for i = 1, 5 do
+    hl.bind("SUPER + " .. i,         hl.dsp.focus({ workspace = i }))
+    hl.bind("SUPER + SHIFT + " .. i, hl.dsp.window.move({ workspace = i }))
+end
+
+hl.bind("SUPER + mouse:272", hl.dsp.window.drag(),   { mouse = true })
+hl.bind("SUPER + mouse:273", hl.dsp.window.resize(), { mouse = true })
+
+-- Apply the settings-center and key editor output on reload (keep at the end of the file)
+local cfgDir = (os.getenv("XDG_CONFIG_HOME") or (os.getenv("HOME") .. "/.config")) .. "/calico-shell"
+pcall(dofile, cfgDir .. "/hyprland.lua")
+pcall(dofile, cfgDir .. "/binds.lua")
+pcall(dofile, cfgDir .. "/window-rules.lua")
 ```
+
+> **Note**: `hl.config` **silently ignores** misspelled keys; there is no error. When a setting does not apply, compare the spelling with the stock example `/usr/share/hypr/hyprland.lua`.
 
 ### Step 6: Clean Starter `~/.config/calico-shell/shell.toml`
 
@@ -240,10 +289,11 @@ Verify Vulkan works inside a graphical session with `vulkaninfo --summary`.
   binds {
       Mod+Return { spawn "gnome-terminal"; }
       Mod+R { spawn "calico-shell" "launcher" "toggle"; }
-      Mod+Slash { spawn "calico-shell" "launcher" "toggle"; }
       Mod+V { spawn "calico-shell" "clipboard" "toggle"; }
-      Mod+Comma { spawn "calico-shell" "settings"; }
-      Mod+L { spawn "calico-shell" "lock"; }
+      Mod+I { spawn "calico-shell" "settings"; }
+      Mod+E { spawn "calico-shell" "edit" "toggle"; }
+      Mod+Q { close-window; }
+      Mod+S { toggle-overview; }
       Alt+Tab { spawn "calico-shell" "switcher" "next"; }
       Alt+Shift+Tab { spawn "calico-shell" "switcher" "prev"; }
       XF86AudioRaiseVolume allow-when-locked=true { spawn "calico-shell" "volume" "up"; }
@@ -254,8 +304,10 @@ Verify Vulkan works inside a graphical session with `vulkaninfo --summary`.
   include optional=true "~/.config/calico-shell/appearance.kdl"
   ```
 
+  `include` needs niri 25.11 or newer, `optional=true` needs niri 26.04 or newer.
+
 - **Option B (Hyprland on Ubuntu)**:
-  Ubuntu stock `apt` repos do not carry Hyprland 0.57+. Either install a current Hyprland PPA / build from source and reuse the Arch `hyprland.conf` above (replacing `/usr/lib/polkit-gnome/...` with `/usr/libexec/polkit-gnome-authentication-agent-1`), or install standalone Nix and run `nix run github:bintis/calico#hyprland-calico`.
+  Ubuntu stock `apt` repos do not carry Hyprland 0.57+. Either install a current Hyprland PPA / build from source and reuse the Arch `hyprland.lua` above (replacing `/usr/lib/polkit-gnome/...` with `/usr/libexec/polkit-gnome-authentication-agent-1`), or install standalone Nix and run `nix run github:bintis/calico#hyprland-calico`.
 
 ### Step 3: Set Fcitx5 as Default on Ubuntu
 

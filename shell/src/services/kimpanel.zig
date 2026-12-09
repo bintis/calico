@@ -14,6 +14,7 @@ const linux = std.os.linux;
 const config = @import("../core/config.zig");
 const dbus = @import("../core/dbus.zig");
 const files = @import("../core/files.zig");
+const iniedit = @import("iniedit.zig");
 
 pub const slim_disabled_addons = [_][]const u8{
     "xcb",      "xim",       "classicui", "virtualkeyboard", "quickphrase",
@@ -847,26 +848,97 @@ test "kimpanel SetLookupTable, preedit, aux signals and releaseBuffers" {
     try std.testing.expectEqual(@as(usize, 0), k.aux.capacity);
 }
 
+// The slim edits use iniedit merges: only the touched keys change, user values
+// of other keys, comments and unknown sections stay byte-identical.
+
+/// True when the DisabledAddons lines already carry the addon.
+fn addonDisabled(text: []const u8, addon: []const u8) bool {
+    var in_disabled = false;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |raw| {
+        const line = std.mem.trim(u8, raw, " \t\r");
+        if (line.len > 0 and line[0] == '[') {
+            const close = std.mem.indexOfScalar(u8, line, ']') orelse line.len;
+            in_disabled = std.mem.eql(u8, line[1..close], "Behavior/DisabledAddons");
+            continue;
+        }
+        if (!in_disabled) continue;
+        const eq = std.mem.indexOfScalar(u8, line, '=') orelse continue;
+        if (std.mem.eql(u8, std.mem.trim(u8, line[eq + 1 ..], " \t"), addon)) return true;
+    }
+    return false;
+}
+
+/// The next free numeric index of the [Behavior/DisabledAddons] keys.
+fn nextDisabledIndex(text: []const u8) usize {
+    var max: usize = 0;
+    var in_disabled = false;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |raw| {
+        const line = std.mem.trim(u8, raw, " \t\r");
+        if (line.len > 0 and line[0] == '[') {
+            const close = std.mem.indexOfScalar(u8, line, ']') orelse line.len;
+            in_disabled = std.mem.eql(u8, line[1..close], "Behavior/DisabledAddons");
+            continue;
+        }
+        if (!in_disabled) continue;
+        const eq = std.mem.indexOfScalar(u8, line, '=') orelse continue;
+        const idx = std.fmt.parseInt(usize, std.mem.trim(u8, line[0..eq], " \t"), 10) catch continue;
+        if (idx >= max) max = idx + 1;
+    }
+    return max;
+}
+
 pub fn writeSlimFcitxConfig(dir_override: ?[]const u8) bool {
     var db: [512]u8 = undefined;
     const base = dir_override orelse (files.configSubdir(&db, "fcitx5") orelse return false);
     if (!files.makePath(base)) return false;
     var cb: [540]u8 = undefined;
     const cfg_p = std.fmt.bufPrintSentinel(&cb, "{s}/config", .{base}, 0) catch return false;
-    var out: [1024]u8 = undefined;
-    var w: std.Io.Writer = .fixed(&out);
-    w.writeAll("[Behavior]\nActiveByDefault=True\nShareInputState=All\n" ++
-        "PreeditEnabledByDefault=True\n\n[Behavior/DisabledAddons]\n") catch return false;
-    for (slim_disabled_addons, 0..) |name, i| {
-        w.print("{d}={s}\n", .{ i, name }) catch return false;
+    var arena_st: std.heap.ArenaAllocator = .init(std.heap.c_allocator);
+    defer arena_st.deinit();
+    const a = arena_st.allocator();
+    // Merge into the existing file: only the slim keys change, user values of
+    // other keys, comments and unknown sections stay byte-identical.
+    const existing = files.read(a, cfg_p, 1 << 20) orelse "";
+    const behavior_keys = [_][2][]const u8{
+        .{ "ActiveByDefault", "True" },
+        .{ "ShareInputState", "All" },
+        .{ "PreeditEnabledByDefault", "True" },
+    };
+    var text: []const u8 = existing;
+    for (behavior_keys) |kv| {
+        var merged: std.ArrayList(u8) = .empty;
+        iniedit.upsert(&merged, a, text, "Behavior", kv[0], kv[1]) catch return false;
+        text = merged.items;
     }
-    if (!files.writeAtomic(cfg_p, w.buffered())) return false;
+    // Add the slim addons to [Behavior/DisabledAddons], one numeric line each.
+    var idx = nextDisabledIndex(text);
+    for (slim_disabled_addons) |name| {
+        if (addonDisabled(text, name)) continue;
+        var kb: [16]u8 = undefined;
+        const key = std.fmt.bufPrint(&kb, "{d}", .{idx}) catch return false;
+        idx += 1;
+        var merged: std.ArrayList(u8) = .empty;
+        iniedit.upsert(&merged, a, text, "Behavior/DisabledAddons", key, name) catch return false;
+        text = merged.items;
+    }
+    if (!files.writeAtomic(cfg_p, text)) return false;
     var cdir_b: [540]u8 = undefined;
     const cdir = std.fmt.bufPrint(&cdir_b, "{s}/conf", .{base}) catch return false;
     if (!files.makePath(cdir)) return false;
     var kp_b: [560]u8 = undefined;
     const kp = std.fmt.bufPrintSentinel(&kp_b, "{s}/kimpanel.conf", .{cdir}, 0) catch return false;
-    return files.writeAtomic(kp, "PreferTextIcon=True\n");
+    const kp_existing = files.read(a, kp, 64 << 10) orelse "";
+    if (iniedit.get(kp_existing, "", "PreferTextIcon") != null or
+        iniedit.get(kp_existing, "Behavior", "PreferTextIcon") != null)
+    {
+        // The key exists already (any value): leave the user file untouched.
+        return true;
+    }
+    var kp_out: std.ArrayList(u8) = .empty;
+    iniedit.upsert(&kp_out, a, kp_existing, "", "PreferTextIcon", "True") catch return false;
+    return files.writeAtomic(kp, kp_out.items);
 }
 
 pub fn clearSlimFcitxConfig(dir_override: ?[]const u8) bool {
@@ -874,26 +946,15 @@ pub fn clearSlimFcitxConfig(dir_override: ?[]const u8) bool {
     const base = dir_override orelse (files.configSubdir(&db, "fcitx5") orelse return false);
     var cb: [540]u8 = undefined;
     const cfg_p = std.fmt.bufPrintSentinel(&cb, "{s}/config", .{base}, 0) catch return false;
-    var rbuf: [4096]u8 = undefined;
-    const existing = files.readStack(cfg_p, &rbuf) orelse return true;
-    var out: [4096]u8 = undefined;
-    var w: std.Io.Writer = .fixed(&out);
-    var in_disabled = false;
-    var lines = std.mem.splitScalar(u8, existing, '\n');
-    while (lines.next()) |raw| {
-        const line = std.mem.trimEnd(u8, raw, "\r");
-        const trimmed = std.mem.trim(u8, line, " \t");
-        if (trimmed.len > 0 and trimmed[0] == '[') {
-            in_disabled = std.mem.eql(u8, trimmed, "[Behavior/DisabledAddons]");
-            if (in_disabled) continue;
-        } else if (in_disabled) {
-            continue;
-        }
-        if (trimmed.len == 0 and lines.peek() == null) break;
-        w.writeAll(line) catch return false;
-        w.writeByte('\n') catch return false;
-    }
-    return files.writeAtomic(cfg_p, w.buffered());
+    var arena_st: std.heap.ArenaAllocator = .init(std.heap.c_allocator);
+    defer arena_st.deinit();
+    const a = arena_st.allocator();
+    const existing = files.read(a, cfg_p, 1 << 20) orelse return true;
+    // Remove only the slim addons from [Behavior/DisabledAddons] and renumber
+    // the surviving entries. Entries the user added stay, with fresh indices.
+    var out: std.ArrayList(u8) = .empty;
+    iniedit.removeIndexedValues(&out, a, existing, "Behavior/DisabledAddons", &slim_disabled_addons) catch return false;
+    return files.writeAtomic(cfg_p, out.items);
 }
 
 pub fn isFcitxConfigSlimmed(dir_override: ?[]const u8) bool {
@@ -925,6 +986,61 @@ test "slim fcitx5 pure-wayland config write and detect" {
     try std.testing.expect(isFcitxConfigSlimmed(base));
     try std.testing.expect(clearSlimFcitxConfig(base));
     try std.testing.expect(!isFcitxConfigSlimmed(base));
+}
+
+fn tmpConfigPath(buf: []u8, base: []const u8) [:0]const u8 {
+    return std.fmt.bufPrintSentinel(buf, "{s}/config", .{base}, 0) catch unreachable;
+}
+
+test "slim write merges into an existing user config without data loss" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var pbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const base = pbuf[0..try tmp.dir.realPath(std.testing.io, &pbuf)];
+    // A user config with custom keys, a comment, another addon and extra sections.
+    const user = "# my fcitx5 notes\n" ++
+        "[Behavior]\n" ++
+        "ShareInputState=No\n" ++
+        "CustomKey=keep-me\n" ++
+        "\n" ++
+        "[Behavior/DisabledAddons]\n" ++
+        "0=notificationitem\n" ++
+        "\n" ++
+        "[Hotkey]\n" ++
+        "TriggerKeys=CTRL_SHIFT_SPACE\n";
+    var cbuf: [std.fs.max_path_bytes]u8 = undefined;
+    try std.testing.expect(files.writeAtomic(tmpConfigPath(&cbuf, base), user));
+    try std.testing.expect(writeSlimFcitxConfig(base));
+    try std.testing.expect(isFcitxConfigSlimmed(base));
+
+    var arena_st: std.heap.ArenaAllocator = .init(std.heap.c_allocator);
+    defer arena_st.deinit();
+    const after = files.read(arena_st.allocator(), tmpConfigPath(&cbuf, base), 1 << 20).?;
+    // User content survives byte-identical.
+    try std.testing.expect(std.mem.indexOf(u8, after, "# my fcitx5 notes") != null);
+    try std.testing.expect(std.mem.indexOf(u8, after, "CustomKey=keep-me") != null);
+    try std.testing.expect(std.mem.indexOf(u8, after, "0=notificationitem") != null);
+    try std.testing.expect(std.mem.indexOf(u8, after, "TriggerKeys=CTRL_SHIFT_SPACE") != null);
+    // The slim keys land with the slim values.
+    try std.testing.expectEqualStrings("All", iniedit.get(after, "Behavior", "ShareInputState").?);
+    // A second write is idempotent: no duplicated disabled entries.
+    try std.testing.expect(writeSlimFcitxConfig(base));
+    const again = files.read(arena_st.allocator(), tmpConfigPath(&cbuf, base), 1 << 20).?;
+    var count: usize = 0;
+    var rest: []const u8 = again;
+    while (std.mem.indexOf(u8, rest, "=classicui")) |pos| {
+        count += 1;
+        rest = rest[pos + 10 ..];
+    }
+    try std.testing.expectEqual(@as(usize, 1), count);
+
+    // Clear removes only the slim addons; the user addon survives, renumbered.
+    try std.testing.expect(clearSlimFcitxConfig(base));
+    try std.testing.expect(!isFcitxConfigSlimmed(base));
+    const cleared = files.read(arena_st.allocator(), tmpConfigPath(&cbuf, base), 1 << 20).?;
+    try std.testing.expect(std.mem.indexOf(u8, cleared, "0=notificationitem") != null);
+    try std.testing.expect(std.mem.indexOf(u8, cleared, "CustomKey=keep-me") != null);
+    try std.testing.expect(std.mem.indexOf(u8, cleared, "TriggerKeys=CTRL_SHIFT_SPACE") != null);
 }
 
 test "kimpanel org.calico.impanel.Grid Action dispatches callback cleanly" {

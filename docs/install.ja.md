@@ -325,33 +325,39 @@ calico-shell
 
 #### Hyprland の場合
 
-`~/.config/hypr/hyprland.conf` を編集します（既存の `exec-once = waybar` がある場合は削除または `#` でコメントアウトしてください）：
+Hyprland 0.57 以降は Lua 設定 `~/.config/hypr/hyprland.lua` のみを読みます（旧 `hyprland.conf` 形式は完全に無視されます）。2 つのケースがあります：
 
-```ini
-# ログイン時に calico-shell を自動起動
-exec-once = calico-shell
+- **新規インストール**（`~/.config/hypr/hyprland.lua` がまだ存在しない）：`calico-shell` の初回起動時にショートカットを含む完全な設定が自動で書き込まれます。手動編集は不要です。
+- **既存の設定がある場合**：`calico-shell` はファイルを読み取るだけで、オンボーディングガイドに実際のバインドと競合を表示します。ファイルは変更されません。次のスニペットを手動で追加してください（waybar の自動起動があれば先に削除）：
 
-# よく使うショートカット
-bind = SUPER, R, exec, calico-shell launcher toggle
-bind = SUPER, slash, exec, calico-shell launcher toggle
-bind = SUPER, V, exec, calico-shell clipboard toggle
-bind = SUPER, comma, exec, calico-shell settings
-bind = SUPER, L, exec, calico-shell lock
-bind = SUPER, M, exec, calico-shell minimize
-bind = ALT, Tab, exec, calico-shell switcher next
-bind = ALT SHIFT, Tab, exec, calico-shell switcher prev
+```lua
+-- ログイン時に calico-shell を自動起動（Lua に exec-once はないため hyprland.start イベントを使う）
+hl.on("hyprland.start", function ()
+    hl.exec_cmd("calico-shell")
+end)
 
-# 音量キー（画面 OSD 表示付き）
-bindel = , XF86AudioRaiseVolume, exec, calico-shell volume up
-bindel = , XF86AudioLowerVolume, exec, calico-shell volume down
-bindl = , XF86AudioMute, exec, calico-shell volume mute
+-- よく使うショートカット（オンボーディングガイドの共通キーテーブルと同じ）
+hl.bind("SUPER + R",  hl.dsp.exec_cmd("calico-shell launcher toggle"))
+hl.bind("SUPER + V",  hl.dsp.exec_cmd("calico-shell clipboard toggle"))
+hl.bind("SUPER + I",  hl.dsp.exec_cmd("calico-shell settings"))
+hl.bind("SUPER + E",  hl.dsp.exec_cmd("calico-shell edit toggle"))
+hl.bind("SUPER + Q",  hl.dsp.window.close())
+hl.bind("ALT + Tab",  hl.dsp.exec_cmd("calico-shell switcher next"))
+hl.bind("ALT + SHIFT + Tab", hl.dsp.exec_cmd("calico-shell switcher prev"))
+
+-- 音量キー（画面 OSD 表示付き）
+hl.bind("XF86AudioRaiseVolume", hl.dsp.exec_cmd("calico-shell volume up"),   { locked = true, repeating = true })
+hl.bind("XF86AudioLowerVolume", hl.dsp.exec_cmd("calico-shell volume down"), { locked = true, repeating = true })
+hl.bind("XF86AudioMute",        hl.dsp.exec_cmd("calico-shell volume mute"), { locked = true })
 ```
 
-> **Hyprland 0.57+ Lua 設定ユーザー向け**：`~/.config/hypr/hyprland.lua` を使っている場合は、ファイル末尾に次の 2 行を追加しておくと `calico-shell settings` で変更した外観・ぼかし・角丸・ショートカットが再起動後も自動反映されます：
+> **設定センターの変更を再起動後も反映するには**：`~/.config/hypr/hyprland.lua` の末尾に次を追加してください：
 >
 > ```lua
-> pcall(dofile, (os.getenv("XDG_CONFIG_HOME") or (os.getenv("HOME") .. "/.config")) .. "/calico-shell/hyprland.lua")
-> pcall(dofile, (os.getenv("XDG_CONFIG_HOME") or (os.getenv("HOME") .. "/.config")) .. "/calico-shell/binds.lua")
+> local cfgDir = (os.getenv("XDG_CONFIG_HOME") or (os.getenv("HOME") .. "/.config")) .. "/calico-shell"
+> pcall(dofile, cfgDir .. "/hyprland.lua")
+> pcall(dofile, cfgDir .. "/binds.lua")
+> pcall(dofile, cfgDir .. "/window-rules.lua")
 > ```
 
 #### niri の場合
@@ -364,10 +370,11 @@ spawn-at-startup "calico-shell"
 
 binds {
     Mod+R { spawn "calico-shell" "launcher" "toggle"; }
-    Mod+Slash { spawn "calico-shell" "launcher" "toggle"; }
     Mod+V { spawn "calico-shell" "clipboard" "toggle"; }
-    Mod+Comma { spawn "calico-shell" "settings"; }
-    Mod+L { spawn "calico-shell" "lock"; }
+    Mod+I { spawn "calico-shell" "settings"; }
+    Mod+E { spawn "calico-shell" "edit" "toggle"; }
+    Mod+Q { close-window; }
+    Mod+S { toggle-overview; }
     Alt+Tab { spawn "calico-shell" "switcher" "next"; }
     Alt+Shift+Tab { spawn "calico-shell" "switcher" "prev"; }
 }
@@ -375,6 +382,8 @@ binds {
 // 設定アプリで変更した外観を永続反映（ファイル末尾に配置推奨）
 include optional=true "~/.config/calico-shell/appearance.kdl"
 ```
+
+注意：`include` は niri 25.11 以上が必要で、`optional=true` は niri 26.04 以上が必要です。これより古い niri では `optional=true` を外し、空のファイル `~/.config/calico-shell/appearance.kdl` を手動で作成してください。
 
 #### COSMIC または umbriel の場合
 

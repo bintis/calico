@@ -9,6 +9,7 @@
 //! The file plugin.toml in this directory is the switch of the driver.
 pub const ipc = @import("ipc.zig");
 pub const appearance = @import("appearance.zig");
+pub const keys = @import("keys.zig");
 
 /// Driver contract: the driver type in the `Driver` union of the SDK.
 pub const Driver = ipc.Niri;
@@ -16,4 +17,5 @@ pub const Driver = ipc.Niri;
 test {
     _ = ipc;
     _ = appearance;
+    _ = keys;
 }

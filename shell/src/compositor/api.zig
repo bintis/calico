@@ -17,15 +17,16 @@ pub const proc = @import("../core/proc.zig");
 pub const built = @import("build_options");
 pub const cimport = @import("c");
 pub const dbus = @import("../core/dbus.zig");
+pub const keybinds = @import("../core/keybinds.zig");
 /// The connections that the shell lends to a driver that has no socket: the
 /// Wayland display and the session bus. The shell sets them at its start.
 pub var host: struct { display: ?*cimport.struct_wl_display = null, bus: ?*dbus.Bus = null } = .{};
 /// A driver is a module in plugins/<id>/ (see shell/build.zig). The module of a
 /// driver that the build option -Dcompositors does not select is an empty struct.
-const hyprland = if (built.hyprland) @import("compositor_hyprland") else struct {};
-const cosmic = if (built.cosmic) @import("compositor_cosmic") else struct {};
-const niri = if (built.niri) @import("compositor_niri") else struct {};
-const umbriel = if (built.umbriel) @import("compositor_umbriel") else struct {};
+pub const hyprland = if (built.hyprland) @import("compositor_hyprland") else struct {};
+pub const cosmic = if (built.cosmic) @import("compositor_cosmic") else struct {};
+pub const niri = if (built.niri) @import("compositor_niri") else struct {};
+pub const umbriel = if (built.umbriel) @import("compositor_umbriel") else struct {};
 
 /// The root module of the driver `id` (plugins/<id>/driver.zig), or an empty
 /// struct. A new driver adds its module here and its source in shell/build.zig.

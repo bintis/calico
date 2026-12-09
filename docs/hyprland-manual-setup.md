@@ -295,8 +295,11 @@ hl.bind("XF86AudioMute",         hl.dsp.exec_cmd("calico-shell volume mute"), { 
 hl.bind("XF86MonBrightnessUp",   hl.dsp.exec_cmd("brightnessctl set +5%"),     { locked = true, repeating = true })
 hl.bind("XF86MonBrightnessDown", hl.dsp.exec_cmd("brightnessctl set 5%-"),     { locked = true, repeating = true })
 
-hl.exec_once("calico-shell")
-hl.exec_once("fcitx5 -d")
+-- Autostart (Lua has no exec-once; use the hyprland.start event)
+hl.on("hyprland.start", function ()
+    hl.exec_cmd("calico-shell")
+    hl.exec_cmd("fcitx5 -d")
+end)
 
 -- Always include calico-shell Settings outputs last
 local cfgDir = (os.getenv("XDG_CONFIG_HOME") or (os.getenv("HOME") .. "/.config")) .. "/calico-shell"

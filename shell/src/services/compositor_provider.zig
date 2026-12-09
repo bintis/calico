@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: LicenseRef-Calico
 //! The compositor contribution: the "compositor.driver" key in plugin.toml (see
 //! docs/plugins.md). It only selects the driver: no thread, timer, fd or process.
+const std = @import("std");
 const api = @import("../compositor/api.zig");
+const keyscan = @import("keyscan.zig");
 
 /// The driver that the shell runs when `id` is the compositor of the session. The
 /// driver runs only when an enabled plugin declares it (plugins/<id>/plugin.toml).
@@ -22,4 +24,17 @@ pub fn sync(sh: *@import("../shell.zig").Shell) void {
     sh.comp.changed = true;
     if (sh.bus.connected()) sh.syncImeOverlay();
     if (sh.comp.available and sh.options.exit_after_ms == 0) sh.config.syncHyprLua();
+    if (want != .none and !provisioned) {
+        provisioned = true;
+        // Fresh compositor install (no configuration file at all): write the
+        // canonical Calico keybindings once. An existing configuration of the
+        // user is never touched here; the guide only reads it.
+        var arena_st: std.heap.ArenaAllocator = .init(sh.gpa);
+        defer arena_st.deinit();
+        var exe_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const exe = @import("../core/proc.zig").selfExe(&exe_buf);
+        _ = keyscan.provisionIfFresh(arena_st.allocator(), want, exe);
+    }
 }
+
+var provisioned: bool = false;

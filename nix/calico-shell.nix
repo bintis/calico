@@ -91,8 +91,17 @@ stdenv.mkDerivation {
     mkdir -p deps
     cp -r ${zuiSrc} deps/zui
     chmod -R u+w deps/zui
-    zig build test -Dlint=false
-    zig build -Dlint=false -Doptimize=ReleaseFast --prefix $out
+    # x86-64-v2 baseline: the default is the build host CPU, and the package
+    # dies with SIGILL on a machine without AVX. The test step uses the same
+    # CPU so that its objects are the same objects the release build uses.
+    # The sandbox has no fontconfig configuration and no writable cache, and
+    # fontconfig aborts the test process at exit in that environment. Give the
+    # test step a real configuration file and a writable cache directory.
+    export FONTCONFIG_FILE=${fontconfig.out}/etc/fonts/fonts.conf
+    export XDG_CACHE_HOME=$TMPDIR/fontcache
+    mkdir -p "$XDG_CACHE_HOME/fontconfig"
+    zig build test -Dlint=false -Dcpu=x86_64_v2
+    zig build -Dlint=false -Doptimize=ReleaseFast -Dcpu=x86_64_v2 --prefix $out
     runHook postBuild
   '';
   dontInstall = true;
@@ -107,6 +116,14 @@ stdenv.mkDerivation {
     # (plugins/hyprland/plugin.toml). The code of a driver is in the binary.
     mkdir -p $out/share/calico-shell/plugins
     cp -r ${../plugins/liuguang} $out/share/calico-shell/plugins/liuguang
+    # The task manager plugin (plugins/taskmgr). The Zig sources stay in the
+    # build tree; only the manifest and the launcher script go into the
+    # package. The code of the plugin is in the calico-taskmgr binary.
+    mkdir -p $out/share/calico-shell/plugins/taskmgr
+    install -Dm644 ${../plugins/taskmgr/plugin.toml} \
+      $out/share/calico-shell/plugins/taskmgr/plugin.toml
+    install -Dm755 ${../plugins/taskmgr/run.sh} \
+      $out/share/calico-shell/plugins/taskmgr/run.sh
     chmod -R u+w $out/share/calico-shell/plugins
     # Default tray icon overrides. The shell finds them relative to its
     # executable: <exe>/../../share/calico-shell/tray-icons.
@@ -114,6 +131,8 @@ stdenv.mkDerivation {
     substituteInPlace $out/share/applications/com.calico.Settings.desktop \
       --replace-fail "Exec=calico-shell settings" "Exec=$out/bin/calico-shell settings"
     wrapProgram $out/bin/calico-shell \
+      --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath [ vulkan-loader ]}
+    wrapProgram $out/bin/calico-taskmgr \
       --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath [ vulkan-loader ]}
   '';
 

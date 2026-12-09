@@ -516,9 +516,9 @@ pub fn parseFdInfoDrm(text: []const u8) DrmFdSample {
     return out;
 }
 
-const PidDrm = struct { vram_kib: u64 = 0, gfx_ns: u64 = 0 };
+pub const PidDrm = struct { vram_kib: u64 = 0, gfx_ns: u64 = 0 };
 
-fn samplePidDrm(pid: u32) PidDrm {
+pub fn samplePidDrm(pid: u32) PidDrm {
     var fd_dir_buf: [48]u8 = undefined;
     const fd_dir_path = std.fmt.bufPrintSentinel(
         &fd_dir_buf, "/proc/{d}/fd", .{pid}, 0,

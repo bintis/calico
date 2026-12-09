@@ -25,8 +25,12 @@ mkdir -p "$STAGE"
 echo "==> Building calico-shell & calicoctl (${VERSION})"
 (
   cd "$ROOT/shell"
+  # A cache directory of its own: the earlier "zig build test" step compiles
+  # for the build host CPU, and the packaged binary must not reuse any object
+  # of that step (x86-64-v2 baseline for the released packages).
   PKG_CONFIG_PATH="/usr/local/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" \
-    zig build -Dlint=false -Doptimize=ReleaseFast -Dcpu="$ZIG_CPU" --prefix "$STAGE"
+    zig build -Dlint=false -Doptimize=ReleaseFast -Dcpu="$ZIG_CPU" \
+      --cache-dir "$WORK/zig-cache" --prefix "$STAGE"
 )
 bash "$ROOT/.github/scripts/check-cpu-baseline.sh" "$STAGE/bin/calico-shell" "$STAGE/bin/calicoctl"
 # plutosvg and TurboJPEG 3 are static (/usr/local): Ubuntu has none / only 2.x.

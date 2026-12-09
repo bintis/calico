@@ -334,9 +334,11 @@ hl.bind("XF86AudioMute",         hl.dsp.exec_cmd("calico-shell volume mute"), { 
 hl.bind("XF86MonBrightnessUp",   hl.dsp.exec_cmd("brightnessctl set +5%"),     { locked = true, repeating = true })
 hl.bind("XF86MonBrightnessDown", hl.dsp.exec_cmd("brightnessctl set 5%-"),     { locked = true, repeating = true })
 
--- 自启动（如非 NixOS Calico 会话，需手动加上这两句）
-hl.exec_once("calico-shell")
-hl.exec_once("fcitx5 -d")
+-- 自启动（如非 NixOS Calico 会话，需手动加上；Lua 配置没有 exec-once，用 hyprland.start 事件）
+hl.on("hyprland.start", function ()
+    hl.exec_cmd("calico-shell")
+    hl.exec_cmd("fcitx5 -d")
+end)
 
 -- 让 calico-shell 设置中心与快捷键编辑器的结果自动生效（务必放在文件最末尾）
 local cfgDir = (os.getenv("XDG_CONFIG_HOME") or (os.getenv("HOME") .. "/.config")) .. "/calico-shell"

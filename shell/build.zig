@@ -213,15 +213,32 @@ pub fn build(b: *std.Build) void {
         .name = "calico-shell",
         .root_module = shell.module("src/main.zig", shell_optimize, false, null),
     });
+    // The task manager plugin binary (plugins/taskmgr): a window of the shell
+    // toolkit in its own process, like the settings program.
+    // The shell internals of the plugin come through the umbrella module
+    // src/lib.zig, imported as "shell" (types stay identical in both).
+    const taskmgr_lib = shell.module("src/lib.zig", shell_optimize, false, null);
+    const taskmgr = b.addExecutable(.{
+        .name = "calico-taskmgr",
+        .root_module = shell.module("../plugins/taskmgr/main.zig", shell_optimize, false, null),
+    });
+    taskmgr.root_module.addImport("shell", taskmgr_lib);
     const tests = b.addTest(.{
         .root_module = shell.module("src/tests.zig", optimize, null, null),
     });
+    const taskmgr_tests = b.addTest(.{
+        .name = "taskmgr-test",
+        .root_module = shell.module("../plugins/taskmgr/main.zig", optimize, null, null),
+    });
+    taskmgr_tests.root_module.addImport("shell", shell.module("src/lib.zig", optimize, null, null));
     // compiles[1..]: the test programs. The tests of a driver run from a test
     // program that has the driver module as its root.
-    var compile_buf: [2 + std.enums.values(Driver).len]*std.Build.Step.Compile = undefined;
+    var compile_buf: [4 + std.enums.values(Driver).len]*std.Build.Step.Compile = undefined;
     compile_buf[0] = exe;
-    compile_buf[1] = tests;
-    var compile_n: usize = 2;
+    compile_buf[1] = taskmgr;
+    compile_buf[2] = tests;
+    compile_buf[3] = taskmgr_tests;
+    var compile_n: usize = 4;
     for (std.enums.values(Driver)) |d| {
         if (!selected.get(d) or !d.hasSource()) continue;
         const id = @tagName(d);
@@ -244,6 +261,7 @@ pub fn build(b: *std.Build) void {
             step.root_module.addRPath(.{ .cwd_relative = vl });
     }
     b.installArtifact(exe);
+    b.installArtifact(taskmgr);
     // The StatusNotifierItem test program of tools/dbus.sh (not installed by default).
     const sni = b.addExecutable(.{ .name = "calico-sni-test", .root_module = b.createModule(.{
         .root_source_file = b.path("tools/sni_item.zig"),
@@ -265,7 +283,9 @@ pub fn build(b: *std.Build) void {
     b.installArtifact(b.addExecutable(.{ .name = "calicoctl", .root_module = ctl_module }));
     const ctl_tests = b.addTest(.{ .root_module = ctl_module });
     const test_step = b.step("test", "Run the unit tests (no GPU, no compositor)");
-    for (compiles[1..]) |t| test_step.dependOn(&b.addRunArtifact(t).step);
+    // compiles[0] is the shell binary and compiles[1] the taskmgr binary; the
+    // test programs are compiles[2..].
+    for (compiles[2..]) |t| test_step.dependOn(&b.addRunArtifact(t).step);
     test_step.dependOn(&b.addRunArtifact(ctl_tests).step);
 
     const check_step = b.step(

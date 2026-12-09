@@ -1,0 +1,14 @@
+# Taskmgr: the task manager window of the shell. A click on the applet opens
+# the window (one instance per session; a second start shows the message of
+# the open instance). The window has the layout of the Windows Task Manager:
+# processes as a tree of the Apps and the Background processes, performance,
+# app history, startup apps, users, details and services.
+name = "任务管理器"
+kind = "applet"
+zone = "right"
+enabled = true
+interval_ms = 0
+icon = "cpu"
+icon_only = true
+description = "任务管理器 · 点击打开窗口"
+on_click = "./run.sh"

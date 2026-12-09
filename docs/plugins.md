@@ -257,10 +257,11 @@ For building drivers for additional compositors, see [Compositor Driver SDK](com
 
 ### Official Extension Plugins
 
-By default, **`calico-shell` bundles only `liuguang`** alongside the built-in compositor drivers; other plugins in `plugins/` are **not bundled by default** and can be installed on demand into `~/.config/calico-shell/plugins/<id>/` or via **Settings → Plugins**:
+By default, **`calico-shell` bundles `liuguang` and `taskmgr`** alongside the built-in compositor drivers; other plugins in `plugins/` are **not bundled by default** and can be installed on demand into `~/.config/calico-shell/plugins/<id>/` or via **Settings → Plugins**:
 
 | Plugin | Default Packaging | Description |
 |---|---|---|
+| `plugins/taskmgr` | **Bundled & Enabled** | **Task Manager**: a bar button that opens the task manager window (`calico-taskmgr`). The window follows the Windows Task Manager layout: a process tree (Apps and Background processes), performance, app history, startup apps, users, details and services (systemd and runit). A right click on a process opens the action menu: end task, end process tree, priority, open file location, copy, go to details. The window uses the shell theme; it has no hardcoded colors. |
 | `plugins/liuguang` | **Bundled & Enabled** | **Liuguang Live Wallpaper**: low-overhead video and animated desktop background provider with a bar menu (requires [liuguang](https://github.com/suluoMISS/liuguang)). |
 | `plugins/ghostty` | Optional (not bundled) | **Ghostty Theme Sync**: syncs Ghostty background, text color, and opacity with the shell. |
 | `plugins/looking-glass` | Optional (not bundled) | **Looking Glass**: reserves a dedicated workspace labeled `LG` for `looking-glass-client`. |

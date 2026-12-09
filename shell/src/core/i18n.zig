@@ -46,6 +46,9 @@ const owners = .{
     .surfaces = @import("../locales/surfaces.zig"),
     .services = @import("../locales/services.zig"),
     .shortcuts = @import("../locales/shortcuts.zig"),
+    // The catalog of the task manager plugin (plugins/taskmgr). The shell
+    // does not reference these keys; the taskmgr binary does.
+    .taskmgr = @import("../locales/taskmgr.zig"),
 };
 
 /// The text of key in the current language.

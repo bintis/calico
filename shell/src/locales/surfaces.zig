@@ -170,6 +170,27 @@ pub const @"edit.tab_widgets" = Text{ .en = "+ Widgets", .zh = "+ 小组件" };
 
 // ---- guide -----------------------------------------------------------------
 
+pub const @"guide.banner_conflicts" = Text{
+    .en = "Some keys are bound more than once in your compositor config. Calico reads your config and never changes it; fix the duplicates in your config file.",
+    .zh = "你的窗口管理器配置中有重复绑定的按键。Calico 只读取配置、不做修改；请在配置文件中处理冲突。",
+};
+pub const @"guide.banner_missing" = Text{
+    .en = "No compositor configuration found. The canonical Calico keybindings were written for you.",
+    .zh = "没有找到窗口管理器配置文件，已为你写入 Calico 推荐键位。",
+};
+pub const @"guide.banner_parse" = Text{
+    .en = "The compositor configuration could not be parsed. Calico shows no keys for it and never changes it.",
+    .zh = "无法解析窗口管理器配置文件。Calico 不会修改它，键位显示可能不准确。",
+};
+pub const @"guide.banner_provisioned" = Text{
+    .en = "The canonical Calico keybindings are in place. Your previous file is backed up next to it (*.calico-backup).",
+    .zh = "已写入 Calico 推荐键位。原文件备份在同目录（*.calico-backup）。",
+};
+pub const @"guide.banner_unbound_all" = Text{
+    .en = "None of the Calico keys are bound in your compositor config. You can write the recommended configuration (your file is backed up first).",
+    .zh = "你的窗口管理器配置中没有绑定任何 Calico 快捷键。可以写入推荐配置（会先备份你的文件）。",
+};
+pub const @"guide.banner_write" = Text{ .en = "Write recommended keys", .zh = "写入推荐键位" };
 pub const @"guide.btn_close" = Text{ .en = "Close", .zh = "暂不显示" };
 pub const @"guide.btn_dont_show" = Text{ .en = "Don't show again", .zh = "不再显示" };
 pub const @"guide.btn_settings" = Text{ .en = "Open Settings", .zh = "打开设置" };
@@ -208,6 +229,7 @@ pub const @"guide.card_term_sub" = Text{
     .en = "Launch your terminal emulator",
     .zh = "点击可直接启动终端程序",
 };
+pub const @"guide.key_unbound" = Text{ .en = "Not bound", .zh = "未绑定" };
 pub const @"guide.pre_beside" = Text{ .en = "Beside Dock", .zh = "Dock 并排风" };
 pub const @"guide.pre_nested" = Text{ .en = "Nested Glass", .zh = "嵌套毛玻璃" };
 pub const @"guide.pre_niri" = Text{ .en = "Niri Bento", .zh = "Niri 分岛流" };

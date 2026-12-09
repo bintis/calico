@@ -16,6 +16,8 @@ const surface_mod = @import("../core/surface.zig");
 const ui_mod = @import("../ui/ui.zig");
 const vlist = @import("../ui/vlist.zig");
 const comp_mod = @import("../compositor/api.zig");
+const keyscan = @import("../services/keyscan.zig");
+const keybinds = @import("../core/keybinds.zig");
 const theme = @import("../theme.zig");
 const shell_mod = @import("../shell.zig");
 
@@ -42,6 +44,7 @@ const id_comp_tab: u32 = 0x20; // + 0..3
 const id_preset: u32 = 0x30; // + 0..3
 const id_launch: u32 = 0x40; // + 0..7
 const id_rebind: u32 = 0x60; // + 0..7
+const id_provision: u32 = 0x70;
 
 const tag_root = ui_mod.tag("guide.root", 0);
 const tag_cards = ui_mod.tag("guide.cards", 0);
@@ -190,6 +193,10 @@ pub const Guide = struct {
     close_timer: timer_mod.Timer = .{},
     vscroll: vlist.SmoothScroll = .{},
     sbar_rect: Rect = .{},
+    scan_arena: ?std.heap.ArenaAllocator = null,
+    scan: keyscan.Scan = .{},
+    scanned_comp: i8 = -1,
+    provision_note: keyscan.ProvisionState = .unknown,
 
     pub fn init(g: *Guide, sh: *Shell) void {
         g.* = .{ .shell = sh };
@@ -198,6 +205,7 @@ pub const Guide = struct {
 
     pub fn deinit(g: *Guide) void {
         g.finishClose();
+        g.deinitScan();
         g.close_timer.deinit(&g.shell.loop);
     }
 
@@ -220,6 +228,7 @@ pub const Guide = struct {
         if (g.isOpen() and g.output == o) return;
         if (g.surface != null) g.finishClose();
         if (!g.loaded) g.loadKeys();
+        g.rescan();
         g.active_comp = switch (sh.comp.driver) {
             .niri, .none => 0,
             .hyprland => 1,
@@ -279,6 +288,7 @@ pub const Guide = struct {
     fn keyLabel(g: *const Guide, comp_idx: usize, card_idx: usize) []const u8 {
         const ov = g.custom_keys[comp_idx][card_idx].slice();
         if (ov.len > 0) return ov;
+        if (g.scanKeyLabel(comp_idx, card_idx)) |label| return label;
         return cards[card_idx].keys[comp_idx];
     }
 
@@ -325,6 +335,52 @@ pub const Guide = struct {
         _ = files.writeAtomic(p, w.buffered());
     }
 
+    /// The compositor tab index of the running session, or -1.
+    fn runningComp(g: *const Guide) i8 {
+        return switch (g.shell.comp.driver) {
+            .niri => 0,
+            .hyprland => 1,
+            .umbriel => 2,
+            .cosmic => 3,
+            .none => -1,
+        };
+    }
+
+    /// Scan the configuration of the active compositor read-only.
+    fn rescan(g: *Guide) void {
+        if (g.scan_arena) |*ar| ar.deinit();
+        g.scan_arena = .init(g.shell.gpa);
+        const a = g.scan_arena.?.allocator();
+        const drv = g.shell.comp.driver;
+        if (!keyscan.supported(drv)) {
+            g.scan = .{};
+        } else {
+            g.scan = keyscan.scan(a, drv);
+        }
+        g.scanned_comp = g.runningComp();
+    }
+
+    pub fn deinitScan(g: *Guide) void {
+        if (g.scan_arena) |*ar| ar.deinit();
+        g.scan_arena = null;
+    }
+
+    /// Display text of the key of one card for the running compositor:
+    /// the combo of the user configuration when the scan found one, the
+    /// canonical combo when the action is not bound, else the static table.
+    fn scanKeyLabel(g: *const Guide, comp_idx: usize, card_idx: usize) ?[]const u8 {
+        if (@as(i8, @intCast(comp_idx)) != g.scanned_comp) return null;
+        if (@as(i8, @intCast(comp_idx)) != g.runningComp()) return null;
+        const st = g.scan.stateOf(canonicalAction(cards[card_idx].act));
+        if (st.bound) return displayCombo(st.combo) orelse st.combo;
+        return null;
+    }
+
+    fn scanBound(g: *const Guide, comp_idx: usize, card_idx: usize) bool {
+        if (@as(i8, @intCast(comp_idx)) != g.runningComp()) return true;
+        return g.scan.stateOf(canonicalAction(cards[card_idx].act)).bound;
+    }
+
     pub fn command(g: *Guide, rest: []const u8, w: *std.Io.Writer) void {
         var it = std.mem.tokenizeScalar(u8, rest, ' ');
         const sub = it.next() orelse "toggle";
@@ -332,7 +388,15 @@ pub const Guide = struct {
             w.print("guide open={} on_start={} compositor={s}\n", .{
                 g.isOpen(),
                 g.shell.config.current.advanced.guide_on_start,
-                comp_names[g.active_comp],
+                // The compositor of the session (the driver), not the tab of
+                // the panel: the tab is a UI selection and has a default of
+                // zero before the panel ever opens.
+                comp_names[switch (g.shell.comp.driver) {
+                    .niri, .none => @as(usize, 0),
+                    .hyprland => 1,
+                    .umbriel => 2,
+                    .cosmic => 3,
+                }],
             }) catch {};
         } else if (std.mem.eql(u8, sub, "open")) {
             g.open(null);
@@ -348,6 +412,42 @@ pub const Guide = struct {
         }
     }
 };
+
+/// The display form of a canonical combo: "SUPER + R" -> "Super + R".
+fn displayCombo(combo: []const u8) ?[]const u8 {
+    if (combo.len == 0 or combo.len > 63) return null;
+    const Static = struct {
+        var buf: [64]u8 = undefined;
+    };
+    var n: usize = 0;
+    var cap = true;
+    for (combo) |ch| {
+        if (ch == ' ') {
+            cap = true;
+            Static.buf[n] = ch;
+        } else if (cap) {
+            Static.buf[n] = std.ascii.toUpper(ch);
+            cap = false;
+        } else {
+            Static.buf[n] = std.ascii.toLower(ch);
+        }
+        n += 1;
+    }
+    return Static.buf[0..n];
+}
+
+fn canonicalAction(act: Action) keybinds.Action {
+    return switch (act) {
+        .launcher => .launcher,
+        .terminal => .terminal,
+        .switcher => .switcher,
+        .close_win => .close_win,
+        .overview => .overview,
+        .edit_mode => .edit_mode,
+        .settings => .settings,
+        .clipboard => .clipboard,
+    };
+}
 
 fn onCloseDone(ctx: *anyopaque) void {
     const g = guideOf(ctx);
@@ -395,6 +495,27 @@ fn build(ctx: *anyopaque, ui: *Ui) void {
     );
     drawSegTabs(ui, ix + iw - 332, y + 4, 332, 32, g.active_comp);
     y += 56;
+
+    // Keybinding status banner of the running compositor.
+    if (bannerKey(g)) |bk| {
+        const bh: f32 = 34;
+        const br: Rect = .{ .x = ix, .y = y, .w = iw, .h = bh };
+        ui.boxEdge(0, br, theme.r_s, theme.alpha(theme.accent, 0.10), theme.alpha(theme.accent, 0.4));
+        const btn_w: f32 = if (showProvisionBtn(g)) 170 else 0;
+        ui.fitted(
+            ui_mod.insetXY(.{ .x = br.x, .y = br.y, .w = br.w - btn_w - 8, .h = br.h }, 12, 0),
+            bannerText(bk),
+            theme.footnote,
+            theme.text_primary,
+            .medium,
+            .start,
+        );
+        if (showProvisionBtn(g)) {
+            const pbr: Rect = .{ .x = br.x + br.w - btn_w - 6, .y = br.y + 4, .w = btn_w, .h = bh - 8 };
+            pillBtn(ui, id_provision, pbr, i18n.t("surfaces.guide.banner_write"), false, false);
+        }
+        y += bh + 8;
+    }
 
     // Quick Style & Layout Combo Presets Strip.
     ui.label(
@@ -461,6 +582,44 @@ fn build(ctx: *anyopaque, ui: *Ui) void {
     pillBtn(ui, id_close, b_close, i18n.t("surfaces.guide.btn_close"), true, true);
     const b_dont: Rect = .{ .x = b_close.x - 144, .y = fy, .w = 134, .h = 34 };
     pillBtn(ui, id_dont_show, b_dont, i18n.t("surfaces.guide.btn_dont_show"), false, false);
+}
+
+/// The banner message of the scan, or null when nothing needs attention.
+const Banner = enum { provisioned, missing, parse, conflicts, unbound_all };
+
+fn bannerText(b: Banner) []const u8 {
+    return switch (b) {
+        .provisioned => i18n.t("surfaces.guide.banner_provisioned"),
+        .missing => i18n.t("surfaces.guide.banner_missing"),
+        .parse => i18n.t("surfaces.guide.banner_parse"),
+        .conflicts => i18n.t("surfaces.guide.banner_conflicts"),
+        .unbound_all => i18n.t("surfaces.guide.banner_unbound_all"),
+    };
+}
+
+fn bannerKey(g: *const Guide) ?Banner {
+    const rc = g.runningComp();
+    if (rc < 0) return null;
+    if (!keyscan.supported(g.shell.comp.driver)) return null;
+    if (g.provision_note == .provisioned) return .provisioned;
+    if (!g.scan.config_exists) return .missing;
+    if (g.scan.parse_error) return .parse;
+    if (g.scan.conflict_count > 0) return .conflicts;
+    var unbound: usize = 0;
+    for (0..n_cards) |ci| {
+        if (!g.scan.stateOf(canonicalAction(cards[ci].act)).bound) unbound += 1;
+    }
+    if (unbound == n_cards) return .unbound_all;
+    return null;
+}
+
+/// The write button shows only when a configuration file exists (the write
+/// then goes over the user file, with a backup). A missing configuration is
+/// already provisioned at startup.
+fn showProvisionBtn(g: *const Guide) bool {
+    if (g.runningComp() < 0) return false;
+    if (!keyscan.supported(g.shell.comp.driver)) return false;
+    return g.scan.config_exists;
 }
 
 fn drawSegTabs(ui: *Ui, x: f32, y: f32, w: f32, h: f32, sel: u8) void {
@@ -551,6 +710,8 @@ fn drawCard(g: *const Guide, ui: *Ui, cr: Rect, ci: usize, comptime spec: CardSp
     const editing = g.editing_card != null and g.editing_card.? == ci;
     const key_txt = if (editing)
         i18n.t("surfaces.guide.press_key")
+    else if (!g.scanBound(g.active_comp, ci))
+        i18n.t("surfaces.guide.key_unbound")
     else
         g.keyLabel(g.active_comp, ci);
     const kr: Rect = .{ .x = cr.x + cr.w - 130, .y = cr.y + (cr.h - 28) / 2, .w = 118, .h = 28 };
@@ -654,6 +815,18 @@ fn event(ctx: *anyopaque, s: *Surface, ev: surface_mod.Event) void {
             if (r.id == id_dont_show) {
                 g.shell.config.setKey("advanced", "guide_on_start", "false");
                 return g.close();
+            }
+            if (r.id == id_provision) {
+                var exe_buf: [std.fs.max_path_bytes]u8 = undefined;
+                const exe = proc.selfExe(&exe_buf);
+                var arena_st: std.heap.ArenaAllocator = .init(g.shell.gpa);
+                defer arena_st.deinit();
+                if (keyscan.provisionOver(arena_st.allocator(), g.shell.comp.driver, exe)) {
+                    g.provision_note = .provisioned;
+                    g.rescan();
+                }
+                s.invalidate();
+                return;
             }
             if (r.id == id_open_edit) return runAction(g, .edit_mode);
             if (r.id == id_open_set) return runAction(g, .settings);

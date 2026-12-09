@@ -23,7 +23,10 @@ sudo pacman -S --needed \
   hyprland xdg-desktop-portal-hyprland xdg-desktop-portal-gtk \
   wl-clipboard grim slurp hyprpicker brightnessctl playerctl \
   networkmanager pipewire wireplumber polkit-gnome \
-  noto-fonts noto-fonts-cjk noto-fonts-emoji ttf-inter
+  kitty noto-fonts noto-fonts-cjk noto-fonts-emoji inter-font
+
+# 启用网络管理（只安装不启动的话，栏上的网络菜单是空的）
+sudo systemctl enable --now NetworkManager
 
 # （若偏爱滚动平铺 niri，可将 hyprland 替换为 niri xdg-desktop-portal-wlr）
 
@@ -76,99 +79,137 @@ org.freedesktop.impl.portal.GlobalShortcuts=hyprland
 org.freedesktop.impl.portal.Settings=gtk
 ```
 
-### 5. Arch 示例 `~/.config/hypr/hyprland.conf`（原生稳定版可直接使用）
+### 5. Arch 示例 `~/.config/hypr/hyprland.lua`（原生 Hyprland 0.57+ 直接使用）
 
-> 若你使用的是官方原版 Hyprland 0.57+ 并且希望启用 Lua，可参考 [Hyprland 手动指南](hyprland-manual-setup.zh-CN.md)；下方是**不打任何内核/WM 补丁**的经典 `.conf` 纯净配置，复制即可登录使用：
+**Hyprland 0.57 起只读 Lua 配置**（`~/.config/hypr/hyprland.lua`）。旧的 `hyprland.conf` 格式会被完全忽略，不要再用。
 
-```ini
-# ~/.config/hypr/hyprland.conf
-monitor=,preferred,auto,auto
+关于快捷键：`calico-shell` 内置一套统一键位表（见下表）。规则是：
 
-env = XDG_CURRENT_DESKTOP,Hyprland
-env = XDG_SESSION_TYPE,wayland
-env = GDK_BACKEND,wayland
-env = QT_QPA_PLATFORM,wayland
-env = SDL_VIDEODRIVER,wayland
-env = ELECTRON_OZONE_PLATFORM_HINT,wayland
-env = FCITX_NO_X11,1
+- **全新安装**（`~/.config/hypr/hyprland.lua` 还不存在）：`calico-shell` 首次运行时会自动写入下面这份完整配置，包括快捷键。**这一步只发生在文件不存在时。**
+- **已有配置**：`calico-shell` 只读取、分析你的配置，并在新手引导里显示每个快捷键的实际绑定与冲突；**不会修改你的文件**。如果想改用官方键位，在引导界面点击「写入推荐键位」即可（写入前会自动备份为 `hyprland.lua.calico-backup`）。
 
-# 自启动服务与 calico-shell
-exec-once = dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP
-exec-once = /usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1
-exec-once = fcitx5 -d
-exec-once = calico-shell
+```lua
+-- ~/.config/hypr/hyprland.lua
+hl.monitor({ output = "", mode = "preferred", position = "auto", scale = "auto" })
 
-general {
-    border_size = 1
-    gaps_in = 6
-    gaps_out = 10
-    layout = dwindle
-    col.active_border = rgba(ffffff24)
-    col.inactive_border = rgba(ffffff0d)
-    resize_on_border = true
-}
+-- 截图工具免每次弹权限框（Hyprland 0.57 起 grim/slurp 需要显式许可）
+hl.permission("/usr/(bin|local/bin)/grim", "screencopy", "allow")
+hl.permission("/usr/(lib|libexec|lib64)/xdg-desktop-portal-hyprland", "screencopy", "allow")
 
-decoration {
-    rounding = 16
-    blur {
-        enabled = true
-        size = 6
-        passes = 3
-        vibrancy = 0.17
-        popups = true
-        input_methods = true
-    }
-}
+hl.env("XDG_CURRENT_DESKTOP", "Hyprland")
+hl.env("XDG_SESSION_TYPE", "wayland")
+hl.env("GDK_BACKEND", "wayland")
+hl.env("QT_QPA_PLATFORM", "wayland")
+hl.env("SDL_VIDEODRIVER", "wayland")
+hl.env("ELECTRON_OZONE_PLATFORM_HINT", "wayland")
+hl.env("FCITX_NO_X11", "1")
 
-# calico-shell 图层标准模糊规则
-layerrule = blur on, ignore_alpha 0.12, no_anim on, match:namespace ^(calico-bar|calico-dock)$
-layerrule = blur on, ignore_alpha 0.25, no_anim on, match:namespace ^calico-(popup|menu|notifications|osd|launcher|clipboard|ime|guide)$
-layerrule = blur on, ignore_alpha 0.50, no_anim on, match:namespace ^calico-switcher$
-layerrule = no_anim on, match:namespace ^calico-(genie|edit|power)$
-windowrule = float on, center on, match:class ^com\.calico\.Settings$
+-- 自启动（Lua 配置里没有 exec-once，用 hyprland.start 事件）
+hl.on("hyprland.start", function ()
+    hl.exec_cmd("fcitx5 -d")
+    hl.exec_cmd("calico-shell")
+    hl.exec_cmd("/usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1")
+end)
 
-# 基础快捷键
-$mainMod = SUPER
-bind = $mainMod, Return, exec, kitty
-bind = $mainMod, R, exec, calico-shell launcher toggle
-bind = $mainMod, slash, exec, calico-shell launcher toggle
-bind = $mainMod, V, exec, calico-shell clipboard toggle
-bind = $mainMod, comma, exec, calico-shell settings
-bind = $mainMod, L, exec, calico-shell lock
-bind = $mainMod, M, exec, calico-shell minimize
-bind = $mainMod, Q, killactive
-bind = $mainMod, G, togglefloating
-bind = $mainMod, F, fullscreen, 0
-bind = $mainMod, Space, exec, fcitx5-remote -t
-bind = ALT, Tab, exec, calico-shell switcher next
-bind = ALT SHIFT, Tab, exec, calico-shell switcher prev
+hl.config({
+    general = {
+        border_size = 1,
+        gaps_in  = 6,
+        gaps_out = 10,
+        layout   = "dwindle",
+        col = {
+            active_border   = "rgba(ffffff24)",
+            inactive_border = "rgba(ffffff0d)",
+        },
+        resize_on_border = true,
+    },
+    decoration = {
+        rounding = 16,
+        blur = {
+            enabled       = true,
+            size          = 6,
+            passes        = 3,
+            vibrancy      = 0.17,
+            popups        = true,
+            input_methods = true,
+        },
+    },
+})
 
-# 音量与亮度（带 OSD）
-bindel = , XF86AudioRaiseVolume, exec, calico-shell volume up
-bindel = , XF86AudioLowerVolume, exec, calico-shell volume down
-bindl  = , XF86AudioMute, exec, calico-shell volume mute
-bindel = , XF86MonBrightnessUp, exec, brightnessctl set +5%
-bindel = , XF86MonBrightnessDown, exec, brightnessctl set 5%-
+-- calico-shell 图层标准模糊规则
+for _, ns in ipairs({ "calico-bar", "calico-dock" }) do
+    hl.layer_rule({
+        name = ns, match = { namespace = "^" .. ns .. "$" },
+        blur = true, ignore_alpha = 0.12, no_anim = true,
+    })
+end
+for _, ns in ipairs({
+    "calico-popup", "calico-menu", "calico-notifications",
+    "calico-osd", "calico-launcher", "calico-clipboard",
+    "calico-ime", "calico-guide",
+}) do
+    hl.layer_rule({
+        name = ns, match = { namespace = "^" .. ns .. "$" },
+        blur = true, ignore_alpha = 0.25, no_anim = true,
+    })
+end
+hl.layer_rule({
+    name = "calico-switcher", match = { namespace = "^calico-switcher$" },
+    blur = true, ignore_alpha = 0.50, no_anim = true,
+})
+for _, ns in ipairs({ "calico-genie", "calico-edit", "calico-power" }) do
+    hl.layer_rule({
+        name = ns, match = { namespace = "^" .. ns .. "$" }, no_anim = true,
+    })
+end
+hl.window_rule({
+    name = "calico-settings", match = { class = "^com\\.calico\\.Settings$" },
+    float = true, center = true,
+})
 
-# 窗口焦点与工作区 1..9
-bind = $mainMod, left,  movefocus, l
-bind = $mainMod, right, movefocus, r
-bind = $mainMod, up,    movefocus, u
-bind = $mainMod, down,  movefocus, d
-bind = $mainMod, 1, workspace, 1
-bind = $mainMod, 2, workspace, 2
-bind = $mainMod, 3, workspace, 3
-bind = $mainMod, 4, workspace, 4
-bind = $mainMod, 5, workspace, 5
-bind = $mainMod SHIFT, 1, movetoworkspace, 1
-bind = $mainMod SHIFT, 2, movetoworkspace, 2
-bind = $mainMod SHIFT, 3, movetoworkspace, 3
-bind = $mainMod SHIFT, 4, movetoworkspace, 4
-bind = $mainMod SHIFT, 5, movetoworkspace, 5
+-- calico-shell 统一键位（与新手引导、niri 版一致）
+hl.bind("SUPER + Return", hl.dsp.exec_cmd("kitty"))
+hl.bind("SUPER + R",      hl.dsp.exec_cmd("calico-shell launcher toggle"))
+hl.bind("SUPER + V",      hl.dsp.exec_cmd("calico-shell clipboard toggle"))
+hl.bind("SUPER + I",      hl.dsp.exec_cmd("calico-shell settings"))
+hl.bind("SUPER + E",      hl.dsp.exec_cmd("calico-shell edit toggle"))
+hl.bind("SUPER + Q",      hl.dsp.window.close())
+hl.bind("ALT + Tab",      hl.dsp.exec_cmd("calico-shell switcher next"))
+hl.bind("ALT + SHIFT + Tab", hl.dsp.exec_cmd("calico-shell switcher prev"))
+hl.bind("SUPER + Space",  hl.dsp.exec_cmd("fcitx5-remote -t"))
 
-bindm = $mainMod, mouse:272, movewindow
-bindm = $mainMod, mouse:273, resizewindow
+-- 窗口总览需要 hymission 插件（可选）；装了插件才绑定 SUPER+S
+if hl.plugin and hl.plugin.hymission then
+    hl.bind("SUPER + S", function () hl.plugin.hymission.toggle("forceall") end)
+end
+
+-- 音量与亮度（带 OSD）
+hl.bind("XF86AudioRaiseVolume",  hl.dsp.exec_cmd("calico-shell volume up"),   { locked = true, repeating = true })
+hl.bind("XF86AudioLowerVolume",  hl.dsp.exec_cmd("calico-shell volume down"), { locked = true, repeating = true })
+hl.bind("XF86AudioMute",         hl.dsp.exec_cmd("calico-shell volume mute"), { locked = true })
+hl.bind("XF86MonBrightnessUp",   hl.dsp.exec_cmd("brightnessctl set +5%"),    { locked = true, repeating = true })
+hl.bind("XF86MonBrightnessDown", hl.dsp.exec_cmd("brightnessctl set 5%-"),    { locked = true, repeating = true })
+
+-- 窗口焦点与工作区 1..5
+for _, d in ipairs({ "left", "right", "up", "down" }) do
+    hl.bind("SUPER + " .. d, hl.dsp.focus({ direction = d }))
+end
+for i = 1, 5 do
+    hl.bind("SUPER + " .. i,       hl.dsp.focus({ workspace = i }))
+    hl.bind("SUPER + SHIFT + " .. i, hl.dsp.window.move({ workspace = i }))
+end
+
+hl.bind("SUPER + mouse:272", hl.dsp.window.drag(),   { mouse = true })
+hl.bind("SUPER + mouse:273", hl.dsp.window.resize(), { mouse = true })
+
+-- 让设置中心与快捷键编辑的结果自动生效（务必放在文件最末尾）
+local cfgDir = (os.getenv("XDG_CONFIG_HOME") or (os.getenv("HOME") .. "/.config")) .. "/calico-shell"
+pcall(dofile, cfgDir .. "/hyprland.lua")
+pcall(dofile, cfgDir .. "/binds.lua")
+pcall(dofile, cfgDir .. "/window-rules.lua")
 ```
+
+> **注意**：`hl.config` 对拼错的键**静默忽略、不报错**。配置生效异常时先对照官方示例 `/usr/share/hypr/hyprland.lua` 检查拼写。
 
 ### 6. 示例 `~/.config/calico-shell/shell.toml`（Arch / Ubuntu 通用纯净默认增强版）
 
@@ -263,10 +304,11 @@ Ubuntu 官方 `apt` 仓库中是否自带新版 Hyprland / niri 取决于具体�
     binds {
         Mod+Return { spawn "gnome-terminal"; } // 或 kitty / foot / ghostty
         Mod+R { spawn "calico-shell" "launcher" "toggle"; }
-        Mod+Slash { spawn "calico-shell" "launcher" "toggle"; }
         Mod+V { spawn "calico-shell" "clipboard" "toggle"; }
-        Mod+Comma { spawn "calico-shell" "settings"; }
-        Mod+L { spawn "calico-shell" "lock"; }
+        Mod+I { spawn "calico-shell" "settings"; }
+        Mod+E { spawn "calico-shell" "edit" "toggle"; }
+        Mod+Q { close-window; }
+        Mod+S { toggle-overview; }
         Alt+Tab { spawn "calico-shell" "switcher" "next"; }
         Alt+Shift+Tab { spawn "calico-shell" "switcher" "prev"; }
         XF86AudioRaiseVolume allow-when-locked=true { spawn "calico-shell" "volume" "up"; }
@@ -277,6 +319,8 @@ Ubuntu 官方 `apt` 仓库中是否自带新版 Hyprland / niri 取决于具体�
     // 保留 calico-shell 设置中心写入的圆角/间距/动画规则（放在最末尾）
     include optional=true "~/.config/calico-shell/appearance.kdl"
     ```
+
+    `include` 需要 niri 25.11 以上，`optional=true` 需要 niri 26.04 以上。
 
 - **方式 B（Ubuntu 上用 Hyprland）**：
   - Ubuntu 官方源中的 Hyprland 版本较旧或未收录最新 0.57+；如需在 Ubuntu 上运行 Hyprland 0.57+ 完整体验，可通过第三方/自编译新版 Hyprland，或直接安装独立 **Nix 包管理器**（不影响 Ubuntu 原生系统）一键拉起 `calico-suite`：
