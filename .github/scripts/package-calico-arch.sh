@@ -18,6 +18,8 @@ mkdir -p "$OUT_DIR"
 
 WORK="$(mktemp -d /tmp/calico-arch-XXXXXX)"
 trap 'rm -rf "$WORK"' EXIT
+# mktemp makes it 0700 root: the non-root makepkg user must be able to enter it.
+chmod 755 "$WORK"
 
 # Ensure non-root builder user exists for makepkg
 if ! id -u builder >/dev/null 2>&1; then
