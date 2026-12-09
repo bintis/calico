@@ -14,6 +14,8 @@ cd "$ROOT"
 
 VERSION="${VERSION:-$(sed -n 's/.*\.version = "\([^"]*\)".*/\1/p' shell/build.zig.zon | head -n 1)}"
 OUT_DIR="${OUT_DIR:-$ROOT/dist}"
+# Portable CPU baseline: zig defaults to the build host CPU (AVX-512 on CI runners).
+ZIG_CPU="${ZIG_CPU:-x86_64_v2}"
 mkdir -p "$OUT_DIR"
 
 WORK="$(mktemp -d /tmp/calico-arch-XXXXXX)"
@@ -79,7 +81,9 @@ build() {
     --cache-dir "\$srcdir/zig-cache" \
     --prefix "\$srcdir/out" \
     -Dlint=false \
-    -Doptimize=ReleaseFast
+    -Doptimize=ReleaseFast \
+    -Dcpu=${ZIG_CPU}
+  bash "${ROOT}/.github/scripts/check-cpu-baseline.sh" "\$srcdir/out/bin/calico-shell" "\$srcdir/out/bin/calicoctl"
   if readelf -d "\$srcdir/out/bin/calico-shell" | grep -q 'libpluto'; then
     echo "calico-shell links plutosvg/plutovg dynamically; users cannot install that from the Arch repos" >&2
     return 1

@@ -62,9 +62,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config git curl dpkg-dev ca-certificates \
+            meson ninja-build libexpat1-dev \
             libwayland-dev libwayland-bin wayland-protocols \
             libvulkan-dev libdrm-dev libva-dev \
             libavformat-dev libavcodec-dev libavutil-dev libswscale-dev
+
+      - name: Build wayland-scanner 1.26 (Ubuntu 24.04 ships 1.22)
+        run: bash .github/scripts/build-wayland-scanner.sh
 
       - name: Fetch Wayland protocol XMLs
         run: bash .github/scripts/fetch-protocols.sh "$RUNNER_TEMP/protocols" "$GITHUB_ENV"
@@ -113,6 +117,7 @@ jobs:
               pacman -Syu --noconfirm --needed \
                 base-devel git sudo pkgconf wayland wayland-protocols \
                 vulkan-headers vulkan-icd-loader libdrm libva ffmpeg
+              git config --system --add safe.directory "*"
               export PATH="/opt/zig:$PATH"
               bash .github/scripts/package-liuguang.sh --mode arch --src /opt/liuguang --out /work/dist
             '

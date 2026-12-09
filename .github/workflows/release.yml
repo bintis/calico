@@ -81,13 +81,19 @@ jobs:
             git curl jq dpkg-dev ca-certificates \
             libwayland-dev libwayland-bin wayland-protocols \
             libvulkan-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev \
-            libxkbcommon-dev libpng-dev libturbojpeg0-dev libwebp-dev \
-            libpam0g-dev libglib2.0-dev \
+            libxkbcommon-dev libpng-dev libwebp-dev nasm \
+            libpam0g-dev libglib2.0-dev libexpat1-dev \
             libfcitx5core-dev fcitx5-modules-dev \
             libdrm-dev libva-dev libavformat-dev libavcodec-dev libavutil-dev libswscale-dev
 
       - name: Build static plutovg + plutosvg
         run: bash .github/scripts/build-plutosvg.sh
+
+      - name: Build static libjpeg-turbo 3 (Ubuntu 24.04 ships 2.1, no tj3 API)
+        run: bash .github/scripts/build-libjpeg-turbo.sh
+
+      - name: Build wayland-scanner 1.26 (Ubuntu 24.04 ships 1.22)
+        run: bash .github/scripts/build-wayland-scanner.sh
 
       - name: Fetch Wayland protocol XMLs
         run: bash .github/scripts/fetch-protocols.sh "$RUNNER_TEMP/protocols" "$GITHUB_ENV"
@@ -168,6 +174,7 @@ jobs:
                 freetype2 harfbuzz fontconfig libxkbcommon libpng \
                 libjpeg-turbo libwebp pam glib2 fcitx5 hyprland \
                 ffmpeg libva libdrm
+              git config --system --add safe.directory "*"
               bash .github/scripts/build-plutosvg.sh
               export PATH="/opt/zig:$PATH"
               bash .github/scripts/package-calico-arch.sh

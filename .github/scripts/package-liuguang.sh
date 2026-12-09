@@ -31,6 +31,9 @@ done
 SRC="$(cd "$SRC" && pwd)"
 mkdir -p "$OUT_DIR"
 OUT_DIR="$(cd "$OUT_DIR" && pwd)"
+# Portable CPU baseline: zig defaults to the build host CPU (AVX-512 on CI runners).
+ZIG_CPU="${ZIG_CPU:-x86_64_v2}"
+CHECK_CPU="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/check-cpu-baseline.sh"
 
 BASE_VER="$(sed -n 's/.*\.version = "\([^"]*\)".*/\1/p' "$SRC/build.zig.zon" | head -n 1)"
 SHORT_SHA="$(git -C "$SRC" rev-parse --short HEAD)"
@@ -52,8 +55,9 @@ if [ "$MODE" = "deb-tar" ]; then
     export LIUGUANG_WAYLAND_PROTOCOLS="${LIUGUANG_WAYLAND_PROTOCOLS:-${CALICO_WAYLAND_PROTOCOLS:?}}"
     export LIUGUANG_WLR_PROTOCOLS="${LIUGUANG_WLR_PROTOCOLS:-${CALICO_WLR_PROTOCOLS:?}}"
     export LIUGUANG_VULKAN_INCLUDE="${LIUGUANG_VULKAN_INCLUDE:-/usr/include}"
-    zig build -Dgui=false -Doptimize=ReleaseFast --prefix "$STAGE"
+    zig build -Dgui=false -Doptimize=ReleaseFast -Dcpu="$ZIG_CPU" --prefix "$STAGE"
   )
+  bash "$CHECK_CPU" "$STAGE/bin/liuguang" "$STAGE/bin/liuguangctl"
 
   # Stage docs, systemd units, config template matching upstream packaging
   sed 's|/usr/local/bin/liuguang|/usr/bin/liuguang|g' "$SRC/packaging/liuguang.service" \
@@ -144,8 +148,15 @@ elif [ "$MODE" = "arch" ]; then
     sed -i "s|ZIG_GLOBAL_CACHE_DIR=|LIUGUANG_WAYLAND_PROTOCOLS='${LIUGUANG_WAYLAND_PROTOCOLS:-${CALICO_WAYLAND_PROTOCOLS}}' LIUGUANG_WLR_PROTOCOLS='${LIUGUANG_WLR_PROTOCOLS:-${CALICO_WLR_PROTOCOLS}}' LIUGUANG_VULKAN_INCLUDE=/usr/include ZIG_GLOBAL_CACHE_DIR=|" "$WORK/PKGBUILD"
   fi
 
+  sed -i "s|-Doptimize=ReleaseFast|-Doptimize=ReleaseFast -Dcpu=${ZIG_CPU}|" "$WORK/PKGBUILD"
+  grep -q -- "-Dcpu=${ZIG_CPU}" "$WORK/PKGBUILD" \
+    || { echo "upstream liuguang PKGBUILD has no -Doptimize=ReleaseFast to pin the CPU on" >&2; exit 1; }
   chown -R builder:builder "$WORK"
   su - builder -c "cd '$WORK' && PATH='$PATH' makepkg -f --noconfirm --nodeps"
+  for f in "$WORK"/*.pkg.tar.zst; do
+    mkdir -p "$WORK/chk" && tar --zstd -xf "$f" -C "$WORK/chk" usr/bin
+  done
+  bash "$CHECK_CPU" "$WORK"/chk/usr/bin/*
   cp -v "$WORK"/*.pkg.tar.zst "$OUT_DIR/"
 else
   echo "Unknown mode: $MODE" >&2

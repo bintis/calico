@@ -11,6 +11,8 @@ cd "$ROOT"
 
 VERSION="${VERSION:-$(sed -n 's/.*\.version = "\([^"]*\)".*/\1/p' shell/build.zig.zon | head -n 1)}"
 OUT_DIR="${OUT_DIR:-$ROOT/dist}"
+# Portable CPU baseline: zig defaults to the build host CPU (AVX-512 on CI runners).
+ZIG_CPU="${ZIG_CPU:-x86_64_v2}"
 mkdir -p "$OUT_DIR"
 
 WORK="$(mktemp -d /tmp/calico-pkg-XXXXXX)"
@@ -23,8 +25,14 @@ echo "==> Building calico-shell & calicoctl (${VERSION})"
 (
   cd "$ROOT/shell"
   PKG_CONFIG_PATH="/usr/local/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" \
-    zig build -Dlint=false -Doptimize=ReleaseFast --prefix "$STAGE"
+    zig build -Dlint=false -Doptimize=ReleaseFast -Dcpu="$ZIG_CPU" --prefix "$STAGE"
 )
+bash "$ROOT/.github/scripts/check-cpu-baseline.sh" "$STAGE/bin/calico-shell" "$STAGE/bin/calicoctl"
+# plutosvg and TurboJPEG 3 are static (/usr/local): Ubuntu has none / only 2.x.
+if readelf -d "$STAGE/bin/calico-shell" | grep -E "NEEDED.*(libpluto|libturbojpeg)"; then
+  echo "::error::calico-shell links plutosvg or turbojpeg dynamically" >&2
+  exit 1
+fi
 
 install -Dm644 "$ROOT/shell/data/com.calico.Settings.desktop" \
   "$STAGE/share/applications/com.calico.Settings.desktop"
