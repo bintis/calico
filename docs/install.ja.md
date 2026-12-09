@@ -244,7 +244,7 @@ rm -rf calico-unpack
 
 #### 共有ライブラリの自己チェック（起動時に `.so` 不足エラーが出た場合のみ）
 
-汎用パッケージはデスクトップ Linux で一般的な基礎ライブラリ（Wayland、Vulkan Loader、FreeType、HarfBuzz、Fontconfig、`libxkbcommon`、`libpng`、`libjpeg-turbo`、`libwebp`、`plutosvg`、PAM）を利用します。
+汎用パッケージはデスクトップ Linux で一般的な基礎ライブラリ（Wayland、Vulkan Loader、FreeType、HarfBuzz、Fontconfig、`libxkbcommon`、`libpng`、`libjpeg-turbo`、`libwebp`、PAM。plutosvg は静的リンク済み）を利用します。
 
 もし起動時に共有ライブラリ不足エラーが出た場合は、次を実行して不足しているライブラリを確認し、お使いのディストリビューションのパッケージマネージャで追加してください：
 

@@ -244,7 +244,7 @@ rm -rf calico-unpack
 
 #### Runtime Library Check (Only Needed If Launch Complains About a Missing `.so`)
 
-The generic archive links against standard Linux desktop libraries (Wayland, Vulkan Loader, FreeType, HarfBuzz, Fontconfig, `libxkbcommon`, `libpng`, `libjpeg-turbo`, `libwebp`, `plutosvg`, PAM), most of which are already preinstalled on desktop distros.
+The generic archive links against standard Linux desktop libraries (Wayland, Vulkan Loader, FreeType, HarfBuzz, Fontconfig, `libxkbcommon`, `libpng`, `libjpeg-turbo`, `libwebp`, PAM; plutosvg is linked in statically), most of which are already preinstalled on desktop distros.
 
 If launching reports a missing shared library, run the command below to see exactly which library to install with your distro's package manager:
 

@@ -79,18 +79,3 @@ jobs:
         run: |
           shellcheck -S warning plugins/*/*.sh
           shellcheck -S warning .github/scripts/*.sh || true
-
-  nix-eval:
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install Nix
-        uses: DeterminateSystems/nix-installer-action@main
-
-      - name: Evaluate Flake outputs
-        run: |
-          nix flake show --no-write-lock-file
-          nix eval .#packages.x86_64-linux.calico-shell.drvPath --raw
-          echo

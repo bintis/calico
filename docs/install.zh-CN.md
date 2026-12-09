@@ -244,7 +244,7 @@ rm -rf calico-unpack
 
 #### 运行库自检（仅当启动报错缺库时需要）
 
-通用包依赖桌面系统常见的基础运行库（Wayland、Vulkan Loader、FreeType、HarfBuzz、Fontconfig、`libxkbcommon`、`libpng`、`libjpeg-turbo`、`libwebp`、`plutosvg`、PAM）。绝大多数主流桌面发行版已经预装了其中大部分库。
+通用包依赖桌面系统常见的基础运行库（Wayland、Vulkan Loader、FreeType、HarfBuzz、Fontconfig、`libxkbcommon`、`libpng`、`libjpeg-turbo`、`libwebp`、PAM；plutosvg 已静态链接进程序）。绝大多数主流桌面发行版已经预装了其中大部分库。
 
 如果运行时提示找不到某个 `.so` 文件，运行下面这行命令即可一眼看出缺少哪个库，再用系统包管理器补装即可：
 

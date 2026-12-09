@@ -7,15 +7,60 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to publish (defaults to ref name or v<version>)'
+        description: 'Release tag (default: v<shell/build.zig.zon version>; must match it and point at the run commit)'
         required: false
         default: ''
 
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ inputs.tag || github.ref }}
+  cancel-in-progress: false
+
 jobs:
+  # Resolve the release tag and refuse to publish packages of one commit under
+  # a tag that points at another, or under a tag that disagrees with build.zig.zon.
+  meta:
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve and verify release tag
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          VER="$(sed -n 's/.*\.version = "\([^"]*\)".*/\1/p' shell/build.zig.zon | head -n 1)"
+          [ -n "$VER" ] || { echo "::error::No .version in shell/build.zig.zon"; exit 1; }
+          if [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            TAG="$GITHUB_REF_NAME"
+          else
+            TAG="v${VER}"
+          fi
+          if [ "$TAG" != "v${VER}" ]; then
+            echo "::error::Tag ${TAG} does not match shell/build.zig.zon version ${VER} (expected v${VER})"
+            exit 1
+          fi
+          # An existing tag must point at the commit being packaged (peeled for annotated tags).
+          TAG_SHA="$(git ls-remote origin "refs/tags/${TAG}^{}" | awk '{print $1}')"
+          [ -n "$TAG_SHA" ] || TAG_SHA="$(git ls-remote origin "refs/tags/${TAG}" | awk '{print $1}')"
+          if [ -n "$TAG_SHA" ] && [ "$TAG_SHA" != "$GITHUB_SHA" ]; then
+            echo "::error::Tag ${TAG} points at ${TAG_SHA}, but this run builds ${GITHUB_SHA}. Move the tag or run from the tag."
+            exit 1
+          fi
+          echo "Release ${TAG} (version ${VER}) from ${GITHUB_SHA}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+
   build-ubuntu:
+    needs: meta
     runs-on: ubuntu-24.04
     outputs:
       liuguang_sha: ${{ steps.liuguang.outputs.sha }}
@@ -78,6 +123,7 @@ jobs:
           path: dist/*
 
   build-arch:
+    needs: meta
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
@@ -115,12 +161,14 @@ jobs:
             -w /work \
             archlinux:latest \
             bash -euo pipefail -c '
+              # plutosvg/plutovg are AUR-only: build them static, like on Ubuntu.
               pacman -Syu --noconfirm --needed \
                 base-devel git sudo pkgconf cmake ninja \
                 wayland wayland-protocols vulkan-headers vulkan-icd-loader \
                 freetype2 harfbuzz fontconfig libxkbcommon libpng \
-                libjpeg-turbo libwebp plutosvg pam glib2 fcitx5 hyprland \
+                libjpeg-turbo libwebp pam glib2 fcitx5 hyprland \
                 ffmpeg libva libdrm
+              bash .github/scripts/build-plutosvg.sh
               export PATH="/opt/zig:$PATH"
               bash .github/scripts/package-calico-arch.sh
               bash .github/scripts/package-liuguang.sh --mode arch --src /opt/liuguang --out /work/dist
@@ -133,7 +181,7 @@ jobs:
           path: dist/*.pkg.tar.zst
 
   publish-release:
-    needs: [build-ubuntu, build-arch]
+    needs: [meta, build-ubuntu, build-arch]
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
@@ -151,23 +199,10 @@ jobs:
           sha256sum * > SHA256SUMS.txt
           ls -lh
 
-      - name: Resolve release tag
-        id: meta
-        run: |
-          if [ -n "${{ inputs.tag }}" ]; then
-            TAG="${{ inputs.tag }}"
-          elif [[ "${{ github.ref }}" == refs/tags/* ]]; then
-            TAG="${GITHUB_REF_NAME}"
-          else
-            VER="$(sed -n 's/.*\.version = "\([^"]*\)".*/\1/p' shell/build.zig.zon | head -n 1)"
-            TAG="v${VER}"
-          fi
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.meta.outputs.tag }}
+          TAG: ${{ needs.meta.outputs.tag }}
           LIUGUANG_SHA: ${{ needs.build-ubuntu.outputs.liuguang_sha }}
         run: |
           NOTES_FILE="$RUNNER_TEMP/release-notes.md"
@@ -192,6 +227,7 @@ jobs:
             gh release edit "$TAG" --notes-file "$NOTES_FILE" --latest
           else
             gh release create "$TAG" release-assets/* \
+              --target "$GITHUB_SHA" \
               --title "Calico ${TAG}" \
               --notes-file "$NOTES_FILE" \
               --latest

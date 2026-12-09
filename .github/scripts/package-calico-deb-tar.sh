@@ -120,7 +120,7 @@ DESTDIR="$ADDON_STAGE" cmake --install "$WORK/build-fcitx5"
 # Move /usr/* under ADDON_STAGE/ for clean tarball layout if cmake installed to /usr
 if [ -d "$ADDON_STAGE/usr" ]; then
   cp -a "$ADDON_STAGE/usr/." "$ADDON_STAGE/"
-  rm -rf "$ADDON_STAGE/usr"
+  rm -rf "${ADDON_STAGE:?}/usr"
 fi
 
 # Build calico-login1-shim

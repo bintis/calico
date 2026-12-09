@@ -55,7 +55,6 @@ depends=(
   'libpng'
   'libjpeg-turbo'
   'libwebp'
-  'plutosvg'
   'pam'
 )
 optdepends=(
@@ -72,11 +71,17 @@ build() {
   export CALICO_WLR_PROTOCOLS="${CALICO_WLR_PROTOCOLS}"
   export CALICO_HYPRLAND_PROTOCOLS="${CALICO_HYPRLAND_PROTOCOLS}"
   export CALICO_COSMIC_PROTOCOLS="${CALICO_COSMIC_PROTOCOLS}"
+  # Static plutovg/plutosvg from build-plutosvg.sh (AUR-only on Arch).
+  export PKG_CONFIG_PATH="/usr/local/lib/pkgconfig"
   zig build \
     --cache-dir "\$srcdir/zig-cache" \
     --prefix "\$srcdir/out" \
     -Dlint=false \
     -Doptimize=ReleaseFast
+  if readelf -d "\$srcdir/out/bin/calico-shell" | grep -q 'libpluto'; then
+    echo "calico-shell links plutosvg/plutovg dynamically; users cannot install that from the Arch repos" >&2
+    return 1
+  fi
 }
 
 package() {
