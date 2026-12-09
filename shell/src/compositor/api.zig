@@ -279,6 +279,9 @@ pub const Caps = struct {
     /// The appearance rows that the driver applies. The settings program hides the others.
     appearance_keys: AppearanceKeys = .empty,
     overview: enum { none, native, shell } = .none,
+    /// The driver can let the compositor blur the shell layers by alpha
+    /// ([hyprland] native_blur); else the shell sends blur regions.
+    native_layer_blur: bool = false,
 };
 
 pub fn caps(id: DriverId) Caps {
@@ -295,6 +298,7 @@ pub fn caps(id: DriverId) Caps {
         .appearance = true,
         .appearance_keys = .full,
         .overview = .shell,
+        .native_layer_blur = true,
     };
     return switch (id) {
         .none => .{},

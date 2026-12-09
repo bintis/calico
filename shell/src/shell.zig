@@ -72,10 +72,12 @@ const portal_mod = @import("services/portal.zig");
 const ClipboardUi = @import("surfaces/clipboard.zig").ClipboardUi;
 const Genie = @import("surfaces/genie.zig").Genie;
 const EditMode = @import("surfaces/editmode.zig").EditMode;
+const Guide = @import("surfaces/guide.zig").Guide;
 const menu_mod = @import("surfaces/menu.zig");
 const palette = @import("core/palette.zig");
 const theme = @import("theme.zig");
 const live_config = @import("core/live_config.zig");
+const log_mod = @import("core/log.zig");
 const config = @import("core/config.zig");
 const textinput = @import("core/textinput.zig");
 const keyrepeat = @import("core/keyrepeat.zig");
@@ -215,6 +217,8 @@ pub const Shell = struct {
     genie: Genie = undefined,
     /// KDE/Glumi-style interactive desktop edit mode (surfaces/editmode.zig).
     edit_mode: EditMode = undefined,
+    /// Interactive onboarding & compositor keybindings HUD (surfaces/guide.zig).
+    guide: Guide = undefined,
     /// Shared context menu for Dock & Bar running-app right-click actions.
     context_menu: menu_mod.Menu = undefined,
     /// XDG Desktop Portal file picker (e.g. Launcher custom app icon).
@@ -316,6 +320,7 @@ pub const Shell = struct {
         try s.clipboard_ui.init(s);
         try s.genie.init(s);
         s.edit_mode.init(s);
+        s.guide.init(s);
         try s.context_menu.init(s);
         s.picker.init(gpa, &s.loop, s, onPortalDone);
         try s.ime.init(s);
@@ -465,7 +470,8 @@ pub const Shell = struct {
         s.lock.deinit(); s.plugins.deinit(); s.sysmon.deinit(); s.popup.deinit();
         s.ws_hover.deinit(); s.osd.deinit(); s.ime_switch.deinit(); s.notices.deinit();
         s.traymenu.deinit(); s.switcher.deinit(); s.launcher.deinit(); s.clipboard_ui.deinit();
-        s.clipboard.deinit(); s.genie.deinit(); s.edit_mode.deinit(); s.context_menu.deinit();
+        s.clipboard.deinit(); s.genie.deinit(); s.edit_mode.deinit(); s.guide.deinit();
+        s.context_menu.deinit();
         s.picker.deinit(); s.ime.deinit(); s.power.deinit(); s.config.deinit();
         s.redraw_timer.deinit(&s.loop); s.repeat.deinit(&s.loop); s.textinput.deinit();
         desktop_mod.deinitAll(s);
@@ -680,7 +686,8 @@ pub const Shell = struct {
         s.dynamic_palette = pal;
         wallpaper.saveCachedPalette(s.gpa, pal);
         const ap = s.config.current.appearance;
-        if (ap.theme != .auto and ap.theme != .glass and !ap.wallpaper_colors) return;
+        const dyn = ap.theme == .auto or ap.theme == .glass or ap.theme == .liquid;
+        if (!dyn and !ap.wallpaper_colors) return;
         theme.applyAppearance(ap, s.activePalette());
         gtk_themes.sync(&ap);
         for (s.surfaces.items) |sf| sf.invalidate();
@@ -1026,6 +1033,10 @@ pub const Shell = struct {
             );
             break :blk null;
         };
+        if (s.config.current.advanced.guide_on_start and !s.guide.startup_shown) {
+            s.guide.startup_shown = true;
+            s.guide.open(o);
+        }
     }
 
     fn command(s: *Shell, line: []const u8, conn: i32) void {
@@ -1378,6 +1389,8 @@ pub const Shell = struct {
             s.clipboard_ui.command(rest, &w);
         } else if (eql(u8, verb, "edit")) {
             s.edit_mode.command(rest, &w);
+        } else if (eql(u8, verb, "guide")) {
+            s.guide.command(rest, &w);
         } else if (eql(u8, verb, "plugins")) {
             s.plugins.command(rest, &w);
         } else if (eql(u8, verb, "iconset")) {
@@ -1398,6 +1411,8 @@ pub const Shell = struct {
             w.writeAll(ok) catch {};
         } else if (eql(u8, verb, "config") or eql(u8, verb, "report")) {
             s.config.command(verb, rest, &w);
+        } else if (eql(u8, verb, "log")) {
+            log_mod.command(&s.config, rest, &w);
         } else if (eql(u8, verb, "focus")) {
             s.focusCommand(rest, &w);
         } else if (eql(u8, verb, "tiling")) {
@@ -1654,7 +1669,7 @@ fn globalRemove(data: ?*anyopaque, _: ?*c.struct_wl_registry, name: u32) callcon
         surface_mod.FocusGrab.forgetOutput(s, o);
         s.popup.forgetOutput(o); s.ws_hover.forgetOutput(o); s.switcher.forgetOutput(o);
         s.launcher.forgetOutput(o); s.clipboard_ui.forgetOutput(o); s.genie.forgetOutput(o);
-        s.edit_mode.forgetOutput(o); s.context_menu.forgetOutput(o);
+        s.edit_mode.forgetOutput(o); s.guide.forgetOutput(o); s.context_menu.forgetOutput(o);
         s.ime.forgetOutput(o); s.power.forgetOutput(o);
         if (o.bar) |b| s.barClosed(b);
         if (o.dock) |d| s.dockClosed(d);

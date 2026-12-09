@@ -617,10 +617,10 @@ fn axis(data: ?*anyopaque, _: Pointer, _: u32, which: u32, value: c.wl_fixed_t) 
     const w = windowOf(data);
     if (which != c.WL_POINTER_AXIS_VERTICAL_SCROLL) return;
     const p = w.pointer_at orelse return;
-    w.scroll_until_ns = loop_mod.nowNs() + 160 * std.time.ns_per_ms;
+    w.scroll_until_ns = loop_mod.nowNs() + 260 * std.time.ns_per_ms;
     w.scroll_full_damage = true;
     w.hover = 0;
-    w.redraw_timer.after(170);
+    w.redraw_timer.after(270);
     // Smooth scrolling: logical pixels (one wheel notch is 10 units: 40 px).
     w.emit(.{ .scroll = .{ .id = w.hitAt(p), .dy = fixed(value) * 4, .at = p } });
 }

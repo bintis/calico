@@ -17,6 +17,8 @@ const theme = @import("../theme.zig");
 const i18n = @import("i18n.zig");
 const ime_rules = @import("ime_rules.zig");
 const user_cmds = @import("user_cmds.zig");
+pub const bar_cfg = @import("config_bar.zig");
+pub const extra_cfg = @import("config_extra.zig");
 pub const launcher_pages = @import("launcher_pages.zig");
 
 pub const dir_name = "calico-shell";
@@ -40,50 +42,32 @@ pub const Language = @import("i18n.zig").Choice;
 /// keep: the shell leaves the value unchanged. follow: dark or light from the shell theme.
 pub const GtkScheme = enum(u8) { keep, follow, dark, light };
 pub const ShapeStyle = theme.ShapeStyle;
-pub const CapsuleMode = enum(u8) { smart, combo };
-/// Outline of the bar or of each bar island.
-/// parallelogram: slanted ends. diamond: pointed ends. chevron: arrow (point right, notch left).
-/// notch: cut top-left and bottom-right corners.
-/// The look of the bar islands ([bar] island_look).
-/// separate: each island floats alone.
-/// nested: the islands of one bar zone are capsules in one tray.
-pub const IslandLook = enum(u8) { separate, nested };
-
-pub const BarStyle = enum(u8) {
-    rect,
-    rounded,
-    pill,
-    parallelogram,
-    diamond,
-    chevron,
-    notch,
-    custom,
-};
-/// The right end of the custom bar style (surfaces/bar_shape.zig).
-pub const ShapeEnd = enum(u8) { mirror, rotate, shift };
-pub const CapsuleItem = enum(u8) { music, window, weather, clock };
+pub const CapsuleMode = bar_cfg.CapsuleMode;
+pub const IslandLook = bar_cfg.IslandLook;
+pub const BarStyle = bar_cfg.BarStyle;
+pub const ShapeEnd = bar_cfg.ShapeEnd;
+pub const CapsuleItem = bar_cfg.CapsuleItem;
 pub const GenieTarget = enum(u8) { dock, bar };
 pub const ColorMgmt = enum(u8) { srgb, edid, wide, hdr, hdredid };
 pub const PowerConfirmMode = enum(u8) { hold, confirm, instant };
 pub const LauncherView = enum { grid, list };
 pub const Accent = theme.AccentPreset;
-pub const BarPosition = enum(u8) { top, bottom, left, right };
-/// Which end of the bar holds the minimize (show desktop) nub.
-pub const EdgeSide = enum(u8) { off, left, right };
-pub const BarZone = enum(u8) { off, left, center, right };
-/// Bar applets. The enum order is the default draw order inside a zone.
-pub const BarApplet = enum(u8) {
-    launcher, workspaces, apps, clock, media, tray, resources,
-    ime, tiling, volume, network, notifications, power,
-};
-pub const AppletOrder = [std.enums.values(BarApplet).len]BarApplet;
-pub const default_applet_order: AppletOrder = .{
-    .launcher, .workspaces, .apps,   .clock,   .media,         .tray,  .resources,
-    .ime,      .tiling,     .volume, .network, .notifications, .power,
-};
+pub const BarPosition = bar_cfg.BarPosition;
+pub const EdgeSide = bar_cfg.EdgeSide;
+pub const BarZone = bar_cfg.BarZone;
+pub const BarApplet = bar_cfg.BarApplet;
+pub const AppletOrder = bar_cfg.AppletOrder;
+pub const default_applet_order = bar_cfg.default_applet_order;
+pub const AppletKind = bar_cfg.AppletKind;
+pub const BarIsland = bar_cfg.BarIsland;
+pub const BarSlot = bar_cfg.BarSlot;
+pub const max_islands = bar_cfg.max_islands;
+pub const max_slots = bar_cfg.max_slots;
+pub const GridAnchor = extra_cfg.GridAnchor;
+pub const LogLevel = extra_cfg.LogLevel;
 pub const LayoutMode = enum(u8) { tile, scroll, float };
 pub const TileKind = enum(u8) { dwindle, master };
-pub const SwitcherStyle = enum(u8) { flip, cover_flow, grid };
+pub const SwitcherStyle = enum(u8) { flip, cover_flow, grid, niri, umbriel };
 pub const BlurVariant = enum(u8) { acrylic, standard };
 pub const BorderPreset = enum(u8) { glass, accent, blue, emerald, amber };
 pub const AnimSpeed = enum(u8) { fast, normal, calm };
@@ -188,41 +172,12 @@ pub fn toggleCategoryCsv(buf: []u8, csv: []const u8, target: []const u8) []const
     return w.buffered();
 }
 
-pub const bar_height_min: u16 = 26;
-pub const bar_height_max: u16 = 48;
+pub const bar_height_min: u16 = bar_cfg.bar_height_min;
+pub const bar_height_max: u16 = bar_cfg.bar_height_max;
 
-pub fn FixedText(comptime cap: usize) type {
-    return struct {
-        const Self = @This();
-        bytes: [cap]u8 = @splat(0),
-        len: u16 = 0,
-
-        pub fn slice(t: *const Self) []const u8 {
-            return t.bytes[0..t.len];
-        }
-
-        pub fn set(t: *Self, value: []const u8) void {
-            const s = std.fmt.bufPrint(&t.bytes, "{s}", .{value[0..@min(value.len, cap)]}) catch "";
-            t.len = @intCast(s.len);
-        }
-
-        pub fn fmt(t: *Self, comptime f: []const u8, args: anytype) void {
-            const s: []const u8 = std.fmt.bufPrint(&t.bytes, f, args) catch "";
-            t.len = @intCast(s.len);
-        }
-
-        pub fn eql(a: Self, b: Self) bool {
-            return std.mem.eql(u8, a.slice(), b.slice());
-        }
-
-        pub fn eqlStr(a: *const Self, s: []const u8) bool {
-            return std.mem.eql(u8, a.slice(), s);
-        }
-    };
-}
-
-pub const SmallText = FixedText(64);
-pub const FixedPath = FixedText(256);
+pub const FixedText = extra_cfg.FixedText;
+pub const SmallText = extra_cfg.SmallText;
+pub const FixedPath = extra_cfg.FixedPath;
 
 pub const max_monitor_rules = 4;
 
@@ -414,6 +369,12 @@ pub const Config = struct {
     profile: Profile = .{},
     resources: Resources = .{},
     ime: Ime = .{},
+    osd: Osd = .{},
+    advanced: Advanced = .{},
+
+    pub const Osd = extra_cfg.Osd;
+    pub const Advanced = extra_cfg.Advanced;
+    pub const Bar = bar_cfg.Bar;
 
     pub const Dock = struct {
         enabled: bool = true,
@@ -429,60 +390,6 @@ pub const Config = struct {
         radius: u16 = 22,
         margin: u16 = 8,
         opacity: u16 = 100,
-    };
-    pub const Bar = struct {
-        enabled: bool = true,
-        position: BarPosition = .top,
-        height: u16 = 32,
-        clock_seconds: bool = false,
-        clock_date: bool = true,
-        clock_24h: bool = true,
-        item_launcher: BarZone = .left,
-        item_workspaces: BarZone = .left,
-        item_apps: BarZone = .left,
-        item_clock: BarZone = .center,
-        item_media: BarZone = .right,
-        item_tray: BarZone = .right,
-        item_ime: BarZone = .right,
-        item_tiling: BarZone = .right,
-        item_volume: BarZone = .right,
-        item_network: BarZone = .right,
-        item_notifications: BarZone = .right,
-        item_power: BarZone = .right,
-        item_resources: BarZone = .right,
-        /// Draw order of the applets. A zone draws its applets in this order.
-        item_order: AppletOrder = default_applet_order,
-        show_desktop: EdgeSide = .right,
-        capsule_mode: CapsuleMode = .smart,
-        capsule_order: [4]CapsuleItem = .{ .music, .window, .weather, .clock },
-        capsule_music: bool = true,
-        capsule_window: bool = true,
-        capsule_weather: bool = false,
-        capsule_clock: bool = true,
-        /// true: each region floats in its own island. false: one continuous bar.
-        /// null: follow the appearance shape (pill gives islands).
-        islands: ?bool = null,
-        island_look: IslandLook = .separate,
-        /// true: the islands are at the two sides of the Dock. The bar has
-        /// no strip of its own at a screen edge.
-        beside_dock: bool = false,
-        /// The outline of the bar or of each island. null: follow the appearance shape.
-        style: ?BarStyle = null,
-        /// The custom style: the left end as "x,y x,y ..." (surfaces/bar_shape.zig).
-        custom_shape: FixedText(96) = .{},
-        custom_end: ShapeEnd = .mirror,
-        /// true: replace tray icons with SVG files from the override folders.
-        icon_override: bool = true,
-        /// The first override folder. "~" means the home folder.
-        /// Empty: use only the default folders.
-        icon_override_dir: FixedPath = .{},
-
-        /// The zone of applet a (the item_<applet> key).
-        pub fn zoneOf(b: Bar, a: BarApplet) BarZone {
-            return switch (a) {
-                inline else => |tag| @field(b, "item_" ++ @tagName(tag)),
-            };
-        }
     };
     pub const Desktop = struct {
         icons: bool = true,
@@ -586,6 +493,10 @@ pub const Config = struct {
         monitor_scale: ?f64 = null, monitor_vrr: ?u8 = null,
         genie_effect: bool = true, genie_target: GenieTarget = .dock,
         hymission_enabled: bool = true, monitors: MonitorList = .{},
+        /// Let the compositor blur the shell layers itself (per pixel, by alpha)
+        /// instead of the shell's blur regions. Only when the driver supports it
+        /// (compositor Caps.native_layer_blur).
+        native_blur: bool = false,
     };
     pub const Widgets = struct {
         enabled: bool = true,
@@ -916,6 +827,12 @@ fn apply(cfg: *Config, sec: []const u8, key: []const u8, text: []const u8,
             b.item_order = parseOrder(BarApplet, try v.string(&buf)) orelse
                 return fail(err, line, "bad_widget_order");
         }
+        if (eql(u8, key, "layout")) {
+            var buf: [1024]u8 = undefined;
+            if (!bar_cfg.parseLayout(b, try v.string(&buf))) {
+                return fail(err, line, "bad_widget_order");
+            }
+        }
     } else if (eql(u8, sec, "notifications")) {
         if (try applyAuto(&cfg.notifications, key, v)) return;
         _ = try applyNum(&cfg.notifications, key, v, .{.{ "timeout_ms", 1000, 120_000 }});
@@ -953,6 +870,10 @@ fn apply(cfg: *Config, sec: []const u8, key: []const u8, text: []const u8,
                 sw.style = .cover_flow;
             } else if (eql(u8, s, "grid")) {
                 sw.style = .grid;
+            } else if (eql(u8, s, "niri")) {
+                sw.style = .niri;
+            } else if (eql(u8, s, "umbriel")) {
+                sw.style = .umbriel;
             } else return fail(err, line, "bad_enum");
         } else _ = try applyAuto(sw, key, v);
     } else if (eql(u8, sec, "hyprland")) {
@@ -986,7 +907,14 @@ fn apply(cfg: *Config, sec: []const u8, key: []const u8, text: []const u8,
         cfg.desktop.commands = userCommands(text, line);
     } else if (eql(u8, sec, "launcher") and eql(u8, key, "pages")) {
         cfg.launcher.pages = try pageList(v);
-    } else inline for (.{ "desktop", "launcher", "sound", "profile", "resources" }) |sn| {
+    } else if (eql(u8, sec, "osd")) {
+        if (try applyAuto(&cfg.osd, key, v)) return;
+        _ = try applyNum(&cfg.osd, key, v, .{
+            .{ "margin_x", 0, 200 }, .{ "margin_y", 0, 200 },
+        });
+    } else inline for (.{
+        "desktop", "launcher", "sound", "profile", "resources", "advanced",
+    }) |sn| {
         if (eql(u8, sec, sn)) _ = try applyAuto(&@field(cfg, sn), key, v);
     }
 }
@@ -1427,581 +1355,4 @@ pub fn calm(m: zui.Motion) zui.Motion {
         },
     }
     return out;
-}
-
-// --- tests ------------------------------------------------------------------
-
-test "defaults: an empty or missing file" {
-    var err: Error = .{};
-    const cfg = try parse("", &err);
-    try std.testing.expect(cfg.dock.enabled);
-    try std.testing.expectEqual(Autohide.overlap, cfg.dock.autohide);
-    try std.testing.expect(cfg.dock.magnify);
-    try std.testing.expect(cfg.dock.show_library);
-    try std.testing.expectEqual(@as(u16, 52), cfg.dock.icon_size);
-    try std.testing.expect(cfg.dock.pins == null);
-    try std.testing.expectEqual(default_pins.len, cfg.pins().n);
-    try std.testing.expect(!cfg.bar.clock_seconds);
-    try std.testing.expect(!cfg.widgets.clock_seconds);
-    try std.testing.expectEqual(SwitcherStyle.flip, cfg.switcher.style);
-    try std.testing.expect(cfg.switcher.reflections and cfg.switcher.hover_lift and cfg.switcher.morph and cfg.switcher.search and cfg.switcher.window_snap);
-    try std.testing.expect(cfg.desktop.icons);
-    try std.testing.expect(cfg.desktop.icon_size == null and cfg.desktop.sort == null);
-    try std.testing.expect(!cfg.notifications.dnd);
-    try std.testing.expectEqual(@as(u32, 5000), cfg.notifications.timeout_ms);
-    try std.testing.expectEqual(@as(u64, 600_000), minutesMs(cfg.lock.lock_after_min));
-    try std.testing.expectEqual(@as(u64, 0), minutesMs(cfg.lock.screen_off_after_min));
-    try std.testing.expect(!cfg.appearance.reduce_motion);
-    try std.testing.expectEqual(LauncherView.grid, cfg.launcher.view);
-}
-
-test "parse every option" {
-    const text =
-        \\version = 1
-        \\# comment
-        \\[dock]
-        \\enabled = false   # trailing comment
-        \\pins = ["a.desktop", "b#c.desktop"]
-        \\autohide = "always"
-        \\magnify = false
-        \\show_library = false
-        \\icon_size = 64
-        \\[bar]
-        \\clock_seconds = true
-        \\left = ["workspaces"]
-        \\[desktop]
-        \\icons = false
-        \\icon_size = "large"
-        \\sort = "mtime"
-        \\[notifications]
-        \\dnd = true
-        \\timeout_ms = 8000
-        \\[lock]
-        \\lock_after_min = 0.5
-        \\screen_off_after_min = 3
-        \\[appearance]
-        \\reduce_motion = true
-        \\[launcher]
-        \\view = "list"
-        \\[future]
-        \\anything = whatever
-        \\
-    ;
-    var err: Error = .{};
-    const cfg = try parse(text, &err);
-    try std.testing.expect(!cfg.dock.enabled);
-    try std.testing.expectEqual(@as(usize, 2), cfg.dock.pins.?.n);
-    try std.testing.expectEqualStrings("b#c.desktop", cfg.dock.pins.?.get(1));
-    try std.testing.expectEqual(Autohide.always, cfg.dock.autohide);
-    try std.testing.expect(!cfg.dock.magnify);
-    try std.testing.expect(!cfg.dock.show_library);
-    try std.testing.expectEqual(@as(u16, 64), cfg.dock.icon_size);
-    try std.testing.expect(cfg.bar.clock_seconds);
-    try std.testing.expect(!cfg.desktop.icons);
-    try std.testing.expectEqual(DeskSize.large, cfg.desktop.icon_size.?);
-    try std.testing.expectEqual(DeskSort.mtime, cfg.desktop.sort.?);
-    try std.testing.expect(cfg.notifications.dnd);
-    try std.testing.expectEqual(@as(u32, 8000), cfg.notifications.timeout_ms);
-    try std.testing.expectEqual(@as(u64, 30_000), minutesMs(cfg.lock.lock_after_min));
-    try std.testing.expectEqual(@as(u64, 180_000), minutesMs(cfg.lock.screen_off_after_min));
-    try std.testing.expect(cfg.appearance.reduce_motion);
-    try std.testing.expectEqual(LauncherView.list, cfg.launcher.view);
-    try std.testing.expectEqual(@as(?bool, null), cfg.ime.overlay);
-    try std.testing.expectApproxEqAbs(@as(f64, 1.0), cfg.ime.scale, 0.001);
-    const ime_off = try parse("[ime]\noverlay = false\nscale = 1.3\n", &err);
-    try std.testing.expectEqual(@as(?bool, false), ime_off.ime.overlay);
-    try std.testing.expectApproxEqAbs(@as(f64, 1.3), ime_off.ime.scale, 0.001);
-}
-
-test "an empty pin list and a list over several lines" {
-    var err: Error = .{};
-    const empty = try parse("[dock]\npins = []\n", &err);
-    try std.testing.expectEqual(@as(usize, 0), empty.dock.pins.?.n);
-    try std.testing.expectEqual(@as(usize, 0), empty.pins().n);
-    const multi = try parse("[dock]\npins = [\n  \"x.desktop\", # one\n  \"y.desktop\",\n]\nmagnify = false\n", &err);
-    try std.testing.expectEqual(@as(usize, 2), multi.dock.pins.?.n);
-    try std.testing.expect(!multi.dock.magnify);
-}
-
-test "errors carry the line number" {
-    const cases = [_]struct { text: []const u8, line: u32 }{
-        .{ .text = "[dock]\nenabled = yes\n", .line = 2 },
-        .{ .text = "\n\n[dock\n", .line = 3 },
-        .{ .text = "[bar]\nclock_seconds\n", .line = 2 },
-        .{ .text = "[dock]\nicon_size = 500\n", .line = 2 },
-        .{ .text = "[dock]\nautohide = \"sometimes\"\n", .line = 2 },
-        .{ .text = "[dock]\nautohide = overlap\n", .line = 2 },
-        .{ .text = "[notifications]\ntimeout_ms = 5s\n", .line = 2 },
-        .{ .text = "[lock]\nlock_after_min = -1\n", .line = 2 },
-        .{ .text = "# x\n[dock]\npins = [\"a\",\n\"b\"\n", .line = 3 },
-        .{ .text = "[dock]\npins = [\"a\" \"b\"]\n", .line = 2 },
-        .{ .text = "[desktop]\nsort = \"name\nicons = true\n", .line = 2 },
-        .{ .text = "[launcher]\nview = \"tiles\"\n", .line = 2 },
-    };
-    for (cases) |case| {
-        var err: Error = .{};
-        try std.testing.expectError(error.Invalid, parse(case.text, &err));
-        try std.testing.expectEqual(case.line, err.line);
-        try std.testing.expect(err.message.len > 0);
-    }
-}
-
-test "setValue keeps comments and unknown keys" {
-    const a = std.testing.allocator;
-    var arena_state: std.heap.ArenaAllocator = .init(a);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    const text = "# my settings\n[bar]\nleft = [\"workspaces\"] # mine\n\n[dock]\nenabled = true\npins = [\n  \"a.desktop\",\n]\nmagnify = true\n";
-    var t = try setValue(arena, text, "dock", "enabled", "false");
-    try std.testing.expect(std.mem.indexOf(u8, t, "enabled = false\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, t, "left = [\"workspaces\"] # mine") != null);
-    t = try setValue(arena, t, "dock", "pins", "[\"b.desktop\"]");
-    try std.testing.expect(std.mem.indexOf(u8, t, "pins = [\"b.desktop\"]\nmagnify = true") != null);
-    try std.testing.expect(std.mem.indexOf(u8, t, "a.desktop") == null);
-    t = try setValue(arena, t, "bar", "clock_seconds", "true");
-    try std.testing.expect(std.mem.indexOf(u8, t, "left = [\"workspaces\"] # mine\nclock_seconds = true\n") != null);
-    t = try setValue(arena, t, "lock", "lock_after_min", "5");
-    try std.testing.expect(std.mem.endsWith(u8, t, "[lock]\nlock_after_min = 5\n"));
-    t = try setValue(arena, t, "dock", "pins", null);
-    try std.testing.expect(std.mem.indexOf(u8, t, "pins") == null);
-    var err: Error = .{};
-    const cfg = try parse(t, &err);
-    try std.testing.expect(!cfg.dock.enabled);
-    try std.testing.expect(cfg.bar.clock_seconds);
-    try std.testing.expectEqual(@as(u64, 300_000), minutesMs(cfg.lock.lock_after_min));
-    try std.testing.expect(cfg.dock.pins == null);
-    // A new file and a top-level key.
-    t = try setValue(arena, "", "appearance", "reduce_motion", "true");
-    try std.testing.expectEqualStrings("[appearance]\nreduce_motion = true\n", t);
-    t = try setValue(arena, t, "", "version", "1");
-    try std.testing.expectEqualStrings("version = 1\n[appearance]\nreduce_motion = true\n", t);
-}
-
-test "string arrays round trip" {
-    const a = std.testing.allocator;
-    var arena_state: std.heap.ArenaAllocator = .init(a);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    var pins: Pins = .{};
-    _ = pins.add("a \"q\".desktop");
-    _ = pins.add("b\\c.desktop");
-    const lit = try stringArray(arena, &pins);
-    const text = try setValue(arena, "", "dock", "pins", lit);
-    var err: Error = .{};
-    const cfg = try parse(text, &err);
-    try std.testing.expect(cfg.dock.pins.?.eql(&pins));
-}
-
-test "parse extended bar, tiling and hyprland options" {
-    const text =
-        \\[appearance]
-        \\accent = "blue"
-        \\font_family = "Noto Sans CJK SC"
-        \\font_scale = 1.15
-        \\[bar]
-        \\position = "bottom"
-        \\height = 38
-        \\clock_date = false
-        \\clock_24h = false
-        \\item_tray = "off"
-        \\item_tiling = "left"
-        \\show_desktop = false
-        \\[tiling]
-        \\mode = "scroll"
-        \\[switcher]
-        \\style = "grid"
-        \\[sound]
-        \\osd_enabled = false
-        \\[hyprland]
-        \\gaps_in = 8
-        \\gaps_out = 14
-        \\border_size = 2
-        \\border_preset = "accent"
-        \\rounding = 10
-        \\blur_variant = "standard"
-        \\sensitivity = -0.25
-        \\monitor_scale = 1.5
-        \\monitor_vrr = 2
-        \\genie_effect = false
-        \\[dock]
-        \\position = "left"
-        \\style = "pill"
-        \\radius = 18
-        \\margin = 12
-        \\opacity = 85
-        \\[widgets]
-        \\enabled = true
-        \\opacity = 90
-        \\clock_seconds = false
-        \\items = ["clock:80,70,340,150", "calendar:80,240,340,280"]
-        \\
-    ;
-    var err: Error = .{};
-    const cfg = try parse(text, &err);
-    try std.testing.expectEqual(Accent.blue, cfg.appearance.accent);
-    try std.testing.expectEqualStrings("Noto Sans CJK SC", cfg.appearance.font_family.slice());
-    try std.testing.expectApproxEqAbs(@as(f64, 1.15), cfg.appearance.font_scale, 0.001);
-    try std.testing.expectEqual(BarPosition.bottom, cfg.bar.position);
-    try std.testing.expectEqual(@as(u16, 38), cfg.bar.height);
-    try std.testing.expect(!cfg.bar.clock_date and !cfg.bar.clock_24h);
-    try std.testing.expectEqual(BarZone.off, cfg.bar.item_tray);
-    try std.testing.expectEqual(BarZone.left, cfg.bar.item_tiling);
-    try std.testing.expectEqual(EdgeSide.off, cfg.bar.show_desktop);
-    try std.testing.expectEqual(LayoutMode.scroll, cfg.tiling.mode);
-    try std.testing.expectEqual(SwitcherStyle.grid, cfg.switcher.style);
-    try std.testing.expect(!cfg.sound.osd_enabled);
-    try std.testing.expectEqual(@as(u16, 8), cfg.hyprland.gaps_in);
-    try std.testing.expectEqual(@as(?u16, 10), cfg.hyprland.rounding);
-    try std.testing.expectEqual(@as(u16, 10), cfg.effectiveRounding());
-    try std.testing.expectApproxEqAbs(@as(f64, -0.25), cfg.hyprland.sensitivity, 0.001);
-    try std.testing.expectApproxEqAbs(@as(f64, 1.5), cfg.hyprland.monitor_scale.?, 0.001);
-    try std.testing.expectEqual(@as(u8, 2), cfg.hyprland.monitor_vrr.?);
-    try std.testing.expect(!cfg.hyprland.genie_effect);
-    try std.testing.expectEqual(DockPosition.left, cfg.dock.position);
-    try std.testing.expectEqual(DockStyle.pill, cfg.dock.style);
-    try std.testing.expectEqual(@as(u16, 18), cfg.dock.radius);
-    try std.testing.expectEqual(@as(u16, 12), cfg.dock.margin);
-    try std.testing.expectEqual(@as(u16, 85), cfg.dock.opacity);
-    try std.testing.expect(cfg.widgets.enabled and !cfg.widgets.clock_seconds);
-    try std.testing.expectEqual(@as(u16, 90), cfg.widgets.opacity);
-    const wl = cfg.widgetList();
-    try std.testing.expectEqual(@as(usize, 2), wl.n);
-    try std.testing.expectEqual(WidgetKind.clock, wl.items[0].kind);
-    try std.testing.expectEqual(@as(i16, 80), wl.items[0].x);
-    const lit = try widgetArrayLiteral(std.testing.allocator, &wl);
-    defer std.testing.allocator.free(lit);
-    try std.testing.expectEqualStrings("[\"clock:80,70,340,150\", \"calendar:80,240,340,280\"]", lit);
-}
-
-test "old widget kinds load and are skipped" {
-    var err: Error = .{};
-    const text = "[widgets]\nitems = [\"clock:1,2,216,248\", \"system:1,2,316,162\", " ++
-        "\"quick:9,7,304,152\", \"calendar:1,2,316,268\"]\n";
-    const cfg = try parse(text, &err);
-    const wl = cfg.widgetList();
-    try std.testing.expectEqual(@as(usize, 2), wl.n);
-    try std.testing.expectEqual(WidgetKind.clock, wl.items[0].kind);
-    try std.testing.expectEqual(WidgetKind.calendar, wl.items[1].kind);
-    // A malformed item is still an error.
-    try std.testing.expectError(error.Invalid, parse("[widgets]\nitems = [\"clock:1,2\"]", &err));
-}
-
-test "an old language = \"ja\" loads as auto" {
-    var err: Error = .{};
-    const cfg = try parse("[appearance]\nlanguage = \"ja\"\n", &err);
-    try std.testing.expectEqual(Language.auto, cfg.appearance.language);
-}
-
-test "calm motion" {
-    reduce_motion = true;
-    defer reduce_motion = false;
-    const m = calm(.{ .property = .translation, .to = .{ 0, 10 }, .duration_ms = 300, .curve = theme.snappy, .repeat = 6, .alternate = true });
-    try std.testing.expectEqual(@as(u16, 1), m.repeat);
-    try std.testing.expectEqual(@as(f32, 10), m.from.?[1]);
-    const o = calm(.{ .property = .opacity, .to = .{ 1, 1 }, .duration_ms = 600, .curve = theme.snappy });
-    try std.testing.expectEqual(theme.t_fast_ms, o.duration_ms);
-}
-
-test "parse switcher styles and flags" {
-    var err: Error = .{};
-    const cf = try parse(
-        \\[switcher]
-        \\style = "cover_flow"
-        \\reflections = false
-        \\hover_lift = false
-        \\morph = false
-        \\search = false
-        \\window_snap = false
-        \\
-    , &err);
-    try std.testing.expectEqual(SwitcherStyle.cover_flow, cf.switcher.style);
-    try std.testing.expect(!cf.switcher.reflections);
-    try std.testing.expect(!cf.switcher.hover_lift);
-    try std.testing.expect(!cf.switcher.morph);
-    try std.testing.expect(!cf.switcher.search);
-    try std.testing.expect(!cf.switcher.window_snap);
-
-    const cf_alias = try parse("[switcher]\nstyle = \"coverflow\"\n", &err);
-    try std.testing.expectEqual(SwitcherStyle.cover_flow, cf_alias.switcher.style);
-
-    const cas = try parse("[switcher]\nstyle = \"cascade\"\n", &err);
-    try std.testing.expectEqual(SwitcherStyle.flip, cas.switcher.style);
-
-    try std.testing.expectError(error.Invalid, parse("[switcher]\nstyle = \"carousel\"\n", &err));
-}
-
-test "applet order: parse, fill, reject unknown tags, format round trip" {
-    const o = parseOrder(BarApplet, "power, clock,power").?;
-    try std.testing.expectEqual(BarApplet.power, o[0]);
-    try std.testing.expectEqual(BarApplet.clock, o[1]);
-    try std.testing.expectEqual(BarApplet.launcher, o[2]);
-    try std.testing.expectEqual(BarApplet.notifications, o[o.len - 1]);
-    try std.testing.expect(parseOrder(BarApplet, "clock,dock") == null);
-    try std.testing.expect(parseOrder(BarApplet, " ") == null);
-    var buf: [256]u8 = undefined;
-    try std.testing.expectEqual(o, parseOrder(BarApplet, formatOrder(BarApplet, &buf, &o)).?);
-    var err: Error = .{};
-    const old = try parse("[bar]\nitem_clock = \"right\"\n", &err);
-    try std.testing.expectEqual(default_applet_order, old.bar.item_order);
-    try std.testing.expectError(error.Invalid, parse("[bar]\nitem_order = \"x\"\n", &err));
-}
-
-test "icon_pack migration maps old packs to XDG icon themes" {
-    var err: Error = .{};
-    const cases = [_][2][]const u8{
-        .{ "[appearance]\nicon_pack = \"neoline_white\"\n", "NeoLine-White" },
-        .{ "[appearance]\nicon_pack = \"neoline_yellow\"\n", "NeoLine-Yellow" },
-        .{ "[appearance]\nicon_pack = \"aero\"\n", "NeoLine" },
-        .{ "[appearance]\nicon_pack = \"system\"\n", "" },
-        .{ "[appearance]\nicon_pack = \"bogus\"\n", "NeoLine" },
-        .{ "[appearance]\nicon_theme = \"Adwaita\"\nicon_pack = \"neoline\"\n", "Adwaita" },
-        .{ "[appearance]\nicon_pack = \"neoline_white\"\nicon_theme = \"\"\n", "" },
-        .{ "[bar]\nicon_pack = \"system\"\n", "NeoLine" },
-        .{ "", "NeoLine" },
-    };
-    for (cases) |cs| {
-        const cfg = try parse(cs[0], &err);
-        try std.testing.expectEqualStrings(cs[1], cfg.appearance.icon_theme.slice());
-    }
-}
-
-test "parse cursor theme and size" {
-    var err: Error = .{};
-    const cfg = try parse("[appearance]\ncursor_theme = \"Bibata\"\ncursor_size = 32\n", &err);
-    try std.testing.expectEqualStrings("Bibata", cfg.appearance.cursor_theme.slice());
-    try std.testing.expectEqual(@as(u8, 32), cfg.appearance.cursor_size);
-    const def: Config = .{};
-    try std.testing.expectEqual(@as(usize, 0), def.appearance.cursor_theme.len);
-    try std.testing.expectEqual(@as(u8, 0), def.appearance.cursor_size);
-    const big = "[appearance]\ncursor_size = 300\n";
-    try std.testing.expectError(error.Invalid, parse(big, &err));
-}
-
-test "parse v2 appearance, capsule, tiling ws_modes, desktop dynamic and monitors" {
-    const text =
-        \\[appearance]
-        \\theme = "custom"
-        \\icon_pack = "neoline_white"
-        \\icon_theme = "Cosmic"
-        \\wallpaper_colors = true
-        \\glass_opacity = 80
-        \\custom_bg = "#12151C"
-        \\custom_card = "#1F2430"
-        \\custom_text = "#F0F2F5"
-        \\custom_accent = "#55AAFF"
-        \\[bar]
-        \\item_resources = "left"
-        \\capsule_mode = "combo"
-        \\capsule_order = "window,music,clock,weather"
-        \\item_order = "clock,power,launcher"
-        \\capsule_music = true
-        \\capsule_window = true
-        \\capsule_weather = true
-        \\capsule_clock = false
-        \\[desktop]
-        \\dynamic_wallpaper = true
-        \\dynamic_path = "/home/user/Videos/bg.mp4"
-        \\[tiling]
-        \\mode = "tile"
-        \\workspace_modes = "1:tile,2:scroll,3:float"
-        \\[hyprland]
-        \\genie_target = "bar"
-        \\monitors = ["DP-2|3840x2160@159.97|0,0|1.50|0|10|edid|1|1.00|1.05|0|"]
-        \\
-    ;
-    var err: Error = .{};
-    const cfg = try parse(text, &err);
-    try std.testing.expectEqual(ThemeMode.custom, cfg.appearance.theme);
-    // An explicit icon_theme wins over the removed icon_pack key.
-    try std.testing.expectEqualStrings("Cosmic", cfg.appearance.icon_theme.slice());
-    try std.testing.expect(cfg.appearance.wallpaper_colors);
-    try std.testing.expectEqual(@as(u8, 80), cfg.appearance.glass_opacity);
-    try std.testing.expectEqual(@as(u24, 0x12151C), cfg.appearance.custom_bg);
-    try std.testing.expectEqual(@as(u24, 0x55AAFF), cfg.appearance.custom_accent);
-    try std.testing.expectEqual(BarZone.left, cfg.bar.item_resources);
-    try std.testing.expectEqual(CapsuleMode.combo, cfg.bar.capsule_mode);
-    try std.testing.expectEqual(CapsuleItem.window, cfg.bar.capsule_order[0]);
-    try std.testing.expectEqual(CapsuleItem.weather, cfg.bar.capsule_order[3]);
-    const ord = cfg.bar.item_order;
-    try std.testing.expectEqual(BarApplet.clock, ord[0]);
-    try std.testing.expectEqual(BarApplet.power, ord[1]);
-    try std.testing.expectEqual(BarApplet.workspaces, ord[3]);
-    try std.testing.expectEqual(BarZone.left, cfg.bar.zoneOf(.resources));
-    try std.testing.expect(cfg.bar.capsule_weather and !cfg.bar.capsule_clock);
-    try std.testing.expect(cfg.desktop.dynamic_wallpaper);
-    try std.testing.expectEqualStrings("/home/user/Videos/bg.mp4", cfg.desktop.dynamic_path.slice());
-    try std.testing.expectEqual(LayoutMode.tile, cfg.tiling.ws_modes[0].?);
-    try std.testing.expectEqual(LayoutMode.scroll, cfg.tiling.ws_modes[1].?);
-    try std.testing.expectEqual(LayoutMode.float, cfg.tiling.ws_modes[2].?);
-    try std.testing.expect(cfg.tiling.ws_modes[3] == null);
-    try std.testing.expectEqual(GenieTarget.bar, cfg.hyprland.genie_target);
-    try std.testing.expectEqual(@as(usize, 1), cfg.hyprland.monitors.n);
-    const mr = cfg.hyprland.monitors.items[0];
-    try std.testing.expectEqualStrings("DP-2", mr.output.slice());
-    try std.testing.expectEqual(@as(u8, 10), mr.bitdepth);
-    try std.testing.expectEqual(ColorMgmt.edid, mr.cm);
-    try std.testing.expectEqual(@as(u8, 1), mr.vrr);
-    const lit = try monitorArrayLiteral(std.testing.allocator, &cfg.hyprland.monitors);
-    defer std.testing.allocator.free(lit);
-    try std.testing.expect(std.mem.indexOf(u8, lit, "DP-2|3840x2160@159.97") != null);
-}
-
-test "parse power and profile sections" {
-    const text =
-        \\[power]
-        \\mode = "confirm"
-        \\hold_ms = 2500
-        \\[profile]
-        \\display_name = "Alice"
-        \\avatar_path = "/home/alice/.face"
-        \\github = "@alice"
-        \\[hyprland]
-        \\hymission_enabled = false
-        \\
-    ;
-    var err: Error = .{};
-    const cfg = try parse(text, &err);
-    try std.testing.expectEqual(PowerConfirmMode.confirm, cfg.power.mode);
-    try std.testing.expectEqual(@as(u16, 2500), cfg.power.hold_ms);
-    try std.testing.expectEqualStrings("Alice", cfg.profile.display_name.slice());
-    try std.testing.expectEqualStrings("/home/alice/.face", cfg.profile.avatar_path.slice());
-    try std.testing.expectEqualStrings("alice", githubHandle(cfg.profile.github.slice()));
-    var ubuf: [160]u8 = undefined;
-    const url = githubUrl(&ubuf, cfg.profile.github.slice()).?;
-    try std.testing.expectEqualStrings("https://github.com/alice", url);
-    try std.testing.expect(!cfg.hyprland.hymission_enabled);
-}
-
-test "effectiveRounding derives from shape and parse resources section" {
-    var cfg: Config = .{};
-    cfg.appearance.shape = .rect;
-    try std.testing.expectEqual(@as(u16, 0), cfg.effectiveRounding());
-    cfg.appearance.shape = .rounded;
-    try std.testing.expectEqual(@as(u16, 12), cfg.effectiveRounding());
-    cfg.appearance.shape = .pill;
-    try std.testing.expectEqual(@as(u16, 18), cfg.effectiveRounding());
-    cfg.hyprland.rounding = 6;
-    try std.testing.expectEqual(@as(u16, 6), cfg.effectiveRounding());
-
-    const text =
-        \\[bar]
-        \\item_ime = "left"
-        \\[resources]
-        \\opener = "command"
-        \\command = "ghostty -e htop"
-        \\
-    ;
-    var err: Error = .{};
-    const parsed = try parse(text, &err);
-    try std.testing.expectEqual(BarZone.left, parsed.bar.item_ime);
-    try std.testing.expectEqual(SysMonOpener.command, parsed.resources.opener);
-    try std.testing.expectEqualStrings("ghostty -e htop", parsed.resources.command.slice());
-}
-
-test "resources usage_bars: default on, and the writer and parser agree" {
-    // An old file without the key keeps the bars.
-    var err: Error = .{};
-    const src = "[resources]\nopener = \"center\"\n";
-    const old = try parse(src, &err);
-    try std.testing.expect(old.resources.usage_bars);
-    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const off = try setValue(a, src, "resources", "usage_bars", "false");
-    const p_off = try parse(off, &err);
-    try std.testing.expect(!p_off.resources.usage_bars);
-    try std.testing.expectEqual(SysMonOpener.center, p_off.resources.opener);
-    const on = try setValue(a, off, "resources", "usage_bars", "true");
-    try std.testing.expect((try parse(on, &err)).resources.usage_bars);
-    // A file without a [resources] section gets one.
-    const fresh = try setValue(a, "version = 1\n", "resources", "usage_bars", "false");
-    try std.testing.expect(!(try parse(fresh, &err)).resources.usage_bars);
-    try std.testing.expect(old.resources.show_gpu and old.resources.show_vram);
-    const gpu_off = try setValue(a, src, "resources", "show_gpu", "false");
-    const vram_off = try setValue(a, gpu_off, "resources", "show_vram", "false");
-    const pv = try parse(vram_off, &err);
-    try std.testing.expect(!pv.resources.show_gpu and !pv.resources.show_vram);
-}
-
-test "bar islands and style: keys, defaults and old files" {
-    // Defaults: the rounded shape gives one flush continuous bar.
-    var cfg: Config = .{};
-    try std.testing.expect(cfg.bar.islands == null and cfg.bar.style == null);
-    try std.testing.expect(!cfg.barIslands() and !cfg.barFloats());
-    try std.testing.expectEqual(BarStyle.rounded, cfg.barStyle());
-    // An old file with shape = "pill" and no bar keys keeps the islands.
-    cfg.appearance.shape = .pill;
-    try std.testing.expect(cfg.barIslands() and cfg.barFloats());
-    try std.testing.expectEqual(BarStyle.pill, cfg.barStyle());
-    // A continuous bar stays flush with every style: the style is for the islands.
-    cfg.bar.islands = false;
-    for (std.enums.values(BarStyle)) |s| {
-        cfg.bar.style = s;
-        try std.testing.expect(!cfg.barIslands() and !cfg.barFloats());
-    }
-
-    const text =
-        \\[appearance]
-        \\shape = "pill"
-        \\[bar]
-        \\islands = false
-        \\style = "parallelogram"
-        \\
-    ;
-    var err: Error = .{};
-    const parsed = try parse(text, &err);
-    try std.testing.expectEqual(@as(?bool, false), parsed.bar.islands);
-    try std.testing.expectEqual(@as(?BarStyle, .parallelogram), parsed.bar.style);
-    try std.testing.expect(!parsed.barIslands() and !parsed.barFloats());
-    try std.testing.expectEqual(BarStyle.parallelogram, parsed.barStyle());
-
-    const on = try parse(
-        "[appearance]\nshape = \"rect\"\n[bar]\nislands = true\nstyle = \"chevron\"\n",
-        &err,
-    );
-    try std.testing.expect(on.barIslands());
-    try std.testing.expectEqual(BarStyle.chevron, on.barStyle());
-
-    try std.testing.expectError(error.Invalid, parse("[bar]\nislands = 1\n", &err));
-    try std.testing.expectError(error.Invalid, parse("[bar]\nstyle = \"star\"\n", &err));
-}
-
-test "parse the focus keys of the hyprland section" {
-    var err: Error = .{};
-    const def = try parse("", &err);
-    try std.testing.expect(def.hyprland.cursor_follows_focus);
-    try std.testing.expectEqual(@as(u8, 1), def.hyprland.follow_mouse);
-    const cfg = try parse("[hyprland]\ncursor_follows_focus = false\nfollow_mouse = 0\n", &err);
-    try std.testing.expect(!cfg.hyprland.cursor_follows_focus);
-    try std.testing.expectEqual(@as(u8, 0), cfg.hyprland.follow_mouse);
-    const bad_bool = "[hyprland]\ncursor_follows_focus = 3\n";
-    try std.testing.expectError(error.Invalid, parse(bad_bool, &err));
-    try std.testing.expectError(error.Invalid, parse("[hyprland]\nfollow_mouse = 3\n", &err));
-}
-
-test "launcher category csv helpers toggle cleanly" {
-    var buf: [256]u8 = undefined;
-    try std.testing.expect(hasCategory("开发,网络,影音", "网络"));
-    try std.testing.expect(!hasCategory("开发,网络,影音", "游戏"));
-    const rm = toggleCategoryCsv(&buf, "开发, 网络, 影音", "网络");
-    try std.testing.expectEqualStrings("开发,影音", rm);
-    var buf2: [256]u8 = undefined;
-    const add = toggleCategoryCsv(&buf2, "开发,影音", "游戏");
-    try std.testing.expectEqualStrings("开发,影音,游戏", add);
-}
-
-test "bar icon override keys parse with defaults" {
-    var err: Error = .{};
-    const def = try parse("", &err);
-    try std.testing.expect(def.bar.icon_override);
-    try std.testing.expectEqualStrings("", def.bar.icon_override_dir.slice());
-    const text =
-        \\[bar]
-        \\icon_override = false
-        \\icon_override_dir = "~/my-icons"
-        \\
-    ;
-    const cfg = try parse(text, &err);
-    try std.testing.expect(!cfg.bar.icon_override);
-    try std.testing.expectEqualStrings("~/my-icons", cfg.bar.icon_override_dir.slice());
 }

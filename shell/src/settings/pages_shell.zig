@@ -19,6 +19,7 @@ const tray_mod = @import("../services/tray.zig");
 const widgets = @import("widgets.zig");
 const color_picker = @import("color_picker.zig");
 const pages_sys = @import("pages_sys.zig");
+const pages_bar = @import("pages_bar.zig");
 const caps_gate = @import("caps_gate.zig");
 const keyOn = caps_gate.applies;
 const pages_widgets = @import("pages_widgets.zig");
@@ -89,9 +90,10 @@ fn glassSection(a: *App, f: *Form, show_opacity: bool) void {
     const hc = a.model.cfg.hyprland;
     const cid = app_mod.controlId;
     const chb = app_mod.choiceBase;
+    const native_row = keyOn(.blur) and hc.blur and caps_gate.caps.native_layer_blur;
     _ = caps_gate.card(f, i18n.t("settings.appearance.glass"), &.{
         .blur, .blur_size, .blur_passes, .blur_vibrancy, .blur_noise,
-    }, if (show_opacity) 3 else 2);
+    }, @as(usize, if (show_opacity) 3 else 2) + @intFromBool(native_row));
     if (show_opacity) {
         const cur_v = @as(f32, @floatFromInt(ap.glass_opacity -| 20)) / 80.0;
         const v = if (a.drag_slider == .glass_opacity) a.drag_val else cur_v;
@@ -109,6 +111,12 @@ fn glassSection(a: *App, f: *Form, show_opacity: bool) void {
     pctRow(a, f, .glass_rim, i18n.t("settings.appearance.rim"), ap.glass_rim);
     pctRow(a, f, .glass_tint, i18n.t("settings.appearance.tint"), ap.glass_tint);
     if (keyOn(.blur)) f.toggleRow(cid(.hypr_blur), i18n.t("settings.appearance.blur"), "", hc.blur);
+    if (native_row) f.toggleRow(
+        cid(.native_blur),
+        i18n.t("settings.appearance.native_blur"),
+        i18n.t("settings.appearance.native_blur_sub"),
+        hc.native_blur,
+    );
     if (keyOn(.blur_size)) pages_sys.slInt(
         a,
         f,
@@ -445,6 +453,8 @@ pub fn appearance(a: *App, f: *Form) void {
         "settings.appearance.sw_waterfall",
         "settings.appearance.sw_coverflow",
         "settings.common.grid",
+        "settings.appearance.sw_niri",
+        "settings.appearance.sw_umbriel",
     });
     const sw_s: usize = @intFromEnum(cfg.switcher.style);
     f.segRow(chb(.switcher_style), i18n.t("settings.appearance.switcher"), "", &sw_l, sw_s);
@@ -506,7 +516,7 @@ const ThemeChips = struct {
         const t2: Rect = .{ .x = r.x + r.w * 0.60, .y = r.y + 10, .w = r.w * 0.40, .h = 18 };
         ui.fitted(t1, tc.title, theme.body, theme.text_primary, .medium, .start);
         const cur_s = i18n.fmt(ui, "settings.common.current", .{cur_t});
-        ui.fitted(t2, cur_s, theme.footnote, theme.accent, .medium, .end);
+        ui.fitted(t2, cur_s, theme.footnote, theme.text_secondary, .medium, .end);
         var cx = r.x;
         var cy = r.y + 38;
         const fw = ui.textWidth(tc.first, theme.footnote, .medium) + 22;
@@ -677,7 +687,8 @@ pub fn barPage(a: *App, f: *Form) void {
         cid(.bar_reset_items),
         i18n.t("settings.common.reset_default"),
     );
-    appletList(a, f);
+    pages_bar.drawModeCard(a, f);
+    if (b.custom_layout) pages_bar.drawBuilder(a, f) else appletList(a, f);
     f.space(16);
     // The minimize nub (show desktop) is an applet too. It sits at one end
     // of the bar: off, the left end or the right end.
@@ -900,6 +911,7 @@ fn toggleApplet(a: *App, ap: config.BarApplet) void {
 /// Returns true when id is one of these buttons.
 pub fn clickApplet(a: *App, id: u32) bool {
     if (clickBarShape(a, id)) return true;
+    if (pages_bar.handleClick(a, id)) return true;
     const rows = model_mod.applet_row_count;
     if (id >= id_applet_up and id < id_applet_up + rows) {
         reorderApplet(a, id - id_applet_up, id - id_applet_up -| 1);
@@ -918,7 +930,7 @@ pub fn clickApplet(a: *App, id: u32) bool {
     return true;
 }
 
-const applet_hdr_h: f32 = 36;
+const applet_hdr_h: f32 = 40;
 const applet_row_h: f32 = 48;
 const clock_panel_h: f32 = 4 * widgets.row_h;
 const resources_panel_h: f32 = 3 * widgets.row_h;
@@ -957,7 +969,14 @@ fn appletList(a: *App, f: *Form) void {
     if (a.applet_open) |ap| h += appletPanelH(ap);
     _ = f.card(h);
     for (list, 0..) |row, i| switch (row) {
-        .zone => |z| zoneHeader(a, f, z, i, i + 1 == list.len or list[i + 1] == .zone),
+        .zone => |z| {
+            var count: usize = 0;
+            for (list[i + 1 ..]) |next| {
+                if (next == .zone) break;
+                count += 1;
+            }
+            zoneHeader(a, f, z, i, count);
+        },
         .applet => |ap| {
             appletRow(a, f, ap, i, list.len);
             if (a.applet_open == ap) switch (ap) {
@@ -979,22 +998,57 @@ fn appletDropLine(a: *App, ui: *Ui, r: Rect, i: usize) void {
     ui.box(0, .{ .x = r.x, .y = bar_y, .w = r.w, .h = 2 }, 1, theme.accent);
 }
 
-/// A zone with no applets shows a hint: drop an applet here.
-fn zoneHeader(a: *App, f: *Form, z: config.BarZone, i: usize, empty: bool) void {
+fn zoneIcon(z: config.BarZone) ui_mod.Icon {
+    return switch (z) {
+        .left => .chevron_left,
+        .center => .grid,
+        .right => .chevron_right,
+        .off => .eye_off,
+    };
+}
+
+/// A visually distinct zone banner with accent bar, icon, count pill and empty drop hint.
+fn zoneHeader(a: *App, f: *Form, z: config.BarZone, i: usize, count: usize) void {
     const ui = f.ui;
     const r = f.rowH("", "", applet_hdr_h);
     a.applet_row_rects[i] = ui.toWindow(r);
     if (!widgets.visible(ui, r.y, r.h)) return;
-    const lr: Rect = .{ .x = r.x, .y = r.y, .w = r.w, .h = r.h };
-    ui.label(lr, zoneLabel(z), theme.caption, theme.text_secondary, .bold, .start);
-    if (empty) ui.label(
-        lr,
-        i18n.t("settings.bar.drop_here"),
-        theme.caption,
-        theme.text_tertiary,
-        .regular,
-        .end,
-    );
+    const is_off = z == .off;
+    const tone = if (is_off) theme.warning else theme.accent;
+    const bg_a: f32 = if (theme.is_light)
+        (if (is_off) 0.11 else 0.09)
+    else
+        (if (is_off) 0.15 else 0.13);
+    const ed_a: f32 = if (is_off) 0.34 else 0.28;
+    const band: Rect = .{ .x = r.x - 6, .y = r.y + 5, .w = r.w + 12, .h = r.h - 10 };
+    const rad = theme.controlRadius(band.h);
+    ui.boxEdge(0, band, rad, theme.alpha(tone, bg_a), theme.alpha(tone, ed_a));
+    const bar: Rect = .{ .x = band.x + 6, .y = band.y + 6, .w = 3, .h = band.h - 12 };
+    ui.box(0, bar, 1.5, tone);
+    const ic: Rect = .{ .x = bar.x + 9, .y = band.y + (band.h - 14) / 2, .w = 14, .h = 14 };
+    ui.icon(ic, zoneIcon(z), tone);
+    const title = zoneLabel(z);
+    const tw = ui.textWidth(title, theme.footnote, .bold);
+    const tr: Rect = .{ .x = ic.x + 20, .y = band.y, .w = tw + 4, .h = band.h };
+    ui.label(tr, title, theme.footnote, theme.text_primary, .bold, .start);
+    const cnt_txt = ui.fmt("{d}", .{count});
+    const cw = @max(@as(f32, 22), ui.textWidth(cnt_txt, theme.caption, .bold) + 12);
+    const cr: Rect = .{ .x = tr.x + tr.w + 6, .y = band.y + (band.h - 18) / 2, .w = cw, .h = 18 };
+    ui.box(0, cr, theme.controlRadius(cr.h), theme.alpha(tone, if (theme.is_light) 0.18 else 0.24));
+    ui.label(cr, cnt_txt, theme.caption, tone, .bold, .center);
+    if (count == 0) {
+        const hint = i18n.t("settings.bar.drop_here");
+        const hw = ui.textWidth(hint, theme.caption, .medium) + 16;
+        const hr: Rect = .{
+            .x = band.x + band.w - hw - 8,
+            .y = band.y + (band.h - 20) / 2,
+            .w = hw,
+            .h = 20,
+        };
+        const h_bg = theme.alpha(theme.window_bg, if (theme.is_light) 0.50 else 0.36);
+        ui.boxEdge(0, hr, theme.controlRadius(hr.h), h_bg, theme.alpha(tone, 0.30));
+        ui.label(hr, hint, theme.caption, theme.text_secondary, .medium, .center);
+    }
     appletDropLine(a, ui, r, i);
 }
 
@@ -1164,24 +1218,27 @@ pub fn dock(a: *App, f: *Form) void {
     f.sectionButton(pin_hdr, app_mod.controlId(.pins_add), pick_btn);
     const pin_h: f32 = 52;
     _ = f.card(@as(f32, @floatFromInt(@max(pins.n, 1))) * pin_h);
-    if (pins.n == 0) _ = f.rowH(i18n.t("settings.dock.no_pins"), "", pin_h);
-    for (0..pins.n) |i| {
-        const id = pins.get(i);
-        const app = a.apps.byId(id);
-        const name = if (app) |p| p.name else id;
-        const r = f.rowH("", "", pin_h);
-        if (!widgets.visible(ui, r.y, r.h)) continue;
-        const icon_r: Rect = .{ .x = r.x, .y = r.y + 10, .w = 32, .h = 32 };
-        const ico = if (app) |p| p.icon else "application-x-executable";
-        a.icons.draw(ui, ico, icon_r, name);
-        const nm_r: Rect = .{ .x = r.x + 44, .y = r.y + 8, .w = r.w - 100, .h = 18 };
-        const sub_r: Rect = .{ .x = r.x + 44, .y = r.y + 27, .w = r.w - 100, .h = 16 };
-        ui.fitted(nm_r, name, theme.body, theme.text_primary, .medium, .start);
-        const sub = if (app == null) i18n.fmt(ui, "settings.dock.not_installed", .{id}) else id;
-        ui.fitted(sub_r, sub, theme.footnote, theme.text_secondary, .regular, .start);
-        const x: Rect = .{ .x = r.x + r.w - 30, .y = r.y + 12, .w = 28, .h = 28 };
-        _ = ui.button(app_mod.id_pin + @as(u32, @intCast(i)), x, theme.r_s);
-        ui.icon(ui_mod.centered(x, 14, 14), .close, theme.text_secondary);
+    if (pins.n == 0) {
+        _ = f.rowH(i18n.t("settings.dock.no_pins"), "", pin_h);
+    } else {
+        const vr = f.virtualRows(pins.n, pin_h, 1);
+        for (vr.first..vr.end) |i| {
+            const id = pins.get(i);
+            const app = a.apps.byId(id);
+            const name = if (app) |p| p.name else id;
+            const r = vr.rowRect(ui, i);
+            const icon_r: Rect = .{ .x = r.x, .y = r.y + 10, .w = 32, .h = 32 };
+            const ico = if (app) |p| p.icon else "application-x-executable";
+            a.icons.draw(ui, ico, icon_r, name);
+            const nm_r: Rect = .{ .x = r.x + 44, .y = r.y + 8, .w = r.w - 100, .h = 18 };
+            const sub_r: Rect = .{ .x = r.x + 44, .y = r.y + 27, .w = r.w - 100, .h = 16 };
+            ui.fitted(nm_r, name, theme.body, theme.text_primary, .medium, .start);
+            const sub = if (app == null) i18n.fmt(ui, "settings.dock.not_installed", .{id}) else id;
+            ui.fitted(sub_r, sub, theme.footnote, theme.text_secondary, .regular, .start);
+            const x: Rect = .{ .x = r.x + r.w - 30, .y = r.y + 12, .w = 28, .h = 28 };
+            _ = ui.button(app_mod.id_pin + @as(u32, @intCast(i)), x, theme.r_s);
+            ui.icon(ui_mod.centered(x, 14, 14), .close, theme.text_secondary);
+        }
     }
     f.space(12);
     if (cfg.dock.pins != null) {
@@ -1199,23 +1256,31 @@ pub fn dock(a: *App, f: *Form) void {
     f.space(20);
     f.section(i18n.t("settings.dock.pick"));
     const row_h: f32 = 44;
+    var avail_idx: [1024]u16 = undefined;
     var n: usize = 0;
-    for (a.apps.list.items) |app| {
-        if (!pins.contains(app.id)) n += 1;
+    for (a.apps.list.items, 0..) |app, i| {
+        if (!pins.contains(app.id) and n < avail_idx.len and i <= std.math.maxInt(u16)) {
+            avail_idx[n] = @intCast(i);
+            n += 1;
+        }
     }
     _ = f.card(@as(f32, @floatFromInt(@max(n, 1))) * row_h);
-    if (n == 0) _ = f.rowH(i18n.t("settings.dock.no_more"), "", row_h);
-    for (a.apps.list.items, 0..) |app, i| {
-        if (pins.contains(app.id)) continue;
-        const r = f.rowH("", "", row_h);
-        if (!widgets.visible(ui, r.y, r.h)) continue;
-        const hit: Rect = .{ .x = r.x - 8, .y = r.y + 4, .w = r.w + 16, .h = r.h - 8 };
-        _ = ui.button(app_mod.id_pick + @as(u32, @intCast(i)), hit, theme.r_s);
-        a.icons.draw(ui, app.icon, .{ .x = r.x, .y = r.y + 10, .w = 24, .h = 24 }, app.name);
-        const lr: Rect = .{ .x = r.x + 36, .y = r.y, .w = r.w - 80, .h = r.h };
-        ui.fitted(lr, app.name, theme.body, theme.text_primary, .regular, .start);
-        const pr: Rect = .{ .x = r.x + r.w - 20, .y = r.y + 14, .w = 16, .h = 16 };
-        ui.icon(pr, .plus, theme.text_secondary);
+    if (n == 0) {
+        _ = f.rowH(i18n.t("settings.dock.no_more"), "", row_h);
+    } else {
+        const vr = f.virtualRows(n, row_h, 1);
+        for (vr.first..vr.end) |row_i| {
+            const i = avail_idx[row_i];
+            const app = a.apps.list.items[i];
+            const r = vr.rowRect(ui, row_i);
+            const hit: Rect = .{ .x = r.x - 8, .y = r.y + 4, .w = r.w + 16, .h = r.h - 8 };
+            _ = ui.button(app_mod.id_pick + @as(u32, i), hit, theme.r_s);
+            a.icons.draw(ui, app.icon, .{ .x = r.x, .y = r.y + 10, .w = 24, .h = 24 }, app.name);
+            const lr: Rect = .{ .x = r.x + 36, .y = r.y, .w = r.w - 80, .h = r.h };
+            ui.fitted(lr, app.name, theme.body, theme.text_primary, .regular, .start);
+            const pr: Rect = .{ .x = r.x + r.w - 20, .y = r.y + 14, .w = 16, .h = 16 };
+            ui.icon(pr, .plus, theme.text_secondary);
+        }
     }
 }
 
@@ -1333,13 +1398,20 @@ pub fn desktop(a: *App, f: *Form) void {
                 const htxt = i18n.t("settings.desktop.quick_hint");
                 ui.fitted(hr, htxt, theme.footnote, theme.text_secondary, .medium, .start);
                 const grid_y = r.y + 34;
-                for (a.video_choices.slice(), 0..) |*p, i| {
-                    const cr: Rect = .{
-                        .x = r.x + @as(f32, @floatFromInt(i % cols)) * (card_w + card_gap),
-                        .y = grid_y + @as(f32, @floatFromInt(i / cols)) * (card_h + card_gap),
-                        .w = card_w, .h = card_h,
-                    };
-                    if (!widgets.visible(ui, cr.y, cr.h)) continue;
+                const vg = f.virtualGrid(
+                    r.x,
+                    grid_y,
+                    r.w,
+                    a.video_choices.n,
+                    card_w,
+                    card_h,
+                    card_gap,
+                    @intCast(cols),
+                );
+                const vids = a.video_choices.slice();
+                for (vg.first..vg.end) |i| {
+                    const p = &vids[i];
+                    const cr = vg.itemRect(i);
                     const active = std.mem.eql(u8, dp, p.slice());
                     const hit_id = app_mod.id_video_pick + @as(u32, @intCast(i));
                     const hov = ui.hover == hit_id;

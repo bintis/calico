@@ -153,8 +153,7 @@ pub const Popup = struct {
             const s = p.surface.?;
             s.setMargin(cfg.margin, false);
             s.setInput(&.{p.glassRect()});
-            s.animateAfterBuild(tag_content, .{ .property = .opacity, .from = .{ 0.42, 0.42 },
-                .to = .{ 1, 1 }, .duration_ms = theme.t_fast_ms, .curve = theme.out });
+            ui_mod.motion.fadeIn(s, tag_content, 0.42);
             s.invalidate();
         } else {
             if (p.page != .center) p.center.trimIdle();
@@ -175,12 +174,14 @@ pub const Popup = struct {
 
     fn animateOpen(p: *Popup, s: *Surface) void {
         const dy = bar_mod.slideToBar(bar_dock.edge(p.shell), 12);
-        s.animateAfterBuild(tag_root, .{ .property = .translation, .from = dy,
-            .to = .{ 0, 0 }, .duration_ms = 180, .curve = theme.snappy });
-        s.animateAfterBuild(tag_root, .{ .property = .opacity, .from = .{ 0.42, 0.42 },
-            .to = .{ 1, 1 }, .duration_ms = 120, .curve = theme.out });
-        s.animateAfterBuild(tag_root, .{ .property = .scale, .from = .{ 0.98, 0.98 },
-            .to = .{ 1, 1 }, .duration_ms = 180, .curve = theme.snappy });
+        ui_mod.motion.slideIn(s, tag_root, dy[0], dy[1]);
+        s.animateAfterBuild(tag_root, .{
+            .property = .scale,
+            .from = .{ 0.98, 0.98 },
+            .to = .{ 1, 1 },
+            .duration_ms = ui_mod.motion.duration_ms,
+            .curve = theme.snappy,
+        });
     }
 
     /// Size changed (data arrived, or a list opened or closed).
@@ -270,17 +271,14 @@ pub const Popup = struct {
             return;
         }
         const dy = bar_mod.slideToBar(bar_dock.edge(p.shell), 8);
-        s.animate(tag_root, .{ .property = .translation, .to = dy,
-            .duration_ms = 110, .curve = theme.in });
-        s.animate(tag_root, .{ .property = .opacity, .to = .{ 0, 0 },
-            .duration_ms = 110, .curve = theme.in });
+        ui_mod.motion.slideOut(s, tag_root, dy[0], dy[1]);
         s.setInput(&.{});
         if (s.config.keyboard != .none) {
             var cfg = s.config;
             cfg.keyboard = .none;
             s.reconfigure(cfg);
         }
-        p.timer.after(130);
+        p.timer.after(ui_mod.motion.close_delay_ms);
         p.syncSysmon();
         p.shell.invalidateBars();
     }
@@ -314,6 +312,7 @@ pub const Popup = struct {
     /// A bar or output went away.
     pub fn forgetOutput(p: *Popup, o: *Output) void {
         if (p.output != o) return;
+        p.timer.cancel();
         p.hold_timer.cancel();
         p.net_timer.cancel();
         p.clearAvatar();

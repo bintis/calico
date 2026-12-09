@@ -440,8 +440,12 @@ for _, dir in ipairs({
 end
 
 -- Workspace navigation & window movement
+-- on_current_monitor: SUPER + N brings workspace N to the focused monitor.
+-- Without it, a workspace that lives on another output (for example an
+-- HDMI audio splitter that shows up as a screen) takes the focus there,
+-- and nothing changes on the screen you look at.
 for i = 1, 9 do
-    hl.bind("SUPER + " .. i,         hl.dsp.focus({ workspace = i }))
+    hl.bind("SUPER + " .. i,         hl.dsp.focus({ workspace = i, on_current_monitor = true }))
     hl.bind("SUPER + SHIFT + " .. i, hl.dsp.window.move({ workspace = i }))
 end
 hl.bind("SUPER + 0",                hl.dsp.focus({ workspace = "previous" }))

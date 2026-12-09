@@ -14,6 +14,7 @@
 const std = @import("std");
 const linux = std.os.linux;
 const config = @import("config.zig");
+const log_mod = @import("log.zig");
 const i18n = @import("i18n.zig");
 const files = @import("files.zig");
 const loop_mod = @import("loop.zig");
@@ -173,6 +174,8 @@ pub const Live = struct {
     fn startValues(l: *Live) void {
         const s = l.shell;
         const cfg = l.current;
+        log_mod.configure(cfg.advanced.log_enabled, cfg.advanced.log_level, cfg.advanced.log_trace);
+        log_mod.writeLine(.info, "shell", "startup configuration applied");
         _ = i18n.apply(cfg.appearance.language);
         config.reduce_motion = cfg.appearance.reduce_motion;
         config.animations = cfg.appearance.animations;
@@ -220,6 +223,20 @@ pub const Live = struct {
         var text: []const u8 = if (old_text.len == 0) hdr else old_text;
         _ = diffSection(a, &text, "dock", cur.dock, before.dock);
         _ = diffSection(a, &text, "bar", cur.bar, before.bar);
+        if (!cur.bar.layoutEql(&before.bar)) {
+            if (!cur.bar.custom_layout) {
+                text = config.setValue(a, text, "bar", "layout", null) catch text;
+            } else {
+                var lbuf: [1024]u8 = undefined;
+                const dsl = config.Config.Bar.formatLayout(&cur.bar, &lbuf);
+                if (config.quote(a, dsl)) |lit| {
+                    text = config.setValue(a, text, "bar", "layout", lit) catch text;
+                } else |_| {}
+            }
+        }
+        _ = diffSection(a, &text, "desktop", cur.desktop, before.desktop);
+        _ = diffSection(a, &text, "osd", cur.osd, before.osd);
+        _ = diffSection(a, &text, "switcher", cur.switcher, before.switcher);
         _ = diffSection(a, &text, "widgets", cur.widgets, before.widgets);
         if (!optEql(cur.widgets.items, before.widgets.items)) {
             if (cur.widgets.items) |*wl| {
@@ -363,7 +380,9 @@ pub const Live = struct {
         {
             s.invalidateBars();
         }
-        if (old.bar.item_resources != new.bar.item_resources) s.sysmon.syncActive();
+        if (old.bar.hasSlotKind(.resources) != new.bar.hasSlotKind(.resources)) {
+            s.sysmon.syncActive();
+        }
         if (old.resources.show_gpu != new.resources.show_gpu or
             old.resources.show_vram != new.resources.show_vram)
         {
@@ -433,11 +452,22 @@ pub const Live = struct {
             s.invalidateBars();
             if (s.popup.surface) |p| p.invalidate();
         }
+        if (!std.meta.eql(old.advanced, new.advanced)) {
+            log_mod.configure(
+                new.advanced.log_enabled,
+                new.advanced.log_level,
+                new.advanced.log_trace,
+            );
+            log_mod.writeLine(.info, "config", "updated advanced logging settings");
+        }
         // Each [hyprland] change goes to hyprland.lua, also a manual edit of
         // shell.toml. When the settings program wrote the same file first,
         // the text is equal and Hyprland does not evaluate it again.
         if (!std.meta.eql(old.hyprland, new.hyprland))
             l.shell.comp.call(.applyConfig, .{ l.current, false });
+        // Blur regions or compositor blur: every surface sends its blur again.
+        if (old.hyprland.native_blur != new.hyprland.native_blur)
+            for (s.surfaces.items) |sf| sf.invalidate();
         if (!std.meta.eql(old.lock, new.lock)) {
             const lock_ms = if (s.options.lock.lock_after_cli) s.lock.options.lock_after_ms else config.minutesMs(new.lock.lock_after_min);
             const off_ms = if (s.options.lock.screen_off_cli) s.lock.options.screen_off_after_ms else config.minutesMs(new.lock.screen_off_after_min);
@@ -563,6 +593,27 @@ fn diffSection(
             // null removes the key. The value then follows its default.
             if (!std.meta.eql(cv, pv)) {
                 const val: ?[]const u8 = if (cv) |on| (if (on) "true" else "false") else null;
+                txt.* = config.setValue(a, txt.*, sec, fname, val) catch txt.*;
+                dirty = true;
+            }
+        } else if (ftype == ?u24) {
+            if (!std.meta.eql(cv, pv)) {
+                var hbuf: [16]u8 = undefined;
+                const val: ?[]const u8 = if (cv) |hx|
+                    (std.fmt.bufPrint(&hbuf, "\"#{x:0>6}\"", .{hx}) catch null)
+                else
+                    null;
+                txt.* = config.setValue(a, txt.*, sec, fname, val) catch txt.*;
+                dirty = true;
+            }
+        } else if (@typeInfo(ftype) == .@"struct" and @hasField(ftype, "bytes") and
+            @hasDecl(ftype, "slice"))
+        {
+            if (!cv.eql(pv)) {
+                const val: ?[]const u8 = if (cv.len > 0)
+                    (config.quote(a, cv.slice()) catch null)
+                else
+                    null;
                 txt.* = config.setValue(a, txt.*, sec, fname, val) catch txt.*;
                 dirty = true;
             }

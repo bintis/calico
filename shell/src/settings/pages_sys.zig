@@ -263,7 +263,6 @@ pub fn drawCompositor(a: *App, f: *Form) void {
     const caps = caps_gate.caps;
     if (caps.layouts) layoutRows(a, f);
     if (caps.appearance) appearanceRows(a, f);
-    if (caps.outputs_config) outputRows(a, f);
     caps_gate.call("drawExtra", .{ a, f });
 }
 
@@ -458,49 +457,6 @@ fn appearanceRows(a: *App, f: *Form) void {
     if (ai) f.space(24);
 }
 
-fn outputRows(a: *App, f: *Form) void {
-    const ui = f.ui;
-    const hc = a.model.cfg.hyprland;
-    _ = caps_gate.card(f, i18n.t("system.hypr.config"), &.{ .monitor_scale, .monitor_vrr }, 1);
-    const dsub = if (hc.monitors.n > 0) i18n.fmt(
-        ui,
-        "system.hypr.monitor_rules",
-        .{hc.monitors.n},
-    ) else "";
-    _ = widgets.pill(
-        ui,
-        cid(.hypr_open_displays),
-        f.rowR(i18n.t("system.hypr.displays"), dsub, 120),
-        i18n.t("system.hypr.configure"),
-        true,
-    );
-    const info = if (a.primary_mon) |m|
-        ui.fmt("{s} · {d}×{d} @ {d:.0}Hz", .{ m.name, m.width, m.height, m.refreshRate })
-    else
-        "";
-    const ms = findOptF64(&model_mod.mon_scale_choices, hc.monitor_scale);
-    if (keyOn(.monitor_scale)) f.segRow(
-        chb(.mon_scale),
-        i18n.t("system.hypr.mon_scale"),
-        info,
-        &model_mod.mon_scale_labels,
-        ms,
-    );
-    const vrr: ?usize = if (hc.monitor_vrr) |v| @min(v, 2) else null;
-    if (keyOn(.monitor_vrr)) f.segRow(
-        chb(.mon_vrr),
-        i18n.t("system.hypr.vrr"),
-        "",
-        &.{
-            i18n.t("system.common.off"),
-            i18n.t("system.common.on"),
-            i18n.t("system.hypr.vrr_fullscreen"),
-        },
-        vrr,
-    );
-    f.space(24);
-}
-
 fn drawAudioDevs(
     ui: *Ui, f: *Form, items: []const audio_mod.Sink, base: u32,
     on_ico: ui_mod.Icon, off_ico: ui_mod.Icon, empty_lbl: []const u8,
@@ -531,6 +487,46 @@ fn drawAudioDevs(
     }
 }
 
+fn drawOsdGridRow(a: *App, f: *Form) void {
+    const r = f.rowFull(
+        i18n.t("system.sound.osd_pos"),
+        i18n.t("system.sound.osd_pos_sub"),
+        84,
+        0,
+        120,
+    );
+    if (!widgets.visible(f.ui, r.y, r.h)) return;
+    const ui = f.ui;
+    const cur: u8 = @intFromEnum(a.model.cfg.osd.anchor);
+    const box: Rect = .{ .x = r.x + r.w - 108, .y = r.y + 8, .w = 108, .h = 68 };
+    ui.boxEdge(0, box, 8, theme.inner_shadow, theme.outline);
+    const cw: f32 = (box.w - 16) / 3.0;
+    const ch: f32 = (box.h - 14) / 3.0;
+    var i: u8 = 0;
+    while (i < 9) : (i += 1) {
+        const col: f32 = @floatFromInt(i % 3);
+        const row: f32 = @floatFromInt(i / 3);
+        const cell: Rect = .{
+            .x = box.x + 6 + col * (cw + 2),
+            .y = box.y + 5 + row * (ch + 2),
+            .w = cw,
+            .h = ch,
+        };
+        const id = app_mod.id_osd_anchor + i;
+        const on = cur == i;
+        const bg = if (on)
+            theme.alpha(theme.accent, 0.34)
+        else if (ui.hover == id)
+            theme.hover
+        else
+            theme.card_hover;
+        const ed = if (on) theme.accent else theme.outline;
+        ui.boxEdge(0, cell, 4, bg, ed);
+        ui.hit(cell, id);
+        if (on) ui.box(0, ui_mod.centered(cell, 8, 4), 2, theme.accent);
+    }
+}
+
 pub fn drawSound(a: *App, f: *Form) void {
     const ui = f.ui;
     const au = &a.audio;
@@ -539,13 +535,14 @@ pub fn drawSound(a: *App, f: *Form) void {
         cid(.audio_refresh),
         i18n.t("system.common.refresh"),
     );
-    _ = f.card(3 * widgets.row_h);
+    _ = f.card(3 * widgets.row_h + 84);
     const v = sliderVal(a, .audio_out, std.math.clamp(au.volume / 1.5, 0, 1));
     const sub = if (au.known) "" else i18n.t("system.sound.no_pipewire");
     const ov = ui.fmt("{d}%", .{@as(u16, @intFromFloat(@round(v * 150.0)))});
     slRow(a, f, .audio_out, i18n.t("system.sound.out_volume"), sub, v, ov);
     f.toggleRow(cid(.audio_out_mute), i18n.t("system.sound.out_mute"), "", au.muted);
     f.toggleRow(cid(.audio_osd), i18n.t("system.sound.osd"), "", a.model.cfg.sound.osd_enabled);
+    drawOsdGridRow(a, f);
     f.space(24);
 
     f.section(i18n.t("system.sound.out_devices"));

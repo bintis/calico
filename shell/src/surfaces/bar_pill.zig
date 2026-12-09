@@ -17,6 +17,7 @@ const ui_mod = @import("../ui/ui.zig");
 const popup_mod = @import("popup.zig");
 const traybar = @import("traybar.zig");
 const bar_mod = @import("bar.zig");
+const bar_slots = @import("bar_slots.zig");
 const bar_shape = @import("bar_shape.zig");
 
 const Bar = bar_mod.Bar;
@@ -38,14 +39,22 @@ const inner_gap: f32 = 2;
 
 const SegKind = enum(u8) { applet_cluster, plugin };
 
+const SlotItem = struct {
+    slot_idx: u8 = 0,
+    kind: config.AppletKind = .spacer,
+    arg: config.FixedText(32) = .{},
+};
+
 const Segment = struct {
     kind: SegKind = .applet_cluster,
-    applets: [6]Applet = undefined,
-    applet_n: usize = 0,
+    slots: [16]SlotItem = @splat(.{}),
+    slot_n: usize = 0,
     plugin_idx: usize = 0,
     pad_x: f32 = 6,
     content_w: f32 = 0,
     island_w: f32 = 0,
+    accent: bool = false,
+    custom_island: bool = false,
 };
 
 /// Grouping key: consecutive status-cluster items share one Control Capsule;
@@ -80,6 +89,9 @@ fn collectZoneSegments(
 ) usize {
     const sh = b.shell;
     const bar_cfg = sh.config.current.bar;
+    if (bar_cfg.custom_layout) {
+        return collectCustomZoneSegments(ui, b, zone, clock_text, island_h, out);
+    }
     var n: usize = 0;
 
     if (plugins_first) n = appendPluginSegs(ui, b, zone, out, n);
@@ -92,11 +104,11 @@ fn collectZoneSegments(
         if (aw <= 0) continue;
         const grp = islandGroup(a);
         const merge = grp == 8 and last_group == 8 and n > 0 and
-            out[n - 1].kind == .applet_cluster and out[n - 1].applet_n < out[n - 1].applets.len;
+            out[n - 1].kind == .applet_cluster and out[n - 1].slot_n < out[n - 1].slots.len;
         if (merge) {
             const seg = &out[n - 1];
-            seg.applets[seg.applet_n] = a;
-            seg.applet_n += 1;
+            seg.slots[seg.slot_n] = .{ .kind = config.Config.Bar.appletToKind(a) };
+            seg.slot_n += 1;
             seg.content_w += inner_gap + aw;
             seg.island_w = seg.content_w + 2 * seg.pad_x;
         } else if (n < out.len) {
@@ -113,12 +125,12 @@ fn collectZoneSegments(
                 aw + 2 * px;
             var seg: Segment = .{
                 .kind = .applet_cluster,
-                .applet_n = 1,
+                .slot_n = 1,
                 .pad_x = px,
                 .content_w = aw,
                 .island_w = @ceil(iw),
             };
-            seg.applets[0] = a;
+            seg.slots[0] = .{ .kind = config.Config.Bar.appletToKind(a) };
             out[n] = seg;
             n += 1;
         }
@@ -127,6 +139,62 @@ fn collectZoneSegments(
 
     if (!plugins_first) n = appendPluginSegs(ui, b, zone, out, n);
     // Slanted or pointed ends take room. Make each island wider by that room on each side.
+    const style = islandStyle(b);
+    const extra = 2 * bar_shape.inset(style, island_h, (island_h - theme.item_height) / 2);
+    for (out[0..n]) |*seg| seg.island_w += extra;
+    return n;
+}
+
+fn collectCustomZoneSegments(
+    ui: *Ui,
+    b: *const Bar,
+    zone: config.BarZone,
+    clock_text: []const u8,
+    island_h: f32,
+    out: *[16]Segment,
+) usize {
+    const bar_cfg = b.shell.config.current.bar;
+    const lay = bar_cfg.resolvedLayout();
+    var n: usize = 0;
+    for (0..lay.island_count) |ii| {
+        const isl = &lay.islands[ii];
+        if (isl.zone != zone or n >= out.len) continue;
+        var seg: Segment = .{
+            .kind = .applet_cluster,
+            .custom_island = true,
+            .accent = isl.accent,
+        };
+        for (0..lay.slot_count) |si| {
+            const sl = &lay.slots[si];
+            if (sl.island != ii or seg.slot_n >= seg.slots.len) continue;
+            const aw = if (sl.kind == .tray)
+                traybar.measureTight(b)
+            else
+                bar_slots.measureKind(ui, b, sl.kind, sl.arg.slice(), clock_text);
+            if (aw <= 0) continue;
+            if (seg.slot_n > 0) seg.content_w += inner_gap;
+            seg.content_w += aw;
+            seg.slots[seg.slot_n] = .{ .slot_idx = @intCast(si), .kind = sl.kind };
+            seg.slots[seg.slot_n].arg.set(sl.arg.slice());
+            seg.slot_n += 1;
+        }
+        if (seg.slot_n == 0) continue;
+        const first_k = seg.slots[0].kind;
+        const one_icon = seg.slot_n == 1 and (first_k == .launcher or first_k == .power);
+        seg.pad_x = if (seg.slot_n == 1 and first_k == .clock)
+            0
+        else if (one_icon)
+            2
+        else
+            7;
+        const base_w = if (one_icon)
+            @max(island_h, seg.content_w + 4)
+        else
+            seg.content_w + 2 * seg.pad_x;
+        seg.island_w = @ceil(base_w);
+        out[n] = seg;
+        n += 1;
+    }
     const style = islandStyle(b);
     const extra = 2 * bar_shape.inset(style, island_h, (island_h - theme.item_height) / 2);
     for (out[0..n]) |*seg| seg.island_w += extra;
@@ -261,15 +329,19 @@ fn drawZone(ui: *Ui, b: *Bar, segs: []const Segment, x: f32, max_x: f32, row: Ro
     }
 }
 
-fn drawIsland(ui: *Ui, b: *Bar, r: Rect) void {
+fn drawIslandFill(ui: *Ui, b: *Bar, r: Rect, fill: Color) void {
     const style = islandStyle(b);
-    var fill = theme.glass_l2;
-    fill[3] = @max(fill[3], 0.56);
     bar_shape.draw(ui, r, style, fill);
     if (b.island_n < b.islands.len) {
         b.islands[b.island_n] = bar_shape.hitRect(style, r);
         b.island_n += 1;
     }
+}
+
+fn drawIsland(ui: *Ui, b: *Bar, r: Rect) void {
+    var fill = theme.glass_l2;
+    fill[3] = @max(fill[3], 0.56);
+    drawIslandFill(ui, b, r, fill);
 }
 
 fn drawOnePlugin(ui: *Ui, b: *Bar, idx: usize, x: f32, item_y: f32) void {
@@ -313,10 +385,19 @@ fn drawSegment(ui: *Ui, b: *Bar, seg: Segment, x: f32, max_x: f32, row: Row) f32
     const item_y = row.item_y;
     const clock_text = row.clock_text;
     const ir: Rect = .{ .x = @round(x), .y = row.island_y, .w = seg.island_w, .h = row.island_h };
-    // The capsule of the status controls has the accent color (nested look).
-    const status = seg.kind == .applet_cluster and islandGroup(seg.applets[0]) == 8;
-    const hot = row.nest and status;
-    if (row.nest) drawInner(ui, b, ir, hot) else drawIsland(ui, b, ir);
+    const hot = if (seg.custom_island)
+        seg.accent
+    else blk: {
+        const leg = if (seg.slot_n > 0) bar_slots.kindToApplet(seg.slots[0].kind) else null;
+        break :blk row.nest and seg.kind == .applet_cluster and
+            leg != null and islandGroup(leg.?) == 8;
+    };
+    if (row.nest)
+        drawInner(ui, b, ir, hot)
+    else if (hot)
+        drawIslandFill(ui, b, ir, theme.alpha(theme.accent, 0.90))
+    else
+        drawIsland(ui, b, ir);
     const ink: ?Ink = if (hot) Ink.onAccent() else null;
     defer if (ink) |i| i.restore();
     if (seg.kind == .plugin) {
@@ -325,12 +406,19 @@ fn drawSegment(ui: *Ui, b: *Bar, seg: Segment, x: f32, max_x: f32, row: Row) f32
     }
     const start_x = ir.x + @round((ir.w - seg.content_w) * 0.5);
     var cur_x = start_x;
-    for (seg.applets[0..seg.applet_n], 0..) |a, i| {
+    for (seg.slots[0..seg.slot_n], 0..) |sl, i| {
         if (i > 0) cur_x += inner_gap;
-        const w: f32 = if (a == .tray)
+        const w: f32 = if (sl.kind == .tray)
             traybar.drawTight(ui, b, cur_x)
+        else if (seg.custom_island)
+            bar_slots.drawKind(
+                ui, b, sl.slot_idx, sl.kind, sl.arg.slice(),
+                cur_x, item_y, clock_text, ir.x + ir.w,
+            )
+        else if (bar_slots.kindToApplet(sl.kind)) |ap|
+            bar_mod.drawApplet(ui, b, ap, cur_x, item_y, clock_text, ir.x + ir.w)
         else
-            bar_mod.drawApplet(ui, b, a, cur_x, item_y, clock_text, ir.x + ir.w);
+            0;
         cur_x += w;
     }
     return seg.island_w;
@@ -417,7 +505,12 @@ pub fn build(ui: *Ui, b: *Bar, clock_text: []const u8) void {
             4,
             nub.w * 0.5,
         ) else nub.w * 0.5;
-        ui.boxEdge(0, nub, nub_rad, col, theme.rim_l1);
+        if (theme.is_liquid) {
+            ui.drawLiquidChrome(nub, nub_rad, col, .l1, false);
+        } else {
+            ui.blur(nub, nub_rad);
+            ui.boxEdge(0, nub, nub_rad, col, theme.rim_l1);
+        }
         ui.hit(nub, sd_id);
         if (b.island_n < b.islands.len) {
             b.islands[b.island_n] = nub;
@@ -426,7 +519,7 @@ pub fn build(ui: *Ui, b: *Bar, clock_text: []const u8) void {
     }
 
     if (open != .none) if (Page.barItem(open)) |id| {
-        const r = b.anchor(@enumFromInt(id));
+        const r = if (b.active_slot) |as| b.slot_rects[as] else b.anchor(@enumFromInt(id));
         if (r.w > 0 and b.shell.popup.output == b.output) {
             ui.box(0, r, theme.controlRadius(r.h), theme.hover);
         }

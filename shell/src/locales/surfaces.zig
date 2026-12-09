@@ -141,11 +141,13 @@ pub const @"edit.dock_full" = Text{ .en = "Full Width", .zh = "通栏" };
 pub const @"edit.dock_glass" = Text{ .en = "Glass", .zh = "玻璃" };
 pub const @"edit.dock_minimal" = Text{ .en = "Frameless", .zh = "无框" };
 pub const @"edit.dock_pill" = Text{ .en = "Pill", .zh = "胶囊" };
+pub const @"edit.glass_rim" = Text{ .en = "Rim highlight", .zh = "玻璃边缘光" };
 pub const @"edit.left" = Text{ .en = "Left", .zh = "左侧" };
 pub const @"edit.open_settings" = Text{
     .en = "Open Full Settings",
     .zh = "打开完整设置",
 };
+pub const @"edit.osd_anchor" = Text{ .en = "OSD anchor", .zh = "OSD 位置" };
 pub const @"edit.reset" = Text{ .en = "Reset", .zh = "重置" };
 pub const @"edit.right" = Text{ .en = "Right", .zh = "右侧" };
 pub const @"edit.shape_pill" = Text{ .en = "Oval", .zh = "椭圆形" };
@@ -157,14 +159,79 @@ pub const @"edit.shape_style" = Text{
 };
 pub const @"edit.show_bar" = Text{ .en = "Show Status Bar", .zh = "显示状态栏" };
 pub const @"edit.show_dock" = Text{ .en = "Show Dock", .zh = "显示程序坞 (Dock)" };
+pub const @"edit.sub_dock" = Text{ .en = "Sizes & OSD", .zh = "尺寸与 OSD" };
+pub const @"edit.sub_glass" = Text{ .en = "Glass", .zh = "毛玻璃" };
+pub const @"edit.sub_motion" = Text{ .en = "Look & Motion", .zh = "样式与动画" };
+pub const @"edit.sub_theme" = Text{ .en = "Theme & Colors", .zh = "主题配色" };
 pub const @"edit.tab_appearance" = Text{ .en = "Appearance", .zh = "外观" };
 pub const @"edit.tab_arrange" = Text{ .en = "Layout", .zh = "排列" };
+pub const @"edit.tab_bar" = Text{ .en = "Bar", .zh = "顶栏" };
 pub const @"edit.tab_widgets" = Text{ .en = "+ Widgets", .zh = "+ 小组件" };
+
+// ---- guide -----------------------------------------------------------------
+
+pub const @"guide.btn_close" = Text{ .en = "Close", .zh = "暂不显示" };
+pub const @"guide.btn_dont_show" = Text{ .en = "Don't show again", .zh = "不再显示" };
+pub const @"guide.btn_settings" = Text{ .en = "Open Settings", .zh = "打开设置" };
+pub const @"guide.btn_studio" = Text{ .en = "Desktop Studio", .zh = "桌面工坊" };
+pub const @"guide.card_clip" = Text{ .en = "Clipboard History", .zh = "剪贴板历史" };
+pub const @"guide.card_clip_sub" = Text{ .en = "Browse copied items & images", .zh = "查看与粘贴剪贴板历史" };
+pub const @"guide.card_close" = Text{ .en = "Close Window", .zh = "关闭窗口" };
+pub const @"guide.card_close_sub" = Text{ .en = "Close the active window", .zh = "关闭当前聚焦窗口" };
+pub const @"guide.card_edit" = Text{ .en = "Desktop Studio", .zh = "桌面编辑模式" };
+pub const @"guide.card_edit_sub" = Text{
+    .en = "Live edit bar, theme & widgets",
+    .zh = "实时编辑顶栏、外观与组件",
+};
+pub const @"guide.card_launcher" = Text{ .en = "App Launcher", .zh = "应用启动器" };
+pub const @"guide.card_launcher_sub" = Text{
+    .en = "Search apps, files & calculator",
+    .zh = "搜索应用、图标与计算器",
+};
+pub const @"guide.card_overview" = Text{ .en = "Layout / Overview", .zh = "窗口总览 / 排布" };
+pub const @"guide.card_overview_sub" = Text{
+    .en = "Toggle scroll or tile overview",
+    .zh = "切换滚动平铺或视图总览",
+};
+pub const @"guide.card_settings" = Text{ .en = "Calico Settings", .zh = "系统设置" };
+pub const @"guide.card_settings_sub" = Text{
+    .en = "Configure shell, IME & monitors",
+    .zh = "打开设置中心配置全部选项",
+};
+pub const @"guide.card_switcher" = Text{ .en = "Window Switcher", .zh = "窗口切换 (Alt+Tab)" };
+pub const @"guide.card_switcher_sub" = Text{
+    .en = "Preview and switch open windows",
+    .zh = "3D / Niri / Umbriel 风格切换",
+};
+pub const @"guide.card_term" = Text{ .en = "Terminal", .zh = "打开终端" };
+pub const @"guide.card_term_sub" = Text{
+    .en = "Launch your terminal emulator",
+    .zh = "点击可直接启动终端程序",
+};
+pub const @"guide.pre_beside" = Text{ .en = "Beside Dock", .zh = "Dock 并排风" };
+pub const @"guide.pre_nested" = Text{ .en = "Nested Glass", .zh = "嵌套毛玻璃" };
+pub const @"guide.pre_niri" = Text{ .en = "Niri Bento", .zh = "Niri 分岛流" };
+pub const @"guide.pre_umbriel" = Text{ .en = "Umbriel Minimal", .zh = "Umbriel 极简" };
+pub const @"guide.presets_hdr" = Text{
+    .en = "Quick Style & Layout Presets (Live)",
+    .zh = "风格预设与布局组合（点击即时切换）",
+};
+pub const @"guide.press_key" = Text{ .en = "Press key...", .zh = "请按下按键..." };
+pub const @"guide.reset_keys" = Text{ .en = "Reset shortcuts", .zh = "恢复默认键位" };
+pub const @"guide.subtitle" = Text{
+    .en = "Click a card to launch, or click the key badge to customize shortcut",
+    .zh = "点击卡片即可启动对应功能 · 点击右侧键位标签可自定义按键 · 可在设置「高级」中重新打开",
+};
+pub const @"guide.title" = Text{
+    .en = "Welcome to Calico Desktop",
+    .zh = "欢迎使用 Calico 桌面指南",
+};
 pub const @"edit.theme" = Text{ .en = "Theme", .zh = "外观主题" };
 pub const @"edit.theme_auto" = Text{ .en = "Auto", .zh = "自动" };
 pub const @"edit.theme_black" = Text{ .en = "Pure Black", .zh = "纯黑" };
 pub const @"edit.theme_custom" = Text{ .en = "Custom", .zh = "自定义" };
 pub const @"edit.theme_glass" = Text{ .en = "Transparent", .zh = "透明" };
+pub const @"edit.theme_liquid" = Text{ .en = "Liquid Glass", .zh = "液态玻璃" };
 pub const @"edit.theme_light" = Text{ .en = "Light", .zh = "浅色" };
 pub const @"edit.title" = Text{ .en = "Desktop Studio", .zh = "桌面工坊" };
 pub const @"edit.top" = Text{ .en = "Top", .zh = "顶部" };

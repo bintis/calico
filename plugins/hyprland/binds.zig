@@ -37,11 +37,15 @@ pub const Bind = struct {
 };
 
 /// One change in the user shortcut file. action null: the combo is unbound only.
+/// disabled true: temporarily commented out so the user can re-enable it.
 pub const Entry = struct {
     combo: []const u8,
     action: ?[]const u8 = null,
     opts: []const u8 = "",
+    disabled: bool = false,
 };
+
+pub const disabled_marker = "-- disabled:";
 
 pub const ReadFn = *const fn (a: Allocator, path: []const u8) ?[]const u8;
 
@@ -80,15 +84,54 @@ pub fn load(a: Allocator, root: []const u8, env: Env) Set {
 }
 
 /// The entries of a user shortcut file, in file order. Includes are ignored.
+/// Commented "-- disabled:" entries are recovered with disabled = true.
 pub fn parseEntries(a: Allocator, body: []const u8) Error![]Entry {
     var set: Set = .{};
     var list: std.ArrayList(Entry) = .empty;
-    var r: Reader = .{ .a = a, .env = .{}, .set = &set, .entries = &list, .no_include = true };
-    try set.files.append(a, "");
+    try parseChunk(a, &set, &list, body);
+    // Recover commented-out disabled entries ("-- disabled:" markers).
+    var lines = std.mem.splitScalar(u8, body, '\n');
+    var next_disabled = false;
+    while (lines.next()) |raw_line| {
+        const line = std.mem.trim(u8, raw_line, " \t\r");
+        if (line.len == 0) continue;
+        if (std.mem.eql(u8, line, disabled_marker)) {
+            next_disabled = true;
+            continue;
+        }
+        if (std.mem.startsWith(u8, line, disabled_marker ++ " ")) {
+            next_disabled = false;
+            const tail = std.mem.trimStart(u8, line[disabled_marker.len + 1 ..], " \t");
+            var sub_set: Set = .{};
+            var sub: std.ArrayList(Entry) = .empty;
+            try parseChunk(a, &sub_set, &sub, tail);
+            for (sub.items) |*ce| {
+                ce.disabled = true;
+                try note(a, &list, ce.*);
+            }
+            continue;
+        }
+        if (std.mem.startsWith(u8, line, "--")) continue;
+        if (next_disabled) {
+            next_disabled = false;
+            var sub_set: Set = .{};
+            var sub: std.ArrayList(Entry) = .empty;
+            try parseChunk(a, &sub_set, &sub, line);
+            for (sub.items) |*ce| {
+                ce.disabled = true;
+                try note(a, &list, ce.*);
+            }
+        }
+    }
+    return list.items;
+}
+
+fn parseChunk(a: Allocator, set: *Set, list: *std.ArrayList(Entry), body: []const u8) Error!void {
+    var r: Reader = .{ .a = a, .env = .{}, .set = set, .entries = list, .no_include = true };
+    if (set.files.items.len == 0) try set.files.append(a, "");
     const toks = try tokenize(a, body);
     const src: Src = .{ .text = body, .toks = toks, .file = 0 };
     try r.run(&src, 0, toks.len - 1);
-    return list.items;
 }
 
 // ---- lexer
@@ -567,6 +610,9 @@ fn note(a: Allocator, list: *std.ArrayList(Entry), e: Entry) Error!void {
         if (e.action != null) {
             old.action = e.action;
             old.opts = e.opts;
+            old.disabled = e.disabled;
+        } else if (e.disabled) {
+            old.disabled = true;
         }
         return;
     }
@@ -809,7 +855,7 @@ pub fn conflictCount(set: *const Set) usize {
 
 // ---- user entries
 
-fn findEntry(list: []const Entry, combo: []const u8) ?usize {
+pub fn findEntry(list: []const Entry, combo: []const u8) ?usize {
     for (list, 0..) |e, i| if (std.ascii.eqlIgnoreCase(e.combo, combo)) return i;
     return null;
 }
@@ -873,8 +919,12 @@ pub fn renderUser(w: *std.Io.Writer, entries: []const Entry) !void {
     try w.writeAll("-- Calico shortcuts. The Shortcuts page of calico-shell settings\n" ++
         "-- writes this file. Each entry unbinds a combo, then binds the new action.\n");
     for (entries) |e| {
+        if (e.disabled and e.action == null) try w.writeAll(disabled_marker ++ "\n");
         try writeUnbind(w, e.combo);
-        if (e.action) |act| try writeBind(w, e.combo, act, e.opts);
+        if (e.action) |act| {
+            if (e.disabled) try w.writeAll(disabled_marker ++ " ");
+            try writeBind(w, e.combo, act, e.opts);
+        }
     }
 }
 
@@ -1113,4 +1163,28 @@ test "ensureUserFile creates empty binds.lua and preserves existing edits" {
     try std.testing.expect(files.writeAtomic(p, "-- custom\n"));
     try std.testing.expect(ensureUserFile(gpa, home));
     try std.testing.expectEqualStrings("-- custom\n", files.read(a, p, 4096).?);
+}
+
+test "disabled user and base shortcut entries round trip via comments" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var list = try setEntry(a, &.{}, .{ .combo = "SUPER + Q", .disabled = true });
+    list = try setEntry(a, list, .{
+        .combo = "SUPER + T",
+        .action = "hl.dsp.exec_cmd(\"foot\")",
+        .disabled = true,
+    });
+    list = try setEntry(a, list, .{ .combo = "SUPER + K" });
+    var aw: std.Io.Writer.Allocating = .init(a);
+    try renderUser(&aw.writer, list);
+    const txt = aw.written();
+    try std.testing.expect(std.mem.indexOf(u8, txt, "-- disabled:\npcall(hl.unbind") != null);
+    try std.testing.expect(std.mem.indexOf(u8, txt, "-- disabled: pcall(function()") != null);
+    const back = try parseEntries(a, txt);
+    try std.testing.expectEqual(@as(usize, 3), back.len);
+    try std.testing.expect(back[0].disabled and back[0].action == null);
+    try std.testing.expect(back[1].disabled);
+    try std.testing.expectEqualStrings("hl.dsp.exec_cmd(\"foot\")", back[1].action.?);
+    try std.testing.expect(!back[2].disabled and back[2].action == null);
 }

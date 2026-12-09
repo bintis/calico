@@ -310,12 +310,12 @@ pub const Lock = struct {
         sc.busy = false;
         sc.pointer_origin = null;
         sc.tiles = .{};
-        if (sc.veil_active) l.intro_timer.after(300);
+        if (sc.veil_active) l.intro_timer.after(220);
         if (sc.veil_active) s.animateAfterBuild(view.tag_intro, .{
             .property = .opacity,
             .from = .{ 1, 1 },
             .to = .{ 0, 0 },
-            .duration_ms = 240,
+            .duration_ms = 200,
             .curve = theme.out,
         });
         // A new output while locked: the images were freed after the upload.
@@ -472,13 +472,13 @@ pub const Lock = struct {
             const out_to: [2]f32 = if (to_auth) .{ 0, -24 } else .{ 0, 16 };
             const veil_from: f32 = if (to_auth) 0 else 1;
             l.leaving = true;
-            l.leave_timer.after(if (to_auth) 340 else 400);
-            fade(s, in_tag, 0, 1, 320, theme.snappy);
+            l.leave_timer.after(220);
+            fade(s, in_tag, 0, 1, 200, theme.snappy);
             s.animateAfterBuild(in_tag, .{
                 .property = .translation,
                 .from = in_from,
                 .to = .{ 0, 0 },
-                .duration_ms = 320,
+                .duration_ms = 200,
                 .curve = theme.snappy,
             });
             fade(s, out_tag, 1, 0, 200, theme.in);
@@ -489,7 +489,7 @@ pub const Lock = struct {
                 .duration_ms = 200,
                 .curve = theme.in,
             });
-            fade(s, view.tag_veil, veil_from, 1 - veil_from, 320, theme.out);
+            fade(s, view.tag_veil, veil_from, 1 - veil_from, 200, theme.out);
         }
         s.invalidate();
     }
@@ -634,17 +634,17 @@ pub const Lock = struct {
                     const tag = if (l.stage == .auth) view.tag_auth else view.tag_idle;
                     const curve = theme.in;
                     // The view uses the tag only during a fade (no idle layer).
-                    fade(s, tag, 1, 0, 220, curve);
+                    fade(s, tag, 1, 0, 200, curve);
                     s.animateAfterBuild(tag, .{
                         .property = .translation,
                         .from = .{ 0, 0 },
                         .to = .{ 0, -12 },
-                        .duration_ms = 220,
+                        .duration_ms = 200,
                         .curve = curve,
                     });
                 }
                 l.invalidateCard();
-                l.unlock_timer.after(230);
+                l.unlock_timer.after(210);
             },
             else => {},
         }

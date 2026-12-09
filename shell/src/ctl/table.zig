@@ -35,9 +35,9 @@ pub const settings_pages = [_][]const u8{
     "appearance", "bar",        "dock",          "launcher",   "desktop",   "displays",
     "center",     "compositor", "hyprland",      "workspaces", "shortcuts", "ime",
     "sound",      "network",    "notifications", "lock",       "resources", "plugins",
-    "about",      "rules",      "window_rules",
+    "advanced",   "about",      "rules",         "window_rules",
 };
-pub const theme_modes = [_][]const u8{ "dark", "light", "auto", "glass", "custom" };
+pub const theme_modes = [_][]const u8{ "dark", "light", "auto", "glass", "liquid", "custom" };
 pub const accents = [_][]const u8{
     "sand", "blue", "indigo", "purple", "cyan", "emerald", "amber", "rose",
 };
@@ -62,6 +62,25 @@ pub const namespaces = [_]Namespace{
             .{ .name = "reset", .help = "Clear the frame time samples." },
         },
     },
+    .{ .name = "guide", .summary = "Control the onboarding & shortcuts HUD.", .commands = &.{
+        .{ .name = "state", .help = "Print onboarding HUD state." },
+        .{ .name = "open", .help = "Open the interactive guide HUD." },
+        .{ .name = "close", .help = "Close the guide HUD." },
+        .{ .name = "toggle", .help = "Toggle the guide HUD." },
+    } },
+    .{ .name = "log", .summary = "Control runtime file logging ($XDG_STATE_HOME).", .commands = &.{
+        .{ .name = "state", .help = "Print logging state and file path." },
+        .{ .name = "on", .help = "Enable debug log file output." },
+        .{ .name = "off", .help = "Disable debug log file output." },
+        .{
+            .name = "level",
+            .args = "LEVEL",
+            .help = "Set log level.",
+            .values = &.{ "err", "warn", "info", "debug" },
+        },
+        .{ .name = "clear", .help = "Truncate the log file." },
+        .{ .name = "path", .help = "Print the log file path." },
+    } },
     .{
         .name = "anim",
         .summary = "Control the animations. Without a command: start the test animation.",

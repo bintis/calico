@@ -133,12 +133,16 @@ pub fn computeLayout(
 }
 
 fn drawCapsuleShell(ui: *Ui, r: Rect, radius: f32) void {
-    ui.blur(r, radius);
     var fill = theme.glass_l2;
     // Keep alpha opaque enough for crisp candidate legibility over busy code/webpages
     // and well above Hyprland's calico-ime ignore_alpha (0.25).
     const min_a: f32 = if (theme.is_light) 0.86 else 0.80;
     fill[3] = @max(fill[3], min_a);
+    if (theme.is_liquid) {
+        ui.drawLiquidChrome(r, radius, fill, .l2, true);
+        return;
+    }
+    ui.blur(r, radius);
     ui.shadow(r, radius, theme.drop_shadow, 18, 6);
     ui.box(0, r, radius, fill);
     ui.ring(r, radius, 1, &.{
@@ -181,8 +185,8 @@ pub fn drawHeaderSep(ui: *Ui, panel: Rect, lay: Layout) void {
 }
 
 pub fn drawSelection(ui: *Ui, tag: u32, r: Rect, glide: bool) void {
-    const ease: ?zui.Ease = if (glide and !config_mod.reduce_motion)
-        .{ .duration_ms = 160, .curve = theme.snappy }
+    const ease: ?zui.Ease = if (glide and config_mod.animOn())
+        .{ .duration_ms = theme.t_anim_ms, .curve = theme.snappy }
     else
         null;
     const rad = itemRadius(r.h);

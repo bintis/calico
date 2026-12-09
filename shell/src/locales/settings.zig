@@ -70,6 +70,15 @@ pub const @"app.pick_wall_dir" = Text{
     .en = "Select the wallpaper folder",
     .zh = "选择壁纸目录",
 };
+pub const @"app.search" = Text{ .en = "Search settings", .zh = "搜索设置" };
+pub const @"app.search_empty" = Text{
+    .en = "No matching settings or shortcuts",
+    .zh = "未找到匹配的设置项或快捷键",
+};
+pub const @"app.search_hint" = Text{
+    .en = "Search pages, options, or shortcuts (Ctrl+F)",
+    .zh = "搜索页面、设置项或快捷键 (Ctrl+F)",
+};
 pub const @"app.shell_no_answer" = Text{
     .en = "The shell did not answer",
     .zh = "外壳没有回答",
@@ -141,6 +150,7 @@ pub const @"model.sec_8" = Text{ .en = "8 s", .zh = "8 秒" };
 
 // ---- page
 pub const @"page.about" = Text{ .en = "About", .zh = "关于" };
+pub const @"page.advanced" = Text{ .en = "Advanced", .zh = "高级" };
 pub const @"page.appearance" = Text{ .en = "Appearance", .zh = "外观" };
 pub const @"page.bar" = Text{ .en = "Bar", .zh = "顶栏" };
 pub const @"page.center" = Text{ .en = "Dashboard", .zh = "仪表盘" };
@@ -208,6 +218,14 @@ pub const @"appearance.motion" = Text{
     .en = "Animation and switching",
     .zh = "动画与切换",
 };
+pub const @"appearance.native_blur" = Text{
+    .en = "Compositor-managed blur",
+    .zh = "由合成器接管模糊",
+};
+pub const @"appearance.native_blur_sub" = Text{
+    .en = "The compositor blurs the bar, Dock and popups by pixel: smooth round corners",
+    .zh = "顶栏、程序坞与弹窗的背景模糊交给合成器逐像素处理，圆角更平滑",
+};
 pub const @"appearance.noise" = Text{ .en = "Noise", .zh = "噪点" };
 pub const @"appearance.opacity" = Text{ .en = "Opacity", .zh = "不透明度" };
 pub const @"appearance.open" = Text{ .en = "Open", .zh = "打开" };
@@ -241,6 +259,14 @@ pub const @"appearance.sw_coverflow" = Text{
     .en = "Cover Flow",
     .zh = "Cover Flow",
 };
+pub const @"appearance.sw_niri" = Text{
+    .en = "Niri",
+    .zh = "Niri",
+};
+pub const @"appearance.sw_umbriel" = Text{
+    .en = "Umbriel",
+    .zh = "Umbriel",
+};
 pub const @"appearance.sw_waterfall" = Text{
     .en = "3D waterfall",
     .zh = "3D 瀑布流",
@@ -252,6 +278,7 @@ pub const @"appearance.switcher" = Text{
 pub const @"appearance.theme" = Text{ .en = "Theme", .zh = "主题" };
 pub const @"appearance.theme_custom" = Text{ .en = "Custom", .zh = "自定义" };
 pub const @"appearance.theme_glass" = Text{ .en = "Glass", .zh = "毛玻璃" };
+pub const @"appearance.theme_liquid" = Text{ .en = "Liquid Glass", .zh = "液态玻璃" };
 pub const @"appearance.tint" = Text{ .en = "Wallpaper tint", .zh = "壁纸着色" };
 pub const @"appearance.user" = Text{ .en = "User", .zh = "用户" };
 pub const @"appearance.vibrancy" = Text{ .en = "Vibrancy", .zh = "鲜艳度" };
@@ -261,6 +288,8 @@ pub const @"appearance.wallpaper_colors" = Text{
 };
 
 // ---- bar
+pub const @"bar.accent_fill" = Text{ .en = "Accent", .zh = "强调色" };
+pub const @"bar.add_island" = Text{ .en = "Add island", .zh = "添加分岛" };
 pub const @"bar.applet_apps" = Text{ .en = "Running apps", .zh = "运行中应用" };
 pub const @"bar.applet_clock" = Text{ .en = "Clock and center", .zh = "时钟与中心" };
 pub const @"bar.applet_ime" = Text{ .en = "Input method", .zh = "输入法" };
@@ -268,15 +297,30 @@ pub const @"bar.applet_launcher" = Text{ .en = "Launcher", .zh = "启动器" };
 pub const @"bar.applet_media" = Text{ .en = "Media", .zh = "媒体" };
 pub const @"bar.applet_network" = Text{ .en = "Network", .zh = "网络" };
 pub const @"bar.applet_notifications" = Text{ .en = "Notifications", .zh = "通知" };
+pub const @"bar.applet_plugin" = Text{ .en = "Plugin", .zh = "插件" };
 pub const @"bar.applet_power" = Text{ .en = "Power", .zh = "电源" };
 pub const @"bar.applet_resources" = Text{
     .en = "System resources",
     .zh = "系统资源",
 };
+pub const @"bar.applet_separator" = Text{ .en = "Separator", .zh = "分隔线" };
+pub const @"bar.applet_show_desktop" = Text{ .en = "Show desktop", .zh = "显示桌面" };
+pub const @"bar.applet_spacer" = Text{ .en = "Spacer", .zh = "空白间隔" };
 pub const @"bar.applet_tiling" = Text{ .en = "Window layout", .zh = "窗口排布" };
 pub const @"bar.applet_tray" = Text{ .en = "System tray", .zh = "系统托盘" };
 pub const @"bar.applet_volume" = Text{ .en = "Sound", .zh = "声音" };
 pub const @"bar.applet_workspaces" = Text{ .en = "Workspaces", .zh = "工作区" };
+pub const @"bar.custom_mode" = Text{ .en = "Layout mode", .zh = "布局模式" };
+pub const @"bar.free_islands" = Text{
+    .en = "Free islands (multi-instance)",
+    .zh = "自由分岛（多实例）",
+};
+pub const @"bar.island_n" = Text{ .en = "Island #{d}", .zh = "分岛 #{d}" };
+pub const @"bar.preset_zones" = Text{ .en = "Standard zones", .zh = "标准分区" };
+pub const @"bar.target_island" = Text{
+    .en = "Add component to Island #{d}",
+    .zh = "添加组件到分岛 #{d}",
+};
 pub const @"bar.capsule" = Text{ .en = "Main capsule", .zh = "主胶囊" };
 pub const @"bar.capsule_mode" = Text{ .en = "Display mode", .zh = "显示模式" };
 pub const @"bar.capsule_order" = Text{
@@ -643,3 +687,66 @@ pub const @"display.vrr_fullscreen" = Text{
 };
 pub const @"display.vrr_off" = Text{ .en = "Off (0)", .zh = "关闭 (0)" };
 pub const @"display.vrr_on" = Text{ .en = "On (1)", .zh = "开启 (1)" };
+
+// ---- advanced
+pub const @"advanced.cfg_reload" = Text{
+    .en = "Reload configuration",
+    .zh = "重新加载配置",
+};
+pub const @"advanced.cfg_reload_sub" = Text{
+    .en = "Re-read shell.toml immediately",
+    .zh = "立即重新读取并应用 shell.toml",
+};
+pub const @"advanced.clear_log" = Text{ .en = "Clear log", .zh = "清空日志" };
+pub const @"advanced.guide_on_start" = Text{
+    .en = "Show onboarding HUD at startup",
+    .zh = "启动时显示新手引导与键位提示",
+};
+pub const @"advanced.guide_on_start_sub" = Text{
+    .en = "Display compositor shortcuts & quick launch panel when starting",
+    .zh = "未点击不再显示前，每次启动显示当前合成器键位与预设引导",
+};
+pub const @"advanced.guide_open" = Text{
+    .en = "Onboarding & Keybindings HUD",
+    .zh = "新手引导与快捷键面板",
+};
+pub const @"advanced.guide_open_btn" = Text{ .en = "Open HUD", .zh = "打开面板" };
+pub const @"advanced.guide_open_sub" = Text{
+    .en = "Open the interactive compositor guide and style preset HUD now",
+    .zh = "立即打开交互式新手引导、快捷启动与预设切换面板",
+};
+pub const @"advanced.log_enabled" = Text{
+    .en = "Enable runtime debug logging",
+    .zh = "启用运行时调试日志",
+};
+pub const @"advanced.log_enabled_sub" = Text{
+    .en = "Write live logs to $XDG_STATE_HOME/calico-shell/calico-shell.log",
+    .zh = "将实时运行日志写入 ~/.local/state/calico-shell/calico-shell.log",
+};
+pub const @"advanced.log_level" = Text{ .en = "Log verbosity", .zh = "日志级别" };
+pub const @"advanced.log_path" = Text{ .en = "Log file path", .zh = "日志文件路径" };
+pub const @"advanced.log_section" = Text{
+    .en = "Runtime Debug Logging",
+    .zh = "调试与日志输出",
+};
+pub const @"advanced.log_trace" = Text{
+    .en = "Mirror logs to stderr (--trace / journal)",
+    .zh = "同步输出到标准错误输出 (stderr / journal)",
+};
+pub const @"advanced.log_trace_sub" = Text{
+    .en = "Also print formatted log lines to stderr",
+    .zh = "同时将格式化日志打印到 stderr 便于终端查看",
+};
+pub const @"advanced.lvl_debug" = Text{ .en = "Debug", .zh = "调试" };
+pub const @"advanced.lvl_err" = Text{ .en = "Error", .zh = "错误" };
+pub const @"advanced.lvl_info" = Text{ .en = "Info", .zh = "信息" };
+pub const @"advanced.lvl_warn" = Text{ .en = "Warn", .zh = "警告" };
+pub const @"advanced.onboarding_section" = Text{
+    .en = "Onboarding Guide",
+    .zh = "新手引导",
+};
+pub const @"advanced.open_log" = Text{ .en = "Open log", .zh = "打开日志" };
+pub const @"advanced.tools_section" = Text{
+    .en = "Diagnostics & Memory",
+    .zh = "诊断与内存",
+};

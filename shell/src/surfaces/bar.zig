@@ -31,6 +31,7 @@ const plugin_window = @import("plugin_window.zig");
 const bar_pill = @import("bar_pill.zig");
 const bar_dock = @import("bar_dock.zig");
 const bar_beside = @import("bar_beside.zig");
+const bar_slots = @import("bar_slots.zig");
 
 const Surface = surface_mod.Surface;
 const Ui = ui_mod.Ui;
@@ -178,6 +179,12 @@ pub const Bar = struct {
     zoom_id: u32 = 0,
     /// Beside the Dock: the width of each panel in the last build. 0: not drawn.
     panel_w: [32]f32 = @splat(0),
+    /// Per-slot anchors & metadata for custom multi-instance bar layouts.
+    slot_rects: [config.max_slots]Rect = @splat(.{}),
+    slot_kinds: [config.max_slots]config.AppletKind = @splat(.spacer),
+    slot_args: [config.max_slots]config.FixedText(32) = @splat(.{}),
+    cur_slot_idx: ?u8 = null,
+    active_slot: ?u8 = null,
     /// Beside the Dock: the time of the last build, for the width of the panels.
     ease_ns: u64 = 0,
 
@@ -207,6 +214,8 @@ pub const Bar = struct {
             .height = if (vert) 0 else thick,
             .exclusive = if (at.band > 0) 0 else @intCast(h),
         }, .{ .context = b, .build = build, .event = event });
+        const slide = slideToBar(at.edge, 8);
+        ui_mod.motion.slideIn(b.surface, tag_bar_root, slide[0], slide[1]);
         maybeFetchWeather(shell);
         return b;
     }
@@ -221,6 +230,17 @@ pub const Bar = struct {
     pub fn anchor(b: *const Bar, id: Id) Rect {
         const i = @intFromEnum(id);
         return if (i < b.anchors.len) b.anchors[i] else .{};
+    }
+
+    pub fn hitId(b: *const Bar, id: Id) u32 {
+        return if (b.cur_slot_idx) |si| id_slot_base + si else @intFromEnum(id);
+    }
+
+    pub fn recordSlot(b: *Bar, id: Id, r: Rect) void {
+        b.anchors[@intFromEnum(id)] = r;
+        if (b.cur_slot_idx) |si| {
+            if (si < b.slot_rects.len) b.slot_rects[si] = r;
+        }
     }
 
     /// Output-local screen rectangle of the bar running-app slot for `cl`
@@ -612,12 +632,12 @@ pub fn measureApplet(ui: *Ui, b: *const Bar, a: Applet, clock_text: []const u8) 
     };
 }
 
-fn iconSlot(ui: *Ui, b: *Bar, id: Id, x: f32, y: f32, icon: ui_mod.Icon, color: zui.Color) f32 {
+fn iconSlot(ui: *Ui, b: *Bar, id: Id, x: f32, y: f32, icon: ui_mod.Icon, col: zui.Color) f32 {
     const r: Rect = .{ .x = x, .y = y, .w = 32, .h = theme.item_height };
     const rad = theme.controlRadius(r.h);
-    _ = ui.button(@intFromEnum(id), r, rad);
-    ui.icon(ui_mod.centered(r, 18, 18), icon, color);
-    b.anchors[@intFromEnum(id)] = r;
+    _ = ui.button(b.hitId(id), r, rad);
+    ui.icon(ui_mod.centered(r, 18, 18), icon, col);
+    b.recordSlot(id, r);
     return 32;
 }
 
@@ -671,9 +691,9 @@ pub fn drawApplet(
             const w = capsuleWidthFromSlots(b.center_avail, slots[0..n]);
             const pill: Rect = .{ .x = @round(x), .y = item_y, .w = w, .h = theme.item_height };
             b.pill = pill;
-            b.anchors[@intFromEnum(Id.clock)] = pill;
+            b.recordSlot(.clock, pill);
             const pill_rad = theme.controlRadius(pill.h);
-            b.hover = ui.button(@intFromEnum(Id.clock), pill, pill_rad);
+            b.hover = ui.button(b.hitId(.clock), pill, pill_rad);
             if (open == .center) ui.box(0, pill, pill_rad, theme.hover);
             var sx = pill.x + theme.item_padding;
             const end_limit = pill.x + pill.w - theme.item_padding;
@@ -712,13 +732,13 @@ pub fn drawApplet(
             const title = sh.media.title();
             const mw = mediaTextW(ui, title) + 36;
             const r: Rect = .{ .x = x, .y = item_y, .w = mw, .h = theme.item_height };
-            _ = ui.button(@intFromEnum(Id.media), r, theme.r_s);
+            _ = ui.button(b.hitId(.media), r, theme.r_s);
             const ir: Rect = .{ .x = r.x + 7, .y = r.y + (r.h - 18) / 2, .w = 18, .h = 18 };
             const ic: ui_mod.Icon = if (sh.media.playing()) .music else .pause;
             ui.icon(ir, ic, theme.text_primary);
             const mr: Rect = .{ .x = r.x + 30, .y = r.y, .w = mw - 36, .h = r.h };
             ui.fitted(mr, title, theme.body, theme.text_secondary, .regular, .start);
-            b.anchors[@intFromEnum(Id.media)] = r;
+            b.recordSlot(.media, r);
             return mw;
         },
         .tray => {
@@ -730,7 +750,7 @@ pub fn drawApplet(
             const st = readSysStats(sh);
             const rw = measureResources(sh);
             const r: Rect = .{ .x = x, .y = item_y, .w = rw, .h = theme.item_height };
-            _ = ui.button(@intFromEnum(Id.resources), r, theme.r_s);
+            _ = ui.button(b.hitId(.resources), r, theme.r_s);
             var sx = r.x + res_pad_x;
             const bars = sh.config.current.resources.usage_bars;
             drawResourceSeg(ui, sx, r.y, .cpu, st.cpu_pct, bars);
@@ -740,17 +760,18 @@ pub fn drawApplet(
                 sx += res_seg_w + res_seg_gap;
                 drawResourceSeg(ui, sx, r.y, .monitor, gp, bars);
             }
-            b.anchors[@intFromEnum(Id.resources)] = r;
+            b.recordSlot(.resources, r);
             return rw;
         },
         .ime => {
             const badge = sh.kimpanel.shortBadge();
-            const iw = @max(@as(f32, 30), @ceil(ui.textWidth(badge, theme.caption, .bold)) + 14);
+            const tw = @ceil(ui.textWidth(badge, theme.caption, .bold));
+            const iw = @max(@as(f32, 30), tw + 14);
             const r: Rect = .{ .x = x, .y = item_y, .w = iw, .h = theme.item_height };
             const rad = theme.controlRadius(r.h);
-            _ = ui.button(@intFromEnum(Id.ime), r, rad);
+            _ = ui.button(b.hitId(.ime), r, rad);
             ui.label(r, badge, theme.caption, theme.text_primary, .bold, .center);
-            b.anchors[@intFromEnum(Id.ime)] = r;
+            b.recordSlot(.ime, r);
             return iw;
         },
         .tiling => {
@@ -799,6 +820,7 @@ pub fn drawApplet(
 }
 
 pub const id_plugin_base: u32 = 0x500;
+pub const id_slot_base: u32 = 0x1000;
 
 pub fn pluginIcon(name: []const u8) ui_mod.Icon {
     return std.meta.stringToEnum(ui_mod.Icon, name) orelse .sparkle;
@@ -919,17 +941,23 @@ fn drawPluginZone(
     return x;
 }
 
+const tag_bar_root = ui_mod.tag("bar.root", 0);
+
 fn build(context: *anyopaque, ui: *Ui) void {
     const b = barOf(context);
     const sh = b.shell;
+    ui.push(tag_bar_root, .{});
+    defer ui.pop();
     const bar_cfg = sh.config.current.bar;
     const h = ui.height;
     const bounds = ui.bounds();
     b.anchors = @splat(.{});
+    b.slot_rects = @splat(.{});
     b.app_rects = @splat(.{});
     b.ws_rects = @splat(.{});
     b.pill = .{};
     b.hover = false;
+    if (sh.popup.openPage() == .none or sh.popup.output != b.output) b.active_slot = null;
     collectApps(b);
 
     var clock_buf: [64]u8 = undefined;
@@ -957,8 +985,12 @@ fn build(context: *anyopaque, ui: *Ui) void {
     b.syncPillInput(false);
 
     // The continuous bar is flush. The style ([bar] style) is for the islands only.
-    ui.blur(bounds, 0);
-    ui.box(0, bounds, 0, theme.glass_l1);
+    if (theme.is_liquid) {
+        ui.drawLiquidGlass(bounds, .l1, 0);
+    } else {
+        ui.blur(bounds, 0);
+        ui.box(0, bounds, 0, theme.glass_l1);
+    }
     const rim_y: f32 = if (bar_cfg.position == .bottom) 0 else h - 1;
     ui.box(0, .{ .y = rim_y, .w = ui.width, .h = 1 }, 0, theme.rim_l1);
     const item_y = (h - theme.item_height) / 2;
@@ -967,21 +999,34 @@ fn build(context: *anyopaque, ui: *Ui) void {
     const all = &bar_cfg.item_order;
     b.center_avail = @max(@as(f32, 240), ui.width * 0.44);
 
+    const lay = bar_cfg.resolvedLayout();
+    const use_lay = bar_cfg.custom_layout;
     // Measure left and right zones first to give the center capsule maximum room.
-    var left_w: f32 = measurePluginZone(ui, sh, .left);
-    for (all) |a| if (zoneOf(bar_cfg, a) == .left) {
-        const w = measureApplet(ui, b, a, clock_text);
-        if (w > 0) left_w += w + (if (a == .workspaces) @as(f32, 10) else @as(f32, 6));
+    var left_w: f32 = if (use_lay)
+        bar_slots.measureZoneLayout(ui, b, &lay, .left, clock_text)
+    else blk: {
+        var lw: f32 = measurePluginZone(ui, sh, .left);
+        for (all) |a| if (zoneOf(bar_cfg, a) == .left) {
+            const w = measureApplet(ui, b, a, clock_text);
+            if (w > 0) lw += w + (if (a == .workspaces) @as(f32, 10) else @as(f32, 6));
+        };
+        break :blk lw;
     };
-    var right_w: f32 = measurePluginZone(ui, sh, .right);
-    var right_n: usize = if (right_w > 0) 1 else 0;
-    for (all) |a| if (zoneOf(bar_cfg, a) == .right) {
-        const w = measureApplet(ui, b, a, clock_text);
-        if (w > 0) {
-            if (right_n > 0) right_w += theme.item_gap;
-            right_w += w;
-            right_n += 1;
-        }
+    _ = &left_w;
+    const right_w: f32 = if (use_lay)
+        bar_slots.measureZoneLayout(ui, b, &lay, .right, clock_text)
+    else blk: {
+        var rw: f32 = measurePluginZone(ui, sh, .right);
+        var rn: usize = if (rw > 0) 1 else 0;
+        for (all) |a| if (zoneOf(bar_cfg, a) == .right) {
+            const w = measureApplet(ui, b, a, clock_text);
+            if (w > 0) {
+                if (rn > 0) rw += theme.item_gap;
+                rw += w;
+                rn += 1;
+            }
+        };
+        break :blk rw;
     };
     const sd_side = bar_cfg.show_desktop;
     const strip_w: f32 = if (sd_side != .off) 12 else 0;
@@ -1000,47 +1045,64 @@ fn build(context: *anyopaque, ui: *Ui) void {
     // Center group width (for left clipping and exact centering).
     var center_w: f32 = 0;
     var center_n: usize = 0;
-    for (all) |a| if (zoneOf(bar_cfg, a) == .center) {
-        const w = measureApplet(ui, b, a, clock_text);
-        if (w > 0) {
-            if (center_n > 0) center_w += theme.item_gap + 2;
-            center_w += w;
+    if (use_lay) {
+        center_w = bar_slots.measureZoneLayout(ui, b, &lay, .center, clock_text);
+        if (center_w > 0) center_n = 1;
+    } else {
+        for (all) |a| if (zoneOf(bar_cfg, a) == .center) {
+            const w = measureApplet(ui, b, a, clock_text);
+            if (w > 0) {
+                if (center_n > 0) center_w += theme.item_gap + 2;
+                center_w += w;
+                center_n += 1;
+            }
+        };
+        const c_plug_w = measurePluginZone(ui, sh, .center);
+        if (c_plug_w > 0) {
+            if (center_n > 0) center_w += 6;
+            center_w += c_plug_w;
             center_n += 1;
         }
-    };
-    const c_plug_w = measurePluginZone(ui, sh, .center);
-    if (c_plug_w > 0) {
-        if (center_n > 0) center_w += 6;
-        center_w += c_plug_w;
-        center_n += 1;
     }
     const center_x0 = @round((ui.width - center_w) / 2);
 
     // Left zone (left to right).
     var lx: f32 = left_start;
     const left_limit = if (center_n > 0) @max(lx + 64, center_x0 - 16) else ui.width * 0.6;
-    for (all) |a| if (zoneOf(bar_cfg, a) == .left) {
-        const w = drawApplet(ui, b, a, lx, item_y, clock_text, left_limit);
-        if (w > 0) lx += w + (if (a == .workspaces) @as(f32, 10) else @as(f32, 6));
-    };
-    lx = drawPluginZone(ui, sh, .left, lx, item_y, left_limit);
+    if (use_lay) {
+        _ = bar_slots.drawZoneLayout(ui, b, &lay, .left, lx, item_y, clock_text, left_limit);
+    } else {
+        for (all) |a| if (zoneOf(bar_cfg, a) == .left) {
+            const w = drawApplet(ui, b, a, lx, item_y, clock_text, left_limit);
+            if (w > 0) lx += w + (if (a == .workspaces) @as(f32, 10) else @as(f32, 6));
+        };
+        lx = drawPluginZone(ui, sh, .left, lx, item_y, left_limit);
+    }
 
     // Center zone.
     var cx = center_x0;
     const c_lim = ui.width - theme.bar_padding;
-    for (all) |a| if (zoneOf(bar_cfg, a) == .center) {
-        const w = drawApplet(ui, b, a, cx, item_y, clock_text, c_lim);
-        if (w > 0) cx += w + theme.item_gap + 2;
-    };
-    _ = drawPluginZone(ui, sh, .center, cx, item_y, c_lim);
+    if (use_lay) {
+        _ = bar_slots.drawZoneLayout(ui, b, &lay, .center, cx, item_y, clock_text, c_lim);
+    } else {
+        for (all) |a| if (zoneOf(bar_cfg, a) == .center) {
+            const w = drawApplet(ui, b, a, cx, item_y, clock_text, c_lim);
+            if (w > 0) cx += w + theme.item_gap + 2;
+        };
+        _ = drawPluginZone(ui, sh, .center, cx, item_y, c_lim);
+    }
 
     // Right zone (draw left to right so default order matches).
     var rx: f32 = right_edge - right_w;
-    rx = drawPluginZone(ui, sh, .right, rx, item_y, right_edge);
-    for (all) |a| if (zoneOf(bar_cfg, a) == .right) {
-        const w = drawApplet(ui, b, a, rx, item_y, clock_text, right_edge);
-        if (w > 0) rx += w + theme.item_gap;
-    };
+    if (use_lay) {
+        _ = bar_slots.drawZoneLayout(ui, b, &lay, .right, rx, item_y, clock_text, right_edge);
+    } else {
+        rx = drawPluginZone(ui, sh, .right, rx, item_y, right_edge);
+        for (all) |a| if (zoneOf(bar_cfg, a) == .right) {
+            const w = drawApplet(ui, b, a, rx, item_y, clock_text, right_edge);
+            if (w > 0) rx += w + theme.item_gap;
+        };
+    }
 
     // Windows 7 style "Show Desktop" corner strip at one end of the bar.
     // Unpressed color matches the bar seamlessly; only highlight while pressed.
@@ -1059,7 +1121,7 @@ fn build(context: *anyopaque, ui: *Ui) void {
     }
 
     if (open != .none) if (Page.barItem(open)) |id| {
-        const r = b.anchor(@enumFromInt(id));
+        const r = if (b.active_slot) |as| b.slot_rects[as] else b.anchor(@enumFromInt(id));
         if (r.w > 0 and b.shell.popup.output == b.output) ui.box(0, r, theme.r_s, theme.hover);
     };
 
@@ -1236,8 +1298,12 @@ fn buildVertical(ui: *Ui, b: *Bar, clock_text: []const u8) void {
     const bar_cfg = b.shell.config.current.bar;
     const w = ui.width;
     b.syncPillInput(false);
-    ui.blur(ui.bounds(), 0);
-    ui.box(0, ui.bounds(), 0, theme.glass_l1);
+    if (theme.is_liquid) {
+        ui.drawLiquidGlass(ui.bounds(), .l1, 0);
+    } else {
+        ui.blur(ui.bounds(), 0);
+        ui.box(0, ui.bounds(), 0, theme.glass_l1);
+    }
     const rim_x: f32 = if (bar_cfg.position == .left) w - 1 else 0;
     ui.box(0, .{ .x = rim_x, .w = 1, .h = ui.height }, 0, theme.rim_l1);
     if (b.indicator) {
@@ -1561,7 +1627,7 @@ fn onPluginMenuSelect(context: *anyopaque, id: u32) void {
     }
 }
 
-fn toggleShowDesktop(b: *Bar) void {
+pub fn toggleShowDesktop(b: *Bar) void {
     const sh = b.shell;
     if (sh.comp.stale and sh.comp.available) sh.comp.call(.refresh, .{});
     const snap = sh.comp.snapshot;
@@ -1647,6 +1713,20 @@ fn event(context: *anyopaque, s: *Surface, ev: surface_mod.Event) void {
                 return;
             }
             if (r.button != .left and r.button != .right) return;
+            if (r.id >= id_slot_base and r.id < id_slot_base + config.max_slots) {
+                const sidx: u8 = @intCast(r.id - id_slot_base);
+                b.active_slot = sidx;
+                sh.popup.anchor_override = b.slot_rects[sidx];
+                _ = bar_slots.triggerKind(
+                    b,
+                    b.slot_kinds[sidx],
+                    r.button,
+                    b.slot_args[sidx].slice(),
+                );
+                s.invalidate();
+                return;
+            }
+            b.active_slot = null;
             const id: Id = @enumFromInt(r.id);
             switch (id) {
                 .none => sh.popup.close(),
@@ -1696,6 +1776,18 @@ fn event(context: *anyopaque, s: *Surface, ev: surface_mod.Event) void {
             if (traybar.scroll(b, sc.id, sc.dy)) return;
             if (sc.id >= id_plugin_base and sc.id < id_plugin_base + sh.plugins.n) {
                 _ = sh.plugins.trigger(sc.id - id_plugin_base, if (sc.dy < 0) "up" else "down");
+                return;
+            }
+            if (sc.id >= id_slot_base and sc.id < id_slot_base + config.max_slots) {
+                const sidx: u8 = @intCast(sc.id - id_slot_base);
+                if (b.slot_kinds[sidx] == .volume) {
+                    sh.audio.step(if (sc.dy < 0) 0.05 else -0.05);
+                    sh.osd.showVolume();
+                } else if (b.slot_kinds[sidx] == .plugin) {
+                    if (bar_slots.findPlugin(sh, b.slot_args[sidx].slice())) |pi| {
+                        _ = sh.plugins.trigger(pi, if (sc.dy < 0) "up" else "down");
+                    }
+                }
                 return;
             }
             const id: Id = @enumFromInt(sc.id);

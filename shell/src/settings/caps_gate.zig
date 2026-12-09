@@ -23,6 +23,7 @@ pub const app = app_mod;
 pub const model = model_mod;
 pub const widgets = @import("widgets.zig");
 pub const pages_sys = @import("pages_sys.zig");
+pub const theme = @import("../theme.zig");
 pub const ui = @import("../ui/ui.zig");
 pub const i18n = @import("../core/i18n.zig");
 pub const config = api.config;
@@ -59,8 +60,7 @@ fn active(want: api.DriverId) api.DriverId {
 /// False for a page that the active driver does not support.
 pub fn shows(p: Page) bool {
     return switch (p) {
-        .compositor => caps.layouts or caps.appearance or has("drawExtra") or
-            (caps.outputs_config and !wlrOutputs()),
+        .compositor => caps.layouts or caps.appearance or has("drawExtra"),
         .workspaces => caps.ws_fixed,
         .displays => caps.outputs_config,
         .shortcuts => has("drawShortcuts"),

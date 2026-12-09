@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-Calico
 //! Floating Desktop Studio ("calico-edit"):
 //! - Compact two-zone floating Studio Bar (h=52, L3 glass, shape-aware):
-//!   [ ✦ 桌面工坊 ] | [ + 小组件 ][ 外观 ][ 排列 ] | [ 撤销 ][ 重置 ] | [ 取消 ][ 完成 ]
+//!   [ Studio ] | [ + Widgets ][ Appearance ][ Layout ] | [ Undo ][ Reset ] | [ Cancel ][ Done ]
 //! - On-demand recessed-segmented popovers (includes .auto theme + rect/rounded/pill shape).
 //! - Direct widget drag-move with magnetic snap guides + 4 corner resize pills + size badge.
 //!   The snap targets and the "Auto align" action are in edit_snap.zig.
@@ -15,10 +15,14 @@ const zui = @import("zui");
 const theme = @import("../theme.zig");
 const config = @import("../core/config.zig");
 const live_config = @import("../core/live_config.zig");
+const timer_mod = @import("../core/timer.zig");
 const surface_mod = @import("../core/surface.zig");
 const ui_mod = @import("../ui/ui.zig");
+const vlist = @import("../ui/vlist.zig");
 const widgets_desk = @import("widgets_desk.zig");
 const edit_snap = @import("edit_snap.zig");
+const edit_app = @import("edit_appearance.zig");
+const edit_bar = @import("edit_bar.zig");
 const menu_mod = @import("menu.zig");
 const wopt = @import("widgets/options.zig");
 const plugins_mod = @import("../services/plugins.zig");
@@ -33,7 +37,7 @@ const Rect = ui_mod.Rect;
 pub const namespace = "calico-edit";
 pub const studio_bar_h: f32 = 52;
 
-pub const Popover = enum(u8) { none, widgets, appearance, arrange };
+pub const Popover = enum(u8) { none, widgets, appearance, bar, arrange };
 
 const Drag = struct {
     resize: bool = false,
@@ -73,11 +77,13 @@ const id_bar_bg: u32 = 0x100;
 const id_pop_bg: u32 = 0x101;
 const id_tab_w: u32 = 0x110;
 const id_tab_a: u32 = 0x111;
-const id_tab_l: u32 = 0x112;
-const id_undo: u32 = 0x113;
-const id_reset: u32 = 0x114;
-const id_cancel: u32 = 0x115;
-const id_done: u32 = 0x116;
+const id_tab_b: u32 = 0x112;
+const id_tab_l: u32 = 0x113;
+const id_undo: u32 = 0x114;
+const id_reset: u32 = 0x115;
+const id_cancel: u32 = 0x116;
+const id_done: u32 = 0x117;
+const id_pop_sbar: u32 = 0x118;
 
 const id_w_body: u32 = 0x200; // + idx
 const id_w_corner: u32 = 0x240; // + idx*4 + corner(0..3)
@@ -90,40 +96,24 @@ const id_w_add: u32 = 0x310; // + WidgetKind
 comptime {
     std.debug.assert(id_w_opt + wopt.id_span <= id_w_add);
 }
-const id_theme: u32 = 0x320; // + 0..4
-const id_shape: u32 = 0x330; // + 0..2
-const id_accent: u32 = 0x340; // + 0..5
-const id_wall_col: u32 = 0x348;
-const id_open_set: u32 = 0x358;
-const id_bar_en: u32 = 0x360;
-const id_bar_pos: u32 = 0x362; // + 0..3
+pub const id_theme: u32 = 0x320; // + 0..5
+pub const id_shape: u32 = 0x330; // + 0..2
+pub const id_accent: u32 = 0x340; // + 0..5
+pub const id_wall_col: u32 = 0x348;
+pub const id_open_set: u32 = 0x358;
+pub const id_bar_en: u32 = 0x360;
+pub const id_bar_pos: u32 = 0x362; // + 0..3
 const id_dock_en: u32 = 0x366;
 const id_dock_pos: u32 = 0x368; // + 0..3
 const id_dock_st: u32 = 0x370; // + 0..3
 const id_desk_ic: u32 = 0x378;
-const id_isl_en: u32 = 0x37A;
-const id_isl_look: u32 = 0x37C; // + 0..1
-const id_isl_dock: u32 = 0x37E;
+pub const id_isl_en: u32 = 0x37A;
+pub const id_isl_look: u32 = 0x37C; // + 0..1
+pub const id_isl_dock: u32 = 0x37E;
 const id_auto_align: u32 = 0x380;
 
-const themes = [_]theme.ThemeMode{ .auto, .glass, .dark, .light, .custom };
-fn themeLbls() [5][]const u8 {
-    return .{
-        i18n.t("surfaces.edit.theme_auto"),
-        i18n.t("surfaces.edit.theme_glass"),
-        i18n.t("surfaces.edit.theme_black"),
-        i18n.t("surfaces.edit.theme_light"),
-        i18n.t("surfaces.edit.theme_custom"),
-    };
-}
+pub const themes = [_]theme.ThemeMode{ .auto, .glass, .liquid, .dark, .light, .custom };
 const shapes = [_]theme.ShapeStyle{ .rect, .rounded, .pill };
-fn shapeLbls() [3][]const u8 {
-    return .{
-        i18n.t("surfaces.edit.shape_rect"),
-        i18n.t("surfaces.edit.shape_rounded"),
-        i18n.t("surfaces.edit.shape_pill"),
-    };
-}
 const bar_pos = [_]config.BarPosition{ .top, .bottom, .left, .right };
 const isl_looks = [_]config.IslandLook{ .separate, .nested };
 const dock_pos = [_]config.DockPosition{ .bottom, .left, .right, .top };
@@ -147,17 +137,27 @@ pub const EditMode = struct {
     hist: ?*History = null,
     initial_cfg: config.Config = .{},
     drag_dirty: bool = false,
+    app_subtab: u8 = 0,
+    bar_target_isl: u8 = 0,
+    closing: bool = false,
+    close_timer: timer_mod.Timer = .{},
+    pop_vscroll: vlist.SmoothScroll = .{},
+    pop_sbar_rect: Rect = .{},
+    slider_tracks: [8]Rect = @splat(.{}),
+    drag_slider: ?u8 = null,
 
     pub fn init(em: *EditMode, shell: *Shell) void {
         em.* = .{ .shell = shell };
+        em.close_timer.init(&shell.loop, em, onCloseDone) catch {};
     }
 
     pub fn deinit(em: *EditMode) void {
-        em.close(false);
+        em.finishClose();
+        em.close_timer.deinit(&em.shell.loop);
     }
 
     pub fn isOpen(em: *const EditMode) bool {
-        return em.surface != null;
+        return em.surface != null and !em.closing;
     }
 
     pub fn toggle(em: *EditMode, output: ?*Output) void {
@@ -169,7 +169,10 @@ pub const EditMode = struct {
         if (sh.lock.active() or sh.switcher.isOpen()) return;
         const o = output orelse sh.focusedOutput() orelse return;
         if (em.isOpen() and em.output == o) return;
-        if (em.isOpen()) em.close(true);
+        if (em.surface != null) {
+            if (!em.closing) em.close(true);
+            em.finishClose();
+        }
         if (sh.popup.openPage() != .none) sh.popup.close();
         if (sh.launcher.isOpen()) sh.launcher.close();
         if (sh.clipboard_ui.isOpen()) sh.clipboard_ui.close();
@@ -184,15 +187,19 @@ pub const EditMode = struct {
         }, .{ .context = em, .build = build, .event = event }) catch return;
         em.surface = s;
         em.output = o;
+        em.closing = false;
         em.initial_cfg = sh.config.current;
         em.popover = .none;
         em.selected = null;
         em.drag = null;
+        em.drag_slider = null;
+        em.pop_vscroll.reset();
         em.clearGuides();
         em.drag_dirty = false;
         if (em.hist) |h| sh.gpa.destroy(h);
         em.hist = sh.gpa.create(History) catch null;
         if (em.hist) |h| h.* = History.initWith(sh.config.current);
+        ui_mod.motion.slideIn(s, tag_bar, 0, -16);
         s.invalidate();
     }
 
@@ -206,18 +213,40 @@ pub const EditMode = struct {
 
     pub fn close(em: *EditMode, save: bool) void {
         const sh = em.shell;
+        if (em.closing) return;
         sh.setCursorShape(c.WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT);
-        if (em.surface) |s| s.destroy();
-        em.surface = null;
-        em.output = null;
-        em.popover = .none;
         em.selected = null;
         em.closeMenu();
         em.drag = null;
+        em.drag_slider = null;
         em.clearGuides();
         if (em.hist) |h| sh.gpa.destroy(h);
         em.hist = null;
         if (save) sh.config.persistEditState(em.initial_cfg);
+        const s = em.surface orelse {
+            em.output = null;
+            em.popover = .none;
+            return;
+        };
+        if (!ui_mod.animOn()) return em.finishClose();
+        em.closing = true;
+        ui_mod.motion.slideOut(s, tag_bar, 0, -14);
+        if (em.popover != .none) ui_mod.motion.popOut(s, tag_pop, 0.96);
+        s.setInput(&.{});
+        var cfg = s.config;
+        cfg.keyboard = .none;
+        s.reconfigure(cfg);
+        em.close_timer.after(ui_mod.motion.close_delay_ms);
+    }
+
+    fn finishClose(em: *EditMode) void {
+        em.close_timer.cancel();
+        if (em.surface) |s| s.destroy();
+        em.surface = null;
+        em.output = null;
+        em.popover = .none;
+        em.closing = false;
+        em.pop_vscroll.sbar.active = false;
     }
 
     /// True when the shell context menu is open for Edit Mode.
@@ -232,7 +261,10 @@ pub const EditMode = struct {
     }
 
     pub fn forgetOutput(em: *EditMode, o: *Output) void {
-        if (em.output == o) em.close(true);
+        if (em.output == o) {
+            em.close(true);
+            em.finishClose();
+        }
     }
 
     pub fn undo(em: *EditMode) void {
@@ -245,7 +277,7 @@ pub const EditMode = struct {
         if (em.surface) |s| s.invalidate();
     }
 
-    fn applyMut(em: *EditMode, next: config.Config, push: bool) void {
+    pub fn applyMut(em: *EditMode, next: config.Config, push: bool) void {
         const sh = em.shell;
         const old = sh.config.current;
         sh.config.current = next;
@@ -308,7 +340,11 @@ pub const EditMode = struct {
         } else if (eql(u8, sub, "popover")) {
             const p = words.next() orelse "none";
             em.popover = std.meta.stringToEnum(Popover, p) orelse .none;
-            if (em.surface) |s| s.invalidate();
+            em.pop_vscroll.reset();
+            if (em.surface) |s| {
+                if (em.popover != .none) ui_mod.motion.slideIn(s, tag_pop, 0, -10);
+                s.invalidate();
+            }
         } else if (eql(u8, sub, "state")) {
             const cfg = em.shell.config.current;
             const can_undo = if (em.hist) |h| h.cur > 0 else false;
@@ -328,6 +364,11 @@ pub const EditMode = struct {
     }
 };
 
+fn onCloseDone(ctx: *anyopaque) void {
+    const em = emOf(ctx);
+    if (em.closing) em.finishClose();
+}
+
 fn emOf(ctx: *anyopaque) *EditMode {
     return @ptrCast(@alignCast(ctx));
 }
@@ -336,7 +377,7 @@ fn emOf(ctx: *anyopaque) *EditMode {
 const StudioText = struct {
     title: []const u8,
     title_w: f32,
-    tabs: [3][]const u8,
+    tabs: [4][]const u8,
     tab_w: f32,
     btns: [4][]const u8, // done, cancel, reset, undo
     btn_w: [4]f32,
@@ -348,6 +389,7 @@ const StudioText = struct {
             .tabs = .{
                 i18n.t("surfaces.edit.tab_widgets"),
                 i18n.t("surfaces.edit.tab_appearance"),
+                i18n.t("surfaces.edit.tab_bar"),
                 i18n.t("surfaces.edit.tab_arrange"),
             },
             .tab_w = 0,
@@ -372,9 +414,9 @@ const StudioText = struct {
         return s;
     }
 
-    /// The tab control is at least 228 wide.
+    /// The tab control is at least 280 wide.
     fn segW(s: StudioText) f32 {
-        return @max(228, s.tab_w * 3);
+        return @max(280, s.tab_w * 4);
     }
 
     /// The bar width that shows all texts in full.
@@ -393,7 +435,7 @@ fn studioBarRect(ui: *Ui, bar_cfg: config.Config.Bar) Rect {
     return .{ .x = @round((ui.width - w) / 2), .y = top_y, .w = w, .h = studio_bar_h };
 }
 
-fn drawSeg(
+pub fn drawSeg(
     ui: *Ui,
     base: u32,
     r: Rect,
@@ -416,9 +458,11 @@ fn drawSeg(
         const id = base + @as(u32, @intCast(i));
         const on = sel != null and sel.? == i;
         if (on) {
-            ui.boxEdge(0, sr, hr, thumb, theme.alpha(theme.accent, 0.45));
-        } else if (ui.hover == id) {
-            ui.box(0, sr, hr, theme.hover);
+            ui.glide(base | 0x0100_0000, sr, hr, thumb);
+            ui.boxEdge(base | 0x0200_0000, sr, hr, theme.clear, theme.alpha(theme.accent, 0.45));
+        } else {
+            const hv = if (ui.hover == id) theme.hover else theme.clear;
+            ui.box(id | 0x4000_0000, sr, hr, hv);
         }
         ui.hit(sr, id);
         const col = if (on) theme.text_primary else theme.text_secondary;
@@ -427,13 +471,21 @@ fn drawSeg(
     }
 }
 
-fn popToggle(ui: *Ui, id: u32, ix: f32, y: f32, iw: f32, txt: []const u8, on: bool) void {
+pub fn popToggle(
+    ui: *Ui,
+    id: u32,
+    ix: f32,
+    y: f32,
+    iw: f32,
+    txt: []const u8,
+    on: bool,
+) void {
     const lr: Rect = .{ .x = ix, .y = y, .w = iw - 60, .h = 24 };
     ui.label(lr, txt, theme.body, theme.text_primary, .medium, .start);
     ui.toggle(id, .{ .x = ix + iw - 44, .y = y - 2, .w = 44, .h = 28 }, on);
 }
 
-fn studioBtn(
+pub fn studioBtn(
     ui: *Ui,
     id: ?u32,
     r: Rect,
@@ -444,7 +496,8 @@ fn studioBtn(
     fg: zui.Color,
     bold: bool,
 ) void {
-    if (edge) |e| ui.boxEdge(0, r, rad, fill, e) else ui.box(0, r, rad, fill);
+    const tag_bg: zui.Tag = if (id) |hid| hid | 0x4000_0000 else 0;
+    if (edge) |e| ui.boxEdge(tag_bg, r, rad, fill, e) else ui.box(tag_bg, r, rad, fill);
     if (id) |hid| _ = ui.button(hid, r, rad);
     const sz = if (bold) theme.body else theme.footnote;
     ui.label(r, txt, sz, fg, if (bold) .bold else .medium, .center);
@@ -521,7 +574,8 @@ fn drawStudioBar(em: *EditMode, ui: *Ui, bar: Rect) void {
         .none => null,
         .widgets => 0,
         .appearance => 1,
-        .arrange => 2,
+        .bar => 2,
+        .arrange => 3,
     };
     drawSeg(ui, id_tab_w, seg_r, &st.tabs, active_tab);
 }
@@ -545,7 +599,7 @@ const widgets_pop_h: f32 = blk: {
 
 /// One stepper row of a popover: the label at the left, then - value +.
 /// The minus button has id `base`, the plus button has id `base + 1`.
-fn popStepper(
+pub fn popStepper(
     ui: *Ui,
     base: u32,
     ix: f32,
@@ -577,27 +631,47 @@ fn popStepper(
 /// Height of the arrange popover. The look row and the Dock row of the
 /// islands show only when the islands are on.
 fn arrangePopH(islands: bool) f32 {
-    return if (islands) 388 else 316;
+    return if (islands) 466 else 394;
 }
+
+const tag_bar = ui_mod.tag("edit.bar", 0);
+const tag_pop = ui_mod.tag("edit.pop", 0);
+const tag_pop_scroll = ui_mod.tag("edit.pop_scroll", 0);
 
 fn drawPopover(em: *EditMode, ui: *Ui, bar: Rect) void {
     if (em.popover == .none) return;
+    ui.push(tag_pop, .{});
+    defer ui.pop();
     const cfg = em.shell.config.current;
-    const pw: f32 = 380;
-    const ph: f32 = switch (em.popover) {
+    const pw: f32 = if (em.popover == .bar or em.popover == .appearance) 440 else 380;
+    const raw_h: f32 = switch (em.popover) {
         .none => 0,
         .widgets => widgets_pop_h,
-        .appearance => 258,
+        .appearance => edit_app.contentHeight(em, cfg),
+        .bar => edit_bar.contentHeight(em, cfg),
         .arrange => arrangePopH(cfg.barIslands()),
     };
-    const px = @round(bar.x + (bar.w - pw) / 2);
-    const pr: Rect = .{ .x = px, .y = bar.y + bar.h + 10, .w = pw, .h = ph };
+    const py = bar.y + bar.h + 10;
+    const max_h = @max(@as(f32, 180), ui.height - py - 18);
+    const ph = @min(raw_h, max_h);
+    em.pop_vscroll.extent = raw_h;
+    if (em.pop_vscroll.step(ui.now_ns, ph)) ui.retry = true;
+    const sy = ui.snap(em.pop_vscroll.pos);
+
+    const max_px = @max(@as(f32, 16), ui.width - pw - 16);
+    const px = std.math.clamp(@round(bar.x + (bar.w - pw) / 2), 16, max_px);
+    const pr: Rect = .{ .x = px, .y = py, .w = pw, .h = ph };
     ui.glass(pr, .l3, theme.r_l);
     ui.hit(pr, id_pop_bg);
 
     const pad: f32 = 16;
+    const sbar_pad: f32 = if (raw_h > ph + 1) 12 else 0;
     const ix = pr.x + pad;
-    const iw = pr.w - 2 * pad;
+    const iw = pr.w - 2 * pad - sbar_pad;
+    em.pop_sbar_rect = .{ .x = pr.x + 2, .y = pr.y, .w = pr.w - 6, .h = pr.h };
+    const clip_r: Rect = .{ .x = pr.x + 4, .y = pr.y + 4, .w = pr.w - 8, .h = pr.h - 8 };
+    ui.push(0, .{ .clip = .{ .rect = clip_r, .radius = theme.r_l } });
+    ui.push(tag_pop_scroll, .{ .transform = .{ 1, 0, 0, 1, 0, -sy } });
     var y = pr.y + pad;
 
     switch (em.popover) {
@@ -664,63 +738,8 @@ fn drawPopover(em: *EditMode, ui: *Ui, bar: Rect) void {
                 );
             }
         },
-        .appearance => {
-            const ap = cfg.appearance;
-            const h1: Rect = .{ .x = ix, .y = y, .w = iw, .h = 18 };
-            ui.label(
-                h1,
-                i18n.t("surfaces.edit.theme"),
-                theme.caption,
-                theme.text_secondary,
-                .medium,
-                .start,
-            );
-            y += 22;
-            var t_idx: usize = 0;
-            for (themes, 0..) |tm, i| if (tm == ap.theme) {
-                t_idx = i;
-            };
-            drawSeg(ui, id_theme, .{ .x = ix, .y = y, .w = iw, .h = 32 }, &themeLbls(), t_idx);
-            y += 42;
-            const h2: Rect = .{ .x = ix, .y = y, .w = iw, .h = 18 };
-            const s_hdr = i18n.t("surfaces.edit.shape_style");
-            ui.label(h2, s_hdr, theme.caption, theme.text_secondary, .medium, .start);
-            y += 22;
-            const sh_r: Rect = .{ .x = ix, .y = y, .w = iw, .h = 32 };
-            drawSeg(ui, id_shape, sh_r, &shapeLbls(), @intFromEnum(ap.shape));
-            y += 42;
-            popToggle(
-                ui,
-                id_wall_col,
-                ix,
-                y,
-                iw,
-                i18n.t("surfaces.edit.wallpaper_colors"),
-                ap.wallpaper_colors,
-            );
-            y += 36;
-            const sw_r: f32 = if (theme.shape == .rect) 0 else 11;
-            const in_r: f32 = if (sw_r > 0) sw_r - 3 else 0;
-            for (accents, 0..) |ac, i| {
-                const sx = ix + @as(f32, @floatFromInt(i)) * 30;
-                const sr: Rect = .{ .x = sx, .y = y, .w = 22, .h = 22 };
-                if (ap.accent == ac) ui.boxEdge(0, sr, sw_r, theme.clear, theme.text_primary);
-                ui.box(0, ui_mod.inset(sr, 3), in_r, theme.rgb(theme.accentHex(ac), 1));
-                ui.hit(sr, id_accent + @as(u32, @intCast(i)));
-            }
-            const set_r: Rect = .{ .x = ix + iw - 98, .y = y - 3, .w = 98, .h = 28 };
-            const srad = theme.controlRadius(28);
-            ui.boxEdge(0, set_r, srad, theme.card_hover, theme.outline);
-            _ = ui.button(id_open_set, set_r, srad);
-            ui.label(
-                set_r,
-                i18n.t("surfaces.edit.open_settings"),
-                theme.caption,
-                theme.text_primary,
-                .medium,
-                .center,
-            );
-        },
+        .appearance => edit_app.draw(em, ui, ix, y, iw),
+        .bar => edit_bar.draw(em, ui, ix, y, iw),
         .arrange => {
             popToggle(ui, id_bar_en, ix, y, iw, i18n.t("surfaces.edit.show_bar"), cfg.bar.enabled);
             y += 34;
@@ -804,6 +823,16 @@ fn drawPopover(em: *EditMode, ui: *Ui, bar: Rect) void {
                 cfg.desktop.icons,
             );
             y += 36;
+            ui.label(
+                .{ .x = ix, .y = y + 18, .w = iw - 116, .h = 24 },
+                i18n.t("surfaces.edit.osd_anchor"),
+                theme.body,
+                theme.text_primary,
+                .medium,
+                .start,
+            );
+            edit_app.drawOsdGrid(ui, ix + iw - 108, y, @intFromEnum(cfg.osd.anchor));
+            y += 76;
             studioBtn(
                 ui,
                 id_auto_align,
@@ -817,6 +846,9 @@ fn drawPopover(em: *EditMode, ui: *Ui, bar: Rect) void {
             );
         },
     }
+    ui.pop();
+    ui.pop();
+    ui.scrollbarWithId(id_pop_sbar, em.pop_sbar_rect, raw_h, em.pop_vscroll.pos);
 }
 
 fn pluginRect(pl: *const plugins_mod.Plugin, w: f32, h: f32, bar: config.Config.Bar) Rect {
@@ -896,7 +928,9 @@ fn build(ctx: *anyopaque, ui: *Ui) void {
     }
     drawWidgetsOverlay(em, ui);
     const bar = studioBarRect(ui, em.shell.config.current.bar);
+    ui.push(tag_bar, .{});
     drawStudioBar(em, ui, bar);
+    ui.pop();
     drawPopover(em, ui, bar);
 }
 
@@ -994,14 +1028,19 @@ fn handleClick(em: *EditMode, id: u32) void {
             em.selected = null;
             return em.applyMut(next, true);
         },
-        id_tab_w, id_tab_a, id_tab_l => {
+        id_tab_w, id_tab_a, id_tab_b, id_tab_l => {
             const want: Popover = switch (id) {
                 id_tab_w => .widgets,
                 id_tab_a => .appearance,
+                id_tab_b => .bar,
                 else => .arrange,
             };
             em.popover = if (em.popover == want) .none else want;
-            if (em.surface) |s| s.invalidate();
+            em.pop_vscroll.reset();
+            if (em.surface) |s| {
+                if (em.popover != .none) ui_mod.motion.slideIn(s, tag_pop, 0, -10);
+                s.invalidate();
+            }
             return;
         },
         id_wall_col => next.appearance.wallpaper_colors = !next.appearance.wallpaper_colors,
@@ -1039,6 +1078,10 @@ fn handleClick(em: *EditMode, id: u32) void {
                 next.dock.position = dock_pos[id - id_dock_pos];
             } else if (id >= id_dock_st and id < id_dock_st + dock_st.len) {
                 next.dock.style = dock_st[id - id_dock_st];
+            } else if (edit_app.handleClick(em, id, &next)) {
+                // applied
+            } else if (edit_bar.handleClick(em, id, &next)) {
+                // applied
             } else return;
         },
     }
@@ -1128,6 +1171,10 @@ fn onWidgetMenu(ctx: *anyopaque, id: u32) void {
 
 fn event(ctx: *anyopaque, s: *Surface, ev: surface_mod.Event) void {
     const em = emOf(ctx);
+    if (em.closing) {
+        if (ev == .closed) em.finishClose();
+        return;
+    }
     const cfg = em.shell.config.current;
     const out_w: f32 = @floatFromInt(@max(1, s.width));
     const out_h: f32 = @floatFromInt(@max(1, s.height));
@@ -1175,6 +1222,20 @@ fn event(ctx: *anyopaque, s: *Surface, ev: surface_mod.Event) void {
                 }
                 return;
             }
+            if (p.id == id_pop_sbar) {
+                const sr = em.pop_sbar_rect;
+                if (em.pop_vscroll.drag(true, sr.y, sr.h, p.at[1])) s.invalidate();
+                return;
+            }
+            if (p.id >= edit_app.id_slider_base and p.id < edit_app.id_slider_base + 8) {
+                const si: u8 = @intCast(p.id - edit_app.id_slider_base);
+                em.drag_slider = si;
+                em.drag_dirty = true;
+                const tr = em.slider_tracks[si];
+                const frac = (p.at[0] - tr.x) / @max(1.0, tr.w);
+                edit_app.applySlider(em, @enumFromInt(si), frac, false);
+                return;
+            }
             if (p.id == 0) {
                 em.selected = null;
                 em.popover = .none;
@@ -1183,6 +1244,17 @@ fn event(ctx: *anyopaque, s: *Surface, ev: surface_mod.Event) void {
         },
         .motion => |at| {
             em.pointer = at;
+            if (em.pop_vscroll.sbar.active) {
+                const sr = em.pop_sbar_rect;
+                if (em.pop_vscroll.drag(false, sr.y, sr.h, at[1])) s.invalidate();
+                return;
+            }
+            if (em.drag_slider) |si| {
+                const tr = em.slider_tracks[si];
+                const frac = (at[0] - tr.x) / @max(1.0, tr.w);
+                edit_app.applySlider(em, @enumFromInt(si), frac, false);
+                return;
+            }
             const d = &(em.drag orelse return);
             const dx = at[0] - d.start[0];
             const dy = at[1] - d.start[1];
@@ -1237,7 +1309,23 @@ fn event(ctx: *anyopaque, s: *Surface, ev: surface_mod.Event) void {
             em.drag_dirty = true;
             em.applyMut(next, false);
         },
+        .scroll => |sc| {
+            const vh = em.pop_sbar_rect.h;
+            if (em.popover != .none and em.pop_vscroll.scrollBy(sc.dy * 24, vh)) {
+                s.invalidate();
+            }
+        },
         .release => |r| {
+            em.pop_vscroll.sbar.active = false;
+            if (em.drag_slider != null) {
+                em.drag_slider = null;
+                if (em.drag_dirty) {
+                    em.drag_dirty = false;
+                    if (em.hist) |h| h.push(em.shell.config.current);
+                }
+                s.invalidate();
+                return;
+            }
             if (r.button == .right) return openWidgetMenu(em, s, r.id, r.at);
             if (r.button != .left) return;
             const pls = &em.shell.plugins;

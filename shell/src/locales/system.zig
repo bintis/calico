@@ -574,6 +574,10 @@ pub const @"rules.pattern_sub" = Text{
     .en = "Text to match; * matches any text",
     .zh = "要匹配的文字；* 匹配任意文字",
 };
+pub const @"rules.pick_open_apps" = Text{
+    .en = "Open apps",
+    .zh = "已打开的应用",
+};
 pub const @"rules.pin" = Text{ .en = "Pin", .zh = "置顶" };
 pub const @"rules.pin_sub" = Text{
     .en = "A floating window stays visible on all workspaces",
@@ -645,6 +649,11 @@ pub const @"sound.no_streams_sub" = Text{
 };
 pub const @"sound.node" = Text{ .en = "Node #{d}", .zh = "节点 #{d}" };
 pub const @"sound.osd" = Text{ .en = "Volume popup", .zh = "音量提示" };
+pub const @"sound.osd_pos" = Text{ .en = "OSD position", .zh = "OSD 显示位置" };
+pub const @"sound.osd_pos_sub" = Text{
+    .en = "Anchor for volume, brightness, and IME indicators",
+    .zh = "音量、亮度与输入法指示器的九宫格停靠位置",
+};
 pub const @"sound.out_devices" = Text{ .en = "Output devices", .zh = "输出设备" };
 pub const @"sound.out_mute" = Text{ .en = "Mute output", .zh = "静音输出" };
 pub const @"sound.out_volume" = Text{ .en = "Output volume", .zh = "输出音量" };
@@ -656,3 +665,7 @@ pub const @"zone.left" = Text{ .en = "Left", .zh = "左" };
 pub const @"zone.off" = Text{ .en = "Off", .zh = "关闭" };
 pub const @"zone.right" = Text{ .en = "Right", .zh = "右" };
 pub const @"ws.names" = Text{ .en = "Names", .zh = "名称" };
+pub const @"ws.combined" = Text{
+    .en = "Workspaces 1–9 (Name & Layout)",
+    .zh = "工作区 1–9（名称与独立排布）",
+};

@@ -14,6 +14,7 @@ const i18n = st.i18n;
 const proc = st.proc;
 const hb = @import("binds.zig");
 const hypr_mod = @import("ipc.zig");
+const theme = st.theme;
 const ui_mod = st.ui;
 const widgets = st.widgets;
 const pages_sys = st.pages_sys;
@@ -37,6 +38,7 @@ const id_delete_all = id_base + 7;
 const id_row = id_base + 0x100;
 const id_end = id_base + 0x1000;
 const max_rows = (id_end - id_row) / 4;
+const tag_editor = ui_mod.tag("keys.editor", 0);
 
 /// The modifier keys of a key press.
 pub const Mods = struct { ctrl: bool, shift: bool, alt: bool, logo: bool };
@@ -64,6 +66,7 @@ pub const State = struct {
     action_same: bool = true,
     search: config.FixedText(64) = .{},
     recording: bool = false,
+    scroll_editor: bool = false,
     status: []const u8 = "",
 
     pub fn deinit(s: *State) void {
@@ -93,6 +96,23 @@ pub const State = struct {
         s.user_file = s.set.fileIndex(s.user_path.slice());
         const text = env.read(a, s.user_path.slice()) orelse "";
         s.entries = hb.parseEntries(a, text) catch &.{};
+        for (s.entries) |e| {
+            if (!e.disabled or e.action == null) continue;
+            const ufi = s.user_file orelse blk: {
+                s.set.files.append(a, s.user_path.slice()) catch break;
+                const idx: u8 = @intCast(s.set.files.items.len - 1);
+                s.user_file = idx;
+                break :blk idx;
+            };
+            s.set.binds.append(a, .{
+                .combo = e.combo,
+                .action = e.action.?,
+                .opts = e.opts,
+                .file = ufi,
+                .active = false,
+                .removed_by = ufi,
+            }) catch break;
+        }
         s.subs = buildSubs(a, s) catch &.{};
         s.names = buildNames(a, &s.set, home) catch &.{};
         s.loaded = true;
@@ -110,10 +130,19 @@ pub const State = struct {
         return false;
     }
 
-    /// Active binds, and base binds that the user file disabled.
+    fn entryOf(s: *const State, combo: []const u8) ?hb.Entry {
+        const idx = hb.findEntry(s.entries, combo) orelse return null;
+        return s.entries[idx];
+    }
+
+    /// Active binds, and shortcuts temporarily disabled (commented out) by the user file.
     fn shown(s: *const State, b: *const hb.Bind) bool {
         if (b.active) return true;
-        return s.user_file != null and b.removed_by == s.user_file and !s.isUser(b);
+        if (s.user_file == null or b.removed_by != s.user_file) return false;
+        const e = s.entryOf(b.combo) orelse return false;
+        if (!e.disabled) return false;
+        if (e.action != null) return s.isUser(b);
+        return !s.isUser(b);
     }
 };
 
@@ -169,6 +198,37 @@ fn pills(ui: *ui_mod.Ui, r: Rect, ids: []const u32, labels: []const []const u8) 
     }
 }
 
+const PillTone = enum { normal, primary, danger };
+
+fn rowPill(ui: *ui_mod.Ui, id: u32, r: Rect, label: []const u8, tone: PillTone) Rect {
+    if (tone != .danger) return widgets.pill(ui, id, r, label, tone == .primary);
+    const w = ui.textWidth(label, theme.body, .medium) + 28;
+    const b: Rect = .{ .x = r.x + r.w - w, .y = r.y + (r.h - 28) / 2, .w = w, .h = 28 };
+    const rad = theme.controlRadius(b.h);
+    const bg = theme.alpha(theme.destructive, if (theme.is_light) 0.10 else 0.16);
+    const edge = theme.alpha(theme.destructive, 0.42);
+    ui.boxEdge(id | 0x4000_0000, b, rad, bg, edge);
+    _ = ui.button(id, b, rad);
+    ui.label(b, label, theme.body, theme.destructive, .medium, .center);
+    return b;
+}
+
+fn tonedPills(
+    ui: *ui_mod.Ui,
+    r: Rect,
+    ids: []const u32,
+    labels: []const []const u8,
+    tones: []const PillTone,
+) void {
+    var rest = r;
+    var k = ids.len;
+    while (k > 0) {
+        k -= 1;
+        const b = rowPill(ui, ids[k], rest, labels[k], tones[k]);
+        rest.w = @max(0, b.x - rest.x - 8);
+    }
+}
+
 pub fn draw(a: *App, f: *Form) void {
     const s = &a.keys;
     if (!s.loaded) s.load(a.gpa, a.config_home.slice());
@@ -201,7 +261,11 @@ pub fn draw(a: *App, f: *Form) void {
         pills(ui, r, &.{ id_add, id_delete_all, id_restore_all }, &labels);
     }
     f.space(24);
-    if (s.mode) |mode| drawEditor(a, f, mode);
+    const q = activeQuery(a);
+    const inline_edit = s.mode == .edit and targetListed(s, q);
+    if (s.mode) |mode| {
+        if (!inline_edit) drawEditor(a, f, mode);
+    }
     _ = f.card(widgets.row_h);
     {
         const r = f.rowR(i18n.t("shortcuts.search"), "", 290);
@@ -209,15 +273,20 @@ pub fn draw(a: *App, f: *Form) void {
         pages_sys.fieldRow(a, ui, .keys_search, r, 280, s.search.slice(), ph);
     }
     f.space(24);
-    drawList(a, f);
+    drawList(a, f, q, inline_edit);
 }
 
 fn drawEditor(a: *App, f: *Form, mode: Mode) void {
     const s = &a.keys;
     const ui = f.ui;
     const add = mode == .add;
+    const ed_top = f.y;
+    ui.push(tag_editor, .{});
     f.section(if (add) i18n.t("shortcuts.add_title") else i18n.t("shortcuts.edit_title"));
-    _ = f.card(3 * widgets.row_h);
+    const card_r = f.card(3 * widgets.row_h);
+    if (f.inView(card_r.y, card_r.h)) {
+        ui.boxEdge(0, card_r, theme.r_m, theme.clear, theme.alpha(theme.accent, 0.48));
+    }
     {
         const r = f.rowR(i18n.t("shortcuts.combo"), i18n.t("shortcuts.combo_hint"), 360);
         const rec_label = if (s.recording)
@@ -245,20 +314,30 @@ fn drawEditor(a: *App, f: *Form, mode: Mode) void {
             i18n.print(&buf, "shortcuts.replaces", .{if (ci < s.subs.len) s.subs[ci] else ""})
         else
             "";
-        const r = f.rowR(title, warn, if (add) 220 else 280);
+        const r = f.rowR(title, warn, if (add) 220 else 300);
         if (add) {
             const labels = [_][]const u8{ i18n.t("shortcuts.cancel"), i18n.t("shortcuts.save") };
-            pills(ui, r, &.{ id_cancel, id_save }, &labels);
+            const tones = [_]PillTone{ .normal, .primary };
+            tonedPills(ui, r, &.{ id_cancel, id_save }, &labels, &tones);
         } else {
             const labels = [_][]const u8{
                 i18n.t("shortcuts.delete"),
                 i18n.t("shortcuts.cancel"),
                 i18n.t("shortcuts.save"),
             };
-            pills(ui, r, &.{ id_delete, id_cancel, id_save }, &labels);
+            const tones = [_]PillTone{ .danger, .normal, .primary };
+            tonedPills(ui, r, &.{ id_delete, id_cancel, id_save }, &labels, &tones);
         }
     }
-    f.space(24);
+    ui.pop();
+    const ed_bot = f.y;
+    if (s.scroll_editor) {
+        s.scroll_editor = false;
+        const vh = @max(@as(f32, 1), @as(f32, @floatFromInt(a.window.height)) - 44);
+        a.vscroll.ensureVisible(@max(0, ed_top - 44 - 64), @max(0, ed_bot - 44 + 24), vh);
+        ui.retry = true;
+    }
+    f.space(20);
 }
 
 /// The index of an other active bind with the combo of the editor, or null.
@@ -293,22 +372,44 @@ fn listed(s: *const State, i: usize, file: usize, q: []const u8) bool {
     return i < max_rows and b.file == file and s.shown(b) and matches(s, i, q);
 }
 
-fn drawList(a: *App, f: *Form) void {
-    const s = &a.keys;
-    const q = std.mem.trim(u8, if (a.editing == .keys_search)
+fn activeQuery(a: *const App) []const u8 {
+    return std.mem.trim(u8, if (a.editing == .keys_search)
         a.edit_buf[0..a.edit_len]
     else
-        s.search.slice(), " \t");
+        a.keys.search.slice(), " \t");
+}
+
+fn targetListed(s: *const State, q: []const u8) bool {
+    if (s.target >= s.set.binds.items.len) return false;
+    const b = &s.set.binds.items[s.target];
+    return b.file < s.names.len and listed(s, s.target, b.file, q);
+}
+
+fn drawList(a: *App, f: *Form, q: []const u8, inline_edit: bool) void {
+    const s = &a.keys;
     var any = false;
     for (s.names, 0..) |name, fi| {
+        var idx_buf: [512]u16 = undefined;
         var n: usize = 0;
-        for (0..s.set.binds.items.len) |i| n += @intFromBool(listed(s, i, fi, q));
+        var edit_pos: ?usize = null;
+        for (0..s.set.binds.items.len) |i| {
+            if (listed(s, i, fi, q) and n < idx_buf.len and i <= std.math.maxInt(u16)) {
+                if (inline_edit and i == s.target) edit_pos = n;
+                idx_buf[n] = @intCast(i);
+                n += 1;
+            }
+        }
         if (n == 0) continue;
         any = true;
         f.section(name);
-        _ = f.card(@as(f32, @floatFromInt(n)) * widgets.row_h);
-        for (0..s.set.binds.items.len) |i| {
-            if (listed(s, i, fi, q)) drawRow(a, f, i);
+        if (edit_pos) |ep| {
+            const first_n = ep + 1;
+            drawVirtualSlice(a, f, idx_buf[0..first_n]);
+            f.space(12);
+            drawEditor(a, f, .edit);
+            if (first_n < n) drawVirtualSlice(a, f, idx_buf[first_n..n]);
+        } else {
+            drawVirtualSlice(a, f, idx_buf[0..n]);
         }
         f.space(24);
     }
@@ -318,23 +419,44 @@ fn drawList(a: *App, f: *Form) void {
     }
 }
 
-fn drawRow(a: *App, f: *Form, i: usize) void {
+fn drawVirtualSlice(a: *App, f: *Form, idxs: []const u16) void {
+    _ = f.card(@as(f32, @floatFromInt(idxs.len)) * widgets.row_h);
+    const vr = f.virtualRows(idxs.len, widgets.row_h, 1);
+    for (vr.first..vr.end) |row_i| {
+        const r = vr.rowRect(f.ui, row_i);
+        drawRowAt(a, f, idxs[row_i], r);
+    }
+}
+
+fn drawRowAt(a: *App, f: *Form, i: usize, r: Rect) void {
     const s = &a.keys;
     const b = &s.set.binds.items[i];
     const sub = if (i < s.subs.len) s.subs[i] else "";
-    const r = f.rowR(b.combo, sub, 260);
-    if (!widgets.visible(f.ui, r.y, r.h)) return;
+    if (s.mode == .edit and s.target == i) {
+        const hl: Rect = .{ .x = r.x - 10, .y = r.y + 4, .w = r.w + 20, .h = r.h - 8 };
+        f.ui.box(0, hl, theme.r_s, theme.alpha(theme.accent, if (theme.is_light) 0.10 else 0.14));
+    }
     const base = id_row + @as(u32, @intCast(i)) * 4;
     const edit = i18n.t("shortcuts.edit");
-    const off = if (s.isUser(b) and !s.hasBase(b.combo))
-        i18n.t("shortcuts.delete")
-    else
-        i18n.t("shortcuts.disable");
-    const reset = i18n.t("shortcuts.reset");
-    if (!b.active) return pills(f.ui, r, &.{base + 2}, &.{reset});
-    if (hb.hasEntry(s.entries, b.combo))
-        return pills(f.ui, r, &.{ base, base + 1, base + 2 }, &.{ edit, off, reset });
-    pills(f.ui, r, &.{ base, base + 1 }, &.{ edit, off });
+    const del = i18n.t("shortcuts.delete");
+    const has_reset = b.active and s.hasBase(b.combo) and hb.hasEntry(s.entries, b.combo);
+    widgets.drawRowText(f.ui, r, b.combo, sub, 0, if (has_reset) 310 else 250);
+    if (!b.active) {
+        const en = i18n.t("shortcuts.enable");
+        const labels = [_][]const u8{ edit, en, del };
+        const tones = [_]PillTone{ .normal, .primary, .danger };
+        return tonedPills(f.ui, r, &.{ base, base + 1, base + 2 }, &labels, &tones);
+    }
+    const dis = i18n.t("shortcuts.disable");
+    if (has_reset) {
+        const reset = i18n.t("shortcuts.reset");
+        const labels = [_][]const u8{ edit, dis, del, reset };
+        const tones = [_]PillTone{ .normal, .normal, .danger, .normal };
+        return tonedPills(f.ui, r, &.{ base, base + 1, base + 2, base + 3 }, &labels, &tones);
+    }
+    const labels = [_][]const u8{ edit, dis, del };
+    const tones = [_]PillTone{ .normal, .normal, .danger };
+    tonedPills(f.ui, r, &.{ base, base + 1, base + 2 }, &labels, &tones);
 }
 
 // ---- input
@@ -397,10 +519,13 @@ pub fn capture(a: *App, sym: u32, m: Mods) bool {
     return true;
 }
 
-fn openEditor(s: *State, mode: Mode, i: usize) void {
+fn openEditor(a: *App, mode: Mode, i: usize) void {
+    const s = &a.keys;
     s.mode = mode;
     s.target = i;
     s.recording = false;
+    s.scroll_editor = true;
+    ui_mod.motion.slideIn(a.window, tag_editor, 0, -8);
     if (mode == .add or i >= s.set.binds.items.len) {
         s.combo.set("");
         s.action.set("");
@@ -422,7 +547,7 @@ pub fn click(a: *App, id: u32) bool {
     defer tmp.deinit();
     const ta = tmp.allocator();
     switch (id) {
-        id_add => openEditor(s, .add, 0),
+        id_add => openEditor(a, .add, 0),
         id_delete_all => {
             const next = deleteAllEntries(s, ta) catch &.{};
             if (save(a, next)) {
@@ -476,14 +601,44 @@ fn deleteAllEntries(s: *const State, ta: Allocator) ![]const hb.Entry {
     return next;
 }
 
+/// Toggle commented-out disabled state of shortcut `i` without deleting it.
+fn toggleDisableEntries(s: *const State, ta: Allocator, i: usize) !?[]const hb.Entry {
+    if (i >= s.set.binds.items.len) return null;
+    const b = &s.set.binds.items[i];
+    if (b.active) {
+        return if (s.isUser(b))
+            try hb.setEntry(ta, s.entries, .{
+                .combo = b.combo, .action = b.action, .opts = b.opts, .disabled = true,
+            })
+        else
+            try hb.setEntry(ta, s.entries, .{ .combo = b.combo, .disabled = true });
+    }
+    if (s.entryOf(b.combo)) |e| {
+        if (e.action != null) {
+            return try hb.setEntry(ta, s.entries, .{
+                .combo = e.combo, .action = e.action, .opts = e.opts, .disabled = false,
+            });
+        }
+    }
+    return try hb.dropEntry(ta, s.entries, b.combo);
+}
+
 fn rowClick(a: *App, ta: Allocator, i: usize, button: u32) !void {
     const s = &a.keys;
     if (i >= s.set.binds.items.len) return;
     const b = &s.set.binds.items[i];
     switch (button) {
-        0 => openEditor(s, .edit, i),
+        0 => openEditor(a, .edit, i),
         1 => {
-            if (try removeBindEntries(s, ta, i)) |next| _ = save(a, next);
+            if (try toggleDisableEntries(s, ta, i)) |next| _ = save(a, next);
+        },
+        2 => {
+            if (try removeBindEntries(s, ta, i)) |next| {
+                if (save(a, next) and s.mode == .edit and s.target == i) {
+                    s.mode = null;
+                    s.recording = false;
+                }
+            }
         },
         else => _ = save(a, try hb.dropEntry(ta, s.entries, b.combo)),
     }
@@ -599,4 +754,13 @@ test "deleteAllEntries drops custom binds and unbinds all base shortcuts" {
     s.entries = &.{.{ .combo = "SUPER + T", .action = "hl.dsp.exec_cmd(\"foot\")" }};
     const dropped = (try removeBindEntries(&s, ta, 1)).?;
     try std.testing.expectEqual(@as(usize, 0), dropped.len);
+
+    // toggleDisableEntries comments out without dropping, then re-enables cleanly.
+    const dis_user = (try toggleDisableEntries(&s, ta, 1)).?;
+    try std.testing.expectEqual(@as(usize, 1), dis_user.len);
+    try std.testing.expect(dis_user[0].disabled);
+    try std.testing.expectEqualStrings("hl.dsp.exec_cmd(\"foot\")", dis_user[0].action.?);
+    const dis_base = (try toggleDisableEntries(&s, ta, 0)).?;
+    const qi = hb.findEntry(dis_base, "SUPER + Q").?;
+    try std.testing.expect(dis_base[qi].disabled and dis_base[qi].action == null);
 }

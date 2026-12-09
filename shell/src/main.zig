@@ -3,10 +3,15 @@
 //! calico-shell: the Calico desktop shell (M0 skeleton).
 const std = @import("std");
 
+const log_mod = @import("core/log.zig");
+
 /// No per-thread signal stack. glibc zero-fills the thread-local block of each
 /// thread, so a 256 KiB signal stack costs 256 KiB of memory in every thread.
 /// ReleaseFast installs no segfault handler, so nothing uses the stack.
-pub const std_options: std.Options = .{ .signal_stack_size = null };
+pub const std_options: std.Options = .{
+    .signal_stack_size = null,
+    .logFn = log_mod.stdLog,
+};
 const linux = std.os.linux;
 /// The compositor SDK. A driver module (plugins/<id>/driver.zig) reads it.
 pub const sdk = @import("compositor/api.zig");
@@ -185,6 +190,7 @@ pub fn main(init: std.process.Init) !u8 {
                 return 1;
             };
             defer shell.deinit();
+            defer log_mod.deinit();
             shell.run();
             return 0;
         },

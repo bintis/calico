@@ -16,8 +16,8 @@ const Entry = sw_mod.Entry;
 const Ui = ui_mod.Ui;
 const Rect = ui_mod.Rect;
 
-const open_ms: f32 = 240;
-const dying_ms: f32 = 240;
+const open_ms: f32 = 200;
+const dying_ms: f32 = 200;
 const dim_alpha_max: f32 = 0.58;
 
 const tag_root = ui_mod.tag("switcher.root", 0);
@@ -85,14 +85,13 @@ pub fn build(sw: *Switcher, ui: *Ui) void {
     sw.rest_quads = @splat(null);
     switch (sw.style) {
         .grid => buildGrid(sw, ui),
+        .niri => buildNiri(sw, ui),
+        .umbriel => buildUmbriel(sw, ui),
         .flip, .cover_flow => buildFlip(sw, ui),
     }
 }
 
-fn buildGrid(sw: *Switcher, ui: *Ui) void {
-    const panel = sw.panelRect();
-    ui.push(tag_root, .{});
-    defer ui.pop();
+fn drawPanelHeader(sw: *Switcher, ui: *Ui, panel: Rect) void {
     ui.glass(panel, .l3, theme.r_xl);
     const title_row: Rect = .{
         .x = panel.x + sw_mod.pad + 4,
@@ -116,6 +115,13 @@ fn buildGrid(sw: *Switcher, ui: *Ui) void {
         const txt = if (title.len > 0) title else i18n.t("surfaces.switcher.untitled");
         ui.fitted(title_row, txt, theme.title3, theme.text_primary, .medium, .center);
     }
+}
+
+fn buildGrid(sw: *Switcher, ui: *Ui) void {
+    const panel = sw.panelRect();
+    ui.push(tag_root, .{});
+    defer ui.pop();
+    drawPanelHeader(sw, ui, panel);
     if (sw.active_n == 0) {
         ui.fitted(
             sw.cardRect(0),
@@ -160,6 +166,174 @@ fn buildGrid(sw: *Switcher, ui: *Ui) void {
             .desktop => drawDesktop(sw, ui, box),
             .window => drawWindow(sw, ui, e, box),
         }
+    }
+}
+
+fn drawSelHighlight(ui: *Ui, r: Rect, rad: f32) void {
+    const ease = ui_mod.glide();
+    ui.scene.item(tag_glow, .{ .shadow = .{
+        .rect = r,
+        .radii = @splat(rad),
+        .shadow = .{
+            .color = theme.alpha(theme.accent, 0.34),
+            .offset = .{ 0, 0 },
+            .blur = 18,
+            .spread = 0,
+        },
+        .ease = ease,
+    } });
+    ui.scene.item(tag_select, .{ .box = .{
+        .rect = r,
+        .radii = @splat(rad),
+        .fill = .{ .color = theme.rgb(0xFFFFFF, 0.14) },
+        .edge = .{ .color = theme.alpha(theme.accent, 0.85), .width = 1.5 },
+        .ease = ease,
+    } });
+}
+
+fn buildNiri(sw: *Switcher, ui: *Ui) void {
+    const panel = sw.panelRect();
+    ui.push(tag_root, .{});
+    defer ui.pop();
+    drawPanelHeader(sw, ui, panel);
+    if (sw.active_n == 0) {
+        ui.fitted(
+            ui_mod.inset(panel, sw_mod.pad),
+            i18n.t("surfaces.switcher.no_match"),
+            theme.body,
+            theme.text_secondary,
+            .regular,
+            .center,
+        );
+        return;
+    }
+    const card_w: f32 = 224;
+    const gap: f32 = 12;
+    const inner_w = panel.w - 2 * sw_mod.pad;
+    const fit = @as(usize, @intFromFloat(@floor((inner_w + gap) / (card_w + gap))));
+    const vis_max = @max(@as(usize, 1), fit);
+    const vis = @min(sw.active_n, vis_max);
+    const sel_pos = sw.activePosOf(sw.selected) orelse 0;
+    const first = if (sw.active_n <= vis)
+        0
+    else
+        @min(sel_pos -| (vis / 2), sw.active_n - vis);
+    const total_w = @as(f32, @floatFromInt(vis)) * card_w + @as(f32, @floatFromInt(vis - 1)) * gap;
+    const x0 = panel.x + (panel.w - total_w) / 2;
+    const y0 = panel.y + sw_mod.pad + sw_mod.title_h;
+    const card_h: f32 = 176;
+    if (sel_pos >= first and sel_pos < first + vis) {
+        const sr: Rect = .{
+            .x = x0 + @as(f32, @floatFromInt(sel_pos - first)) * (card_w + gap),
+            .y = y0,
+            .w = card_w,
+            .h = card_h,
+        };
+        drawSelHighlight(ui, sr, theme.r_l);
+    }
+    for (0..vis) |k| {
+        const pos = first + k;
+        const entry_i = sw.active_idx[pos];
+        const e = &sw.entries[entry_i];
+        const cell: Rect = .{
+            .x = x0 + @as(f32, @floatFromInt(k)) * (card_w + gap),
+            .y = y0,
+            .w = card_w,
+            .h = card_h,
+        };
+        sw.rects[entry_i] = cell;
+        ui.hit(cell, sw_mod.id_card + @as(u32, @intCast(pos)));
+        const thumb_box: Rect = .{ .x = cell.x + 10, .y = cell.y + 10, .w = cell.w - 20, .h = 132 };
+        switch (e.kind) {
+            .desktop => drawDesktop(sw, ui, thumb_box),
+            .window => drawWindow(sw, ui, e, thumb_box),
+        }
+        const foot: Rect = .{ .x = cell.x + 12, .y = cell.y + 148, .w = cell.w - 24, .h = 20 };
+        const ws = e.workspace;
+        const tag = if (e.kind == .desktop)
+            i18n.t("surfaces.switcher.desktop")
+        else if (ws.len > 0)
+            ui.fmt("WS {s} · {s}", .{ ws, e.title })
+        else
+            e.title;
+        ui.fitted(foot, tag, theme.caption, theme.text_secondary, .medium, .center);
+    }
+}
+
+fn buildUmbriel(sw: *Switcher, ui: *Ui) void {
+    const panel = sw.panelRect();
+    ui.push(tag_root, .{});
+    defer ui.pop();
+    ui.glass(panel, .l3, theme.r_xl);
+    if (sw.active_n == 0) {
+        ui.fitted(
+            ui_mod.inset(panel, sw_mod.pad),
+            i18n.t("surfaces.switcher.no_match"),
+            theme.body,
+            theme.text_secondary,
+            .regular,
+            .center,
+        );
+        return;
+    }
+    const inner = ui_mod.inset(panel, sw_mod.pad);
+    const left_w = @floor(inner.w * 0.54);
+    const right_x = inner.x + left_w + 16;
+    const right_w = inner.w - left_w - 16;
+    const prev_box: Rect = .{ .x = inner.x, .y = inner.y + 6, .w = left_w, .h = inner.h - 46 };
+    const sel_idx = sw.selected;
+    if (sel_idx < sw.n) {
+        const ep = &sw.entries[sel_idx];
+        switch (ep.kind) {
+            .desktop => drawDesktop(sw, ui, prev_box),
+            .window => drawWindow(sw, ui, ep, prev_box),
+        }
+        const title_r: Rect = .{ .x = inner.x, .y = inner.y + inner.h - 32, .w = left_w, .h = 24 };
+        const txt = if (ep.title.len > 0) ep.title else i18n.t("surfaces.switcher.untitled");
+        ui.fitted(title_r, txt, theme.title3, theme.text_primary, .medium, .center);
+    }
+    ui.box(0, .{ .x = right_x - 8, .y = inner.y + 6, .w = 1, .h = inner.h - 12 }, 0, theme.outline);
+    const row_h: f32 = 42;
+    const vis_max = @max(@as(usize, 1), @as(usize, @intFromFloat(@floor(inner.h / row_h))));
+    const vis = @min(sw.active_n, vis_max);
+    const sel_pos = sw.activePosOf(sw.selected) orelse 0;
+    const first = if (sw.active_n <= vis)
+        0
+    else
+        @min(sel_pos -| (vis / 2), sw.active_n - vis);
+    for (0..vis) |k| {
+        const pos = first + k;
+        const entry_i = sw.active_idx[pos];
+        const e = &sw.entries[entry_i];
+        const row_r: Rect = .{
+            .x = right_x,
+            .y = inner.y + @as(f32, @floatFromInt(k)) * row_h,
+            .w = right_w,
+            .h = row_h - 4,
+        };
+        sw.rects[entry_i] = row_r;
+        ui.hit(row_r, sw_mod.id_card + @as(u32, @intCast(pos)));
+        if (entry_i == sw.selected) {
+            drawSelHighlight(ui, row_r, theme.r_m);
+        } else if (ui.hover == sw_mod.id_card + @as(u32, @intCast(pos))) {
+            ui.box(0, row_r, theme.r_m, theme.hover);
+        }
+        const app = sw.shell.apps.forClass(e.class);
+        const icon_name = if (app) |a| (if (a.icon.len > 0) a.icon else e.class) else e.class;
+        const ic: Rect = .{ .x = row_r.x + 8, .y = row_r.y + (row_r.h - 22) / 2, .w = 22, .h = 22 };
+        if (e.kind == .desktop) {
+            ui.icon(ic, .monitor, theme.text_primary);
+        } else {
+            sw.shell.icons.draw(ui, icon_name, ic, if (app) |a| a.name else e.class);
+        }
+        const lr: Rect = .{ .x = ic.x + 30, .y = row_r.y, .w = row_r.w - 42, .h = row_r.h };
+        const label = if (e.kind == .desktop)
+            i18n.t("surfaces.switcher.desktop")
+        else if (e.title.len > 0)
+            e.title
+        else
+            e.class;
+        ui.fitted(lr, label, theme.body, theme.text_primary, .medium, .start);
     }
 }
 
@@ -252,7 +426,7 @@ fn prepareCard(
     buf: *[flip.max_strips + 1]flip.Column,
 ) ?PreparedCard {
     const e = sw.entries[it.index];
-    const use_morph = sw.shell.config.current.switcher.morph and !config_mod.reduce_motion;
+    const use_morph = sw.shell.config.current.switcher.morph and config_mod.animOn();
     const m_eased = flip.easeOut(sw.morph);
     var lk = flip.lookFor(st, it.offset, sw.active_n);
     if (!use_morph and opened < 1 and st.preset == .cascade and it.offset < 0 and !it.ghost) {
@@ -330,7 +504,7 @@ fn buildFlip(sw: *Switcher, ui: *Ui) void {
 
     const stack_moving = !sw.spring.settled() or sw.fling.active or sw.dragging or
         sw.right_drag or sw.closing != null or sw.morph_dir != 0;
-    const want_lift = sw.shell.config.current.switcher.hover_lift and !config_mod.reduce_motion;
+    const want_lift = sw.shell.config.current.switcher.hover_lift and config_mod.animOn();
     sw.hover_animating = sw.hover_state.advance(dt, sw.hover_target, stack_moving, want_lift);
 
     const active_n = sw.active_n;
@@ -565,9 +739,13 @@ fn drawCaption(sw: *Switcher, ui: *Ui, e: Entry, dt: f32, open_alpha: f32) void 
     const lg = sw.label_glide;
     const r: Rect = .{ .x = lg.x - lg.w * 0.5, .y = lg.y, .w = lg.w, .h = 44.0 };
     ui.push(ui_mod.tag("switcher.caption", 0), .{ .alpha = lg.alpha * open_alpha });
-    ui.blur(r, 22);
-    ui.shadow(r, 22, theme.rgb(0, 0.38), 24, 8);
-    ui.boxEdge(0, r, 22, theme.glass_l2, theme.rgb(0xFFFFFF, 0.18));
+    if (theme.is_liquid) {
+        ui.drawLiquidGlass(r, .l2, 22);
+    } else {
+        ui.blur(r, 22);
+        ui.shadow(r, 22, theme.rgb(0, 0.38), 24, 8);
+        ui.boxEdge(0, r, 22, theme.glass_l2, theme.rgb(0xFFFFFF, 0.18));
+    }
     var x = r.x + 18.0;
     if (has_icon) {
         const app = sh.apps.forClass(e.class);
@@ -614,9 +792,13 @@ fn drawSearchPill(sw: *const Switcher, ui: *Ui, alpha: f32) void {
     const w = std.math.clamp(44.0 + qw + 14.0 + bw + 14.0, 240.0, max_pill_w);
     const r: Rect = .{ .x = (ui.width - w) * 0.5, .y = 44.0, .w = w, .h = 40.0 };
     ui.push(ui_mod.tag("switcher.search", 0), .{ .alpha = alpha });
-    ui.blur(r, 20);
-    ui.shadow(r, 20, theme.rgb(0, 0.38), 24, 8);
-    ui.boxEdge(0, r, 20, theme.glass_l3, theme.rgb(0xFFFFFF, 0.22));
+    if (theme.is_liquid) {
+        ui.drawLiquidGlass(r, .l3, 20);
+    } else {
+        ui.blur(r, 20);
+        ui.shadow(r, 20, theme.rgb(0, 0.38), 24, 8);
+        ui.boxEdge(0, r, 20, theme.glass_l3, theme.rgb(0xFFFFFF, 0.22));
+    }
     const sr: Rect = .{ .x = r.x + 14.0, .y = r.y + 11.0, .w = 18.0, .h = 18.0 };
     ui.icon(sr, .search, theme.text_secondary);
     const qw_room = @max(24.0, r.w - 42.0 - bw - 18.0);

@@ -23,40 +23,56 @@ pub fn draw(a: *App, f: *Form) void {
     const cfg = a.model.cfg;
     const names = cfg.tiling.workspace_names.slice();
     const fld: pages_sys.Field = .ws_name;
+    const has_layouts = caps_gate.caps.layouts;
 
-    f.section(i18n.t("system.ws.names"));
+    f.section(if (has_layouts) i18n.t("system.ws.combined") else i18n.t("system.ws.names"));
     _ = f.card(count * widgets.row_h);
-    for (0..count) |wi| {
-        const title = i18n.fmt(ui, "system.hypr.ws_n", .{wi + 1});
-        const r = f.rowR(title, "", 240);
-        const ed = a.editing == fld and a.ws_edit == wi;
-        const val = if (ed) a.edit_buf[0..a.edit_len] else ws_names.get(names, @intCast(wi + 1));
-        const pre = if (ed) a.preedit_buf[0..a.preedit_len] else "";
-        const id = app_mod.id_ws_name + @as(u32, @intCast(wi));
-        // An empty field shows the number: the bar shows it too.
-        const ph = ui.fmt("{d}", .{wi + 1});
-        const box = widgets.textField(ui, id, r, 240, val, ph, ed, pre, false);
-        if (ed) a.field_rects[@intFromEnum(fld)] = box;
-    }
-    f.space(24);
-
-    if (!caps_gate.caps.layouts) return;
-    f.section(i18n.t("system.hypr.ws_layouts"));
-    _ = f.card(9 * widgets.row_h);
     const ws_l = [_][]const u8{
         i18n.t("system.hypr.ws_default"),
         i18n.t("system.hypr.mode_tile"),
         i18n.t("system.hypr.mode_scroll"),
         i18n.t("system.hypr.mode_float"),
     };
-    for (0..9) |wi| {
-        const w_title = i18n.fmt(ui, "system.hypr.ws_n", .{wi + 1});
-        const sel: usize = if (cfg.tiling.ws_modes[wi]) |wm|
-            1 + @intFromEnum(wm)
-        else
-            0;
-        const base = app_mod.id_ws_mode + @as(u32, @intCast(wi * 4));
-        f.segRowR(base, w_title, "", 300, &ws_l, sel);
+    const vr = f.virtualRows(count, widgets.row_h, 1);
+    if (a.editing == fld and (a.ws_edit < vr.first or a.ws_edit >= vr.end)) {
+        a.field_rects[@intFromEnum(fld)] = .{};
+    }
+    for (vr.first..vr.end) |wi| {
+        const title = i18n.fmt(ui, "system.hypr.ws_n", .{wi + 1});
+        const r = vr.rowRect(ui, wi);
+        const ed = a.editing == fld and a.ws_edit == wi;
+        const val = if (ed) a.edit_buf[0..a.edit_len] else ws_names.get(names, @intCast(wi + 1));
+        const pre = if (ed) a.preedit_buf[0..a.preedit_len] else "";
+        const id = app_mod.id_ws_name + @as(u32, @intCast(wi));
+        // An empty field shows the number: the bar shows it too.
+        const ph = ui.fmt("{d}", .{wi + 1});
+        if (has_layouts) {
+            const seg_w = std.math.clamp(r.w * 0.46, 224, 304);
+            const name_w = std.math.clamp(r.w - seg_w - 116, 84, 184);
+            const reserve = seg_w + name_w + 12;
+            widgets.drawRowText(ui, r, title, "", 0, reserve);
+            const seg_box: widgets.Rect = .{
+                .x = r.x + r.w - seg_w, .y = r.y + (r.h - 32) / 2, .w = seg_w, .h = 32,
+            };
+            const sel: usize = if (cfg.tiling.ws_modes[wi]) |wm|
+                1 + @intFromEnum(wm)
+            else
+                0;
+            const base = app_mod.id_ws_mode + @as(u32, @intCast(wi * 4));
+            widgets.segmentedFill(ui, base, seg_box, &ws_l, &.{}, sel);
+            const name_box: widgets.Rect = .{
+                .x = seg_box.x - 12 - name_w,
+                .y = r.y + (r.h - 32) / 2,
+                .w = name_w,
+                .h = 32,
+            };
+            const box = widgets.textFieldIn(ui, id, name_box, val, ph, ed, pre, false);
+            if (ed) a.field_rects[@intFromEnum(fld)] = box;
+        } else {
+            widgets.drawRowText(ui, r, title, "", 0, 240);
+            const box = widgets.textField(ui, id, r, 240, val, ph, ed, pre, false);
+            if (ed) a.field_rects[@intFromEnum(fld)] = box;
+        }
     }
     f.space(24);
 }

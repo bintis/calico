@@ -247,14 +247,9 @@ pub const WsHover = struct {
             return;
         }
         const dy = bar_mod.slideToBar(bar_dock.edge(wh.shell), 4);
-        s.animate(tag_root, .{
-            .property = .translation, .to = dy, .duration_ms = 80, .curve = theme.in,
-        });
-        s.animate(tag_root, .{
-            .property = .opacity, .to = .{ 0, 0 }, .duration_ms = 80, .curve = theme.in,
-        });
+        ui_mod.motion.slideOut(s, tag_root, dy[0], dy[1]);
         s.setInput(&.{});
-        wh.drop_timer.after(95);
+        wh.drop_timer.after(ui_mod.motion.close_delay_ms);
     }
 
     fn destroyNow(wh: *WsHover) void {
@@ -324,14 +319,7 @@ pub const WsHover = struct {
 
     fn animateOpen(wh: *WsHover, s: *Surface) void {
         const dy = bar_mod.slideToBar(bar_dock.edge(wh.shell), 6);
-        s.animateAfterBuild(tag_root, .{
-            .property = .translation, .from = dy, .to = .{ 0, 0 },
-            .duration_ms = 110, .curve = theme.snappy,
-        });
-        s.animateAfterBuild(tag_root, .{
-            .property = .opacity, .from = .{ 0.4, 0.4 }, .to = .{ 1, 1 },
-            .duration_ms = 90, .curve = theme.out,
-        });
+        ui_mod.motion.slideIn(s, tag_root, dy[0], dy[1]);
     }
 };
 
@@ -383,9 +371,13 @@ fn buildWs(wh: *WsHover, ui: *Ui) void {
     const card: Rect = .{ .x = pad_v, .y = pad_v, .w = cw, .h = wh.size_h - 2 * pad_v };
     var fill = theme.glass_l3;
     fill[3] = @max(fill[3], 0.78);
-    ui.blur(card, theme.r_m);
-    ui.shadow(card, theme.r_m, theme.rgb(0, 0.20), 8, 2);
-    ui.boxEdge(0, card, theme.r_m, fill, theme.outline);
+    if (theme.is_liquid) {
+        ui.drawLiquidChrome(card, theme.r_m, fill, .l3, true);
+    } else {
+        ui.blur(card, theme.r_m);
+        ui.shadow(card, theme.r_m, theme.rgb(0, 0.20), 8, 2);
+        ui.boxEdge(0, card, theme.r_m, fill, theme.outline);
+    }
 
     const n = wsWindowCount(snap, wh.ws_id);
     const ws_name = ws_menu.nameOf(sh, wh.ws_id);
@@ -439,9 +431,13 @@ fn build(context: *anyopaque, ui: *Ui) void {
     const tr = theme.controlRadius(tip.h);
     var fill = theme.glass_l3;
     fill[3] = @max(fill[3], 0.78);
-    ui.blur(tip, tr);
-    ui.shadow(tip, tr, theme.rgb(0, 0.20), 8, 2);
-    ui.boxEdge(0, tip, tr, fill, theme.outline);
+    if (theme.is_liquid) {
+        ui.drawLiquidChrome(tip, tr, fill, .l3, true);
+    } else {
+        ui.blur(tip, tr);
+        ui.shadow(tip, tr, theme.rgb(0, 0.20), 8, 2);
+        ui.boxEdge(0, tip, tr, fill, theme.outline);
+    }
     ui.fitted(
         ui_mod.insetXY(tip, 10, 0),
         txt,

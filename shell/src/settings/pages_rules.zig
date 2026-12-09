@@ -225,17 +225,23 @@ pub fn draw(a: *App, f: *Form) void {
     if (!st.loaded) load(a);
     f.sectionButton(i18n.t("system.rules.list"), id_add, i18n.t("system.ime.rule_add"));
     _ = f.card(@as(f32, @floatFromInt(@max(1, st.list.n))) * widgets.row_h);
-    if (st.list.n == 0) _ = f.row(i18n.t("system.rules.empty"), i18n.t("system.rules.empty_sub"));
-    for (st.list.slice(), 0..) |*rule, i| {
-        const name = if (rule.class.len > 0) rule.class.slice() else rule.title.slice();
-        const r = f.rowR(name, summary(ui, rule), 2 * 34);
-        if (!widgets.visible(ui, r.y, r.h)) continue;
-        const icons = [_]ui_mod.Icon{ .sliders, .trash };
-        for (icons, [_]u32{ id_edit, id_del }, 0..) |icon, id, k| {
-            const x = r.x + r.w - 2 * 34 + 6 + 34 * @as(f32, @floatFromInt(k));
-            const b: Rect = .{ .x = x, .y = r.y + (r.h - 28) / 2, .w = 28, .h = 28 };
-            _ = ui.button(id + @as(u32, @intCast(i)), b, theme.r_s);
-            ui.icon(ui_mod.centered(b, 13, 13), icon, theme.text_secondary);
+    if (st.list.n == 0) {
+        _ = f.row(i18n.t("system.rules.empty"), i18n.t("system.rules.empty_sub"));
+    } else {
+        const vr = f.virtualRows(st.list.n, widgets.row_h, 1);
+        const rules = st.list.slice();
+        for (vr.first..vr.end) |i| {
+            const rule = &rules[i];
+            const name = if (rule.class.len > 0) rule.class.slice() else rule.title.slice();
+            const r = vr.rowRect(ui, i);
+            widgets.drawRowText(ui, r, name, summary(ui, rule), 0, 2 * 34);
+            const icons = [_]ui_mod.Icon{ .sliders, .trash };
+            for (icons, [_]u32{ id_edit, id_del }, 0..) |icon, id, k| {
+                const x = r.x + r.w - 2 * 34 + 6 + 34 * @as(f32, @floatFromInt(k));
+                const b: Rect = .{ .x = x, .y = r.y + (r.h - 28) / 2, .w = 28, .h = 28 };
+                _ = ui.button(id + @as(u32, @intCast(i)), b, theme.r_s);
+                ui.icon(ui_mod.centered(b, 13, 13), icon, theme.text_secondary);
+            }
         }
     }
     if (st.sel != null) return editor(a, f, caps_gate.ruleCaps() orelse .{});
@@ -277,7 +283,7 @@ fn editor(a: *App, f: *Form, caps: wr.Caps) void {
     const pr = f.rowH("", "", pick_h);
     if (widgets.visible(ui, pr.y, pr.h)) {
         const hint = if (labels.len == 0) i18n.t("system.ime.rule_pick_hint") else "";
-        class_picker.caption(ui, pr, i18n.t("system.ime.rule_pick"), hint);
+        class_picker.caption(ui, pr, i18n.t("system.rules.pick_open_apps"), hint);
         st.pick.draw(a, ui, pr, id_pick, d.class.slice());
     }
     if (caps.title) textRow(a, f, .title, pattern_sub, "Picture-in-Picture");

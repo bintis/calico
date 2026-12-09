@@ -18,6 +18,7 @@ const ui_mod = @import("../ui/ui.zig");
 const config_mod = @import("config.zig");
 const shell_mod = @import("../shell.zig");
 const hyprland_built = @import("build_options").hyprland;
+const comp_api = @import("../compositor/api.zig");
 const Shell = shell_mod.Shell;
 const Output = shell_mod.Output;
 
@@ -267,7 +268,13 @@ pub const Surface = struct {
     }
 
     pub fn syncBlur(s: *Surface, clear: bool) void {
-        const on = !clear and !s.blur_muted and s.shell.config.current.hyprland.blur;
+        // With [hyprland] native_blur and a driver that supports it, the
+        // compositor blurs these layers itself by the alpha of each device
+        // pixel (smooth round corners). The shell's blur region steps by whole
+        // logical pixels.
+        const by_rule = s.shell.config.current.hyprland.native_blur and nativeBlurLayer(s) and
+            comp_api.caps(@as(comp_api.DriverId, s.shell.comp.driver)).native_layer_blur;
+        const on = !clear and !s.blur_muted and s.shell.config.current.hyprland.blur and !by_rule;
         const want = if (on) s.blurs[0..s.blur_n] else s.blurs[0..0];
         const prev = std.mem.sliceAsBytes(s.sent_blurs[0..s.sent_blur_n]);
         if (std.mem.eql(u8, std.mem.sliceAsBytes(want), prev)) return;
@@ -805,6 +812,24 @@ const frame_listener: c.struct_wl_callback_listener = .{ .done = frameDone };
 
 pub fn hasNativeFocusGrab(sh: *const Shell) bool {
     return if (hyprland_built) sh.focus_grab != null else false;
+}
+
+/// Layers that the compositor blurs with [hyprland] native_blur (the driver
+/// writes the matching rules, e.g. plugins/hyprland/lua.zig). The IME keeps
+/// its blur region: it drops the region when it fades out, so no blur pops at
+/// the end of the fade.
+const native_blur_namespaces = [_][]const u8{
+    "calico-bar",   "calico-dock",          "calico-popup",    "calico-menu",
+    "calico-osd",   "calico-notifications", "calico-launcher", "calico-clipboard",
+    "calico-guide", "calico-switcher",
+};
+
+fn nativeBlurLayer(s: *const Surface) bool {
+    if (s.lock_surface != null) return false;
+    for (native_blur_namespaces) |ns| {
+        if (std.mem.eql(u8, ns, s.config.namespace)) return true;
+    }
+    return false;
 }
 
 const Catcher = struct {

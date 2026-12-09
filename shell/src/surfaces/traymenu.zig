@@ -153,6 +153,8 @@ pub const TrayMenu = struct {
     fn open(m: *TrayMenu, it: *Item, bar: *Bar, at: [2]f32) void {
         if (it.service.len > 256 or it.menu.len > 256 or it.owner.len > 64 or
             it.path.len > 256) return;
+        m.timer.cancel();
+        m.focus_timer.cancel();
         m.service.set(it.service);
         m.menu_path.set(it.menu);
         m.owner.set(it.owner);
@@ -209,13 +211,12 @@ pub const TrayMenu = struct {
             m.shell.invalidateBars();
             return;
         }
-        s.animate(tag_root, .{ .property = .translation, .to = .{ 0, -6 }, .duration_ms = 110, .curve = theme.in });
-        s.animate(tag_root, .{ .property = .opacity, .to = .{ 0, 0 }, .duration_ms = 110, .curve = theme.in });
+        ui_mod.motion.slideOut(s, tag_root, 0, -6);
         s.setInput(&.{});
         var cfg = s.config;
         cfg.keyboard = .none;
         s.reconfigure(cfg);
-        m.timer.after(160);
+        m.timer.after(ui_mod.motion.close_delay_ms);
         m.shell.invalidateBars();
     }
 
@@ -230,6 +231,9 @@ pub const TrayMenu = struct {
     pub fn forgetOutput(m: *TrayMenu, o: *Output) void {
         const b = m.bar orelse return;
         if (b.output != o) return;
+        m.timer.cancel();
+        m.focus_timer.cancel();
+        m.shell.bus.cancel(m);
         m.grab.release();
         if (m.surface) |s| s.destroy();
         m.surface = null;
@@ -495,10 +499,7 @@ fn menuOf(context: *anyopaque) *TrayMenu {
 }
 
 fn animateOpen(s: *Surface) void {
-    s.animateAfterBuild(tag_root, .{ .property = .translation, .from = .{ 0, -10 },
-        .to = .{ 0, 0 }, .duration_ms = 180, .curve = theme.snappy });
-    s.animateAfterBuild(tag_root, .{ .property = .opacity, .from = .{ 0, 0 },
-        .to = .{ 1, 1 }, .duration_ms = 120, .curve = theme.out });
+    ui_mod.motion.slideIn(s, tag_root, 0, -10);
 }
 
 fn onTimer(context: *anyopaque) void {
@@ -710,6 +711,9 @@ fn event(context: *anyopaque, s: *Surface, ev: surface_mod.Event) void {
             s.invalidate();
         },
         .closed => {
+            m.timer.cancel();
+            m.focus_timer.cancel();
+            m.shell.bus.cancel(m);
             m.grab.release();
             if (m.surface) |sf| sf.destroy();
             m.surface = null;

@@ -23,6 +23,7 @@ const comp_mod = @import("../compositor/api.zig");
 const popup_mod = @import("popup.zig");
 const dock_mod = @import("dock.zig");
 const bar_mod = @import("bar.zig");
+const bar_slots = @import("bar_slots.zig");
 const bar_dock = @import("bar_dock.zig");
 const bar_pill = @import("bar_pill.zig");
 const traybar = @import("traybar.zig");
@@ -135,6 +136,9 @@ pub fn order(cfg: *const config.Config.Bar, right: bool, out: *[applet_n]Applet)
 const Unit = struct {
     plugin: ?usize = null,
     applet: Applet = .launcher,
+    kind: ?config.AppletKind = null,
+    slot_idx: u8 = 0,
+    arg: config.FixedText(32) = .{},
     /// Units that are neighbors and have the same group are one group.
     group: u8,
     /// The key of the width ease of a panel that starts with this unit.
@@ -220,6 +224,12 @@ fn wideCell(b: *const Bar, id: u32) bool {
     const base = bar_mod.id_plugin_base;
     const plugins = &b.shell.plugins;
     if (id >= base and id < base + plugins.n) return !plugins.items[id - base].icon_only;
+    if (id >= bar_mod.id_slot_base and id < bar_mod.id_slot_base + config.max_slots) {
+        return switch (b.slot_kinds[id - bar_mod.id_slot_base]) {
+            .clock, .media, .resources => true,
+            else => false,
+        };
+    }
     return switch (@as(Id, @fromBackingInt(@intCast(id)))) {
         .clock, .media, .resources => true,
         else => false,
@@ -321,9 +331,10 @@ const Ctx = struct {
         const w = if (big) c.m.icon else c.m.glyph + 16;
         if (c.dry) return w;
         const g = if (big) c.m.launcher else c.m.glyph;
-        const r = c.plate(@intFromEnum(id), x, w);
-        c.b.anchors[@intFromEnum(id)] = r;
-        c.enter(@intFromEnum(id), r);
+        const hid = c.b.hitId(id);
+        const r = c.plate(hid, x, w);
+        c.b.recordSlot(id, r);
+        c.enter(hid, r);
         c.ui.icon(c.mid(g, g), icon, color);
         c.ui.pop();
         return w;
@@ -512,10 +523,10 @@ const Ctx = struct {
         const w = extra_w + block + 20;
         if (c.dry) return w;
 
-        const id = @intFromEnum(Id.clock);
+        const id = c.b.hitId(.clock);
         const r = c.plateRect(x0, w);
         b.pill = r;
-        b.anchors[id] = r;
+        c.b.recordSlot(.clock, r);
         b.hover = ui.button(id, r, c.radius());
         c.enter(id, r);
         defer ui.pop();
@@ -549,9 +560,9 @@ const Ctx = struct {
         const tw = @min(@as(f32, 240), @ceil(ui.textWidth(title, theme.body, .regular)) + 2);
         const w = 8 + g + (if (title.len > 0) 6 + tw else 0) + 8;
         if (c.dry) return w;
-        const id = @intFromEnum(Id.media);
+        const id = c.b.hitId(.media);
         const r = c.plate(id, x0, w);
-        c.b.anchors[id] = r;
+        c.b.recordSlot(.media, r);
         c.enter(id, r);
         const icon: ui_mod.Icon = if (sh.media.playing()) .music else .pause;
         ui.icon(c.at(8, @round((r.h - g) / 2), g, g), icon, theme.text_primary);
@@ -617,9 +628,9 @@ const Ctx = struct {
         const cw = @max(c.m.glyph + 12, @ceil(ui.textWidth("100%", c.m.t2, .medium)) + 8);
         const w = cols * cw + 8;
         if (c.dry) return w;
-        const id = @intFromEnum(Id.resources);
+        const id = c.b.hitId(.resources);
         const r = c.plate(id, x0, w);
-        c.b.anchors[id] = r;
+        c.b.recordSlot(.resources, r);
         const bars = sh.config.current.resources.usage_bars;
         c.enter(id, r);
         c.resource(4, cw, .cpu, st.cpu_pct, bars);
@@ -634,9 +645,9 @@ const Ctx = struct {
         const badge = c.b.shell.kimpanel.shortBadge();
         const w = @max(c.m.glyph + 16, @ceil(ui.textWidth(badge, c.m.t1, .bold)) + 14);
         if (c.dry) return w;
-        const id = @intFromEnum(Id.ime);
+        const id = c.b.hitId(.ime);
         const r = c.plate(id, x0, w);
-        c.b.anchors[id] = r;
+        c.b.recordSlot(.ime, r);
         c.enter(id, r);
         ui.label(c.at(0, 0, w, r.h), badge, c.m.t1, theme.text_primary, .bold, .center);
         ui.pop();
@@ -689,7 +700,32 @@ const Ctx = struct {
     }
 
     fn unit(c: *Ctx, u: Unit, x: f32) f32 {
+        if (u.kind) |k| return c.customUnit(k, u.slot_idx, u.arg.slice(), x);
         return if (u.plugin) |idx| c.plugin(idx, x) else c.applet(u.applet, x);
+    }
+
+    fn customUnit(c: *Ctx, k: config.AppletKind, si: u8, arg: []const u8, x: f32) f32 {
+        const b = c.b;
+        if (!c.dry and si < b.slot_kinds.len) {
+            b.slot_kinds[si] = k;
+            b.slot_args[si].set(arg);
+        }
+        b.cur_slot_idx = si;
+        defer b.cur_slot_idx = null;
+        if (bar_slots.kindToApplet(k)) |ap| return c.applet(ap, x);
+        return switch (k) {
+            .spacer => bar_slots.spacerWidth(arg),
+            .separator => blk: {
+                if (!c.dry) {
+                    const line: Rect = .{ .x = x + 5, .y = c.y + 14, .w = 1, .h = c.m.h - 28 };
+                    c.ui.box(0, line, 0, theme.separator);
+                }
+                break :blk 11;
+            },
+            .show_desktop => c.glyph(.show_desktop, x, .monitor, theme.text_secondary),
+            .plugin => if (bar_slots.findPlugin(b.shell, arg)) |pi| c.plugin(pi, x) else 0,
+            else => 0,
+        };
     }
 
     fn addPlugins(c: *Ctx, s: *Side, zone: config.BarZone) void {
@@ -705,8 +741,36 @@ const Ctx = struct {
     fn collect(c: *Ctx, right: bool, nest: bool) Side {
         var s: Side = .{};
         c.dry = true;
+        const bar_cfg = &c.b.shell.config.current.bar;
+        if (bar_cfg.custom_layout) {
+            const lay = bar_cfg.resolvedLayout();
+            const zones: []const config.BarZone = if (!right) &.{.left} else &.{ .right, .center };
+            for (zones) |z| {
+                for (0..lay.island_count) |ii| {
+                    if (lay.islands[ii].zone != z) continue;
+                    const grp: u8 = @intCast(ii + 1);
+                    const key: u5 = @intCast(@min(ii, 29));
+                    for (0..lay.slot_count) |si| {
+                        const sl = &lay.slots[si];
+                        if (sl.island != ii) continue;
+                        const w = c.customUnit(sl.kind, @intCast(si), sl.arg.slice(), 0);
+                        var u: Unit = .{
+                            .kind = sl.kind,
+                            .slot_idx = @intCast(si),
+                            .group = grp,
+                            .key = key,
+                            .w = w,
+                        };
+                        u.arg.set(sl.arg.slice());
+                        s.add(u);
+                    }
+                }
+            }
+            s.group(nest, right);
+            return s;
+        }
         var list: [applet_n]Applet = undefined;
-        const n = order(&c.b.shell.config.current.bar, right, &list);
+        const n = order(bar_cfg, right, &list);
         if (right) c.addPlugins(&s, .right);
         // The plugins of the center zone are before the power item.
         var center = !right;

@@ -171,12 +171,44 @@ pub const Icons = struct {
             const ip = std.fmt.bufPrintSentinel(
                 &ibuf, "{s}/index.theme", .{root}, 0,
             ) catch continue;
-            const text = files.read(ts, ip, 256 << 10) orelse continue;
+            const text = files.read(ts, ip, 256 << 10) orelse {
+                if (std.ascii.eqlIgnoreCase(name, "hicolor")) {
+                    ic.scanLooseHicolor(root);
+                    ic.themes += 1;
+                }
+                continue;
+            };
             if (inh_out) |out| if (inh_len) |lens| if (inh_n) |cnt| {
                 parseInherits(text, out, lens, cnt);
             };
             ic.addTheme(root, text);
             ic.themes += 1;
+        }
+    }
+
+    fn scanLooseHicolor(ic: *Icons, root: []const u8) void {
+        const arena = ic.arena.allocator();
+        const specs = [_]struct { sub: []const u8, size: u32, scal: bool }{
+            .{ .sub = "scalable/apps", .size = 128, .scal = true },
+            .{ .sub = "512x512/apps", .size = 512, .scal = true },
+            .{ .sub = "256x256/apps", .size = 256, .scal = true },
+            .{ .sub = "192x192/apps", .size = 192, .scal = true },
+            .{ .sub = "128x128/apps", .size = 128, .scal = true },
+            .{ .sub = "96x96/apps", .size = 96, .scal = false },
+            .{ .sub = "64x64/apps", .size = 64, .scal = false },
+            .{ .sub = "48x48/apps", .size = 48, .scal = false },
+            .{ .sub = "32x32/apps", .size = 32, .scal = false },
+            .{ .sub = "24x24/apps", .size = 24, .scal = false },
+            .{ .sub = "16x16/apps", .size = 16, .scal = false },
+            .{ .sub = "apps", .size = 64, .scal = false },
+        };
+        for (specs) |sp| {
+            const p = files.joinZ(arena, &.{ root, sp.sub }) orelse continue;
+            if (c.access(p.ptr, c.R_OK) != 0) continue;
+            ic.dirs.append(ic.gpa, .{
+                .path = p, .size = sp.size, .scalable = sp.scal, .symbolic = false,
+                .theme = ic.themes,
+            }) catch {};
         }
     }
 
@@ -189,11 +221,33 @@ pub const Icons = struct {
         const scratch = tmp.allocator();
         var bases: std.ArrayList([]const u8) = .empty;
         const xdg_home = proc.env("XDG_DATA_HOME", "");
-        if (xdg_home.len > 0) if (files.joinZ(scratch, &.{ xdg_home, "icons" })) |xp|
-            bases.append(scratch, xp) catch {};
+        if (xdg_home.len > 0) {
+            if (files.joinZ(scratch, &.{ xdg_home, "icons" })) |xp| {
+                bases.append(scratch, xp) catch {};
+                if (c.access(xp.ptr, c.R_OK) == 0) {
+                    if (files.joinZ(arena, &.{ xdg_home, "icons" })) |ap| {
+                        ic.pixmaps.append(ic.gpa, ap) catch {};
+                    }
+                }
+            }
+            if (files.joinZ(arena, &.{ xdg_home, "pixmaps" })) |pp| {
+                if (c.access(pp.ptr, c.R_OK) == 0) ic.pixmaps.append(ic.gpa, pp) catch {};
+            }
+        }
         const home = proc.env("HOME", "");
-        if (home.len > 0) if (files.joinZ(scratch, &.{ home, ".local/share/icons" })) |hp|
-            bases.append(scratch, hp) catch {};
+        if (home.len > 0) {
+            if (files.joinZ(scratch, &.{ home, ".local/share/icons" })) |hp| {
+                bases.append(scratch, hp) catch {};
+                if (c.access(hp.ptr, c.R_OK) == 0) {
+                    if (files.joinZ(arena, &.{ home, ".local/share/icons" })) |ap| {
+                        ic.pixmaps.append(ic.gpa, ap) catch {};
+                    }
+                }
+            }
+            if (files.joinZ(arena, &.{ home, ".local/share/pixmaps" })) |pp| {
+                if (c.access(pp.ptr, c.R_OK) == 0) ic.pixmaps.append(ic.gpa, pp) catch {};
+            }
+        }
         const ddirs = proc.env("XDG_DATA_DIRS", "/usr/local/share:/usr/share");
         var it = std.mem.tokenizeScalar(u8, ddirs, ':');
         while (it.next()) |d| {
@@ -311,20 +365,43 @@ pub const Icons = struct {
         var kw = std.Io.Writer.fixed(key_buf);
         kw.writeAll(lookup) catch return null;
         var best: ?Found = null;
-        if (name.len > 0 and name[0] == '/') {
-            const z = files.joinZ(arena, &.{name}) orelse return null;
-            if (c.access(z.ptr, c.R_OK) == 0)
+        if (name.len > 0 and (name[0] == '/' or std.mem.startsWith(u8, name, "~/"))) {
+            const z = if (name[0] == '/')
+                files.joinZ(arena, &.{name}) orelse return null
+            else blk: {
+                const hm = proc.env("HOME", "");
+                if (hm.len == 0) return null;
+                break :blk files.joinZ(arena, &.{ hm, name[2..] }) orelse return null;
+            };
+            if (c.access(z.ptr, c.R_OK) == 0) {
                 best = .{ .path = z, .svg = std.mem.endsWith(u8, name, ".svg"), .size = 0 };
+            }
         } else if (name.len > 0) {
             var buffer: [1024]u8 = undefined;
             var best_theme: u16 = 0;
             const want_sym = std.mem.endsWith(u8, name, "-symbolic");
+            const has_ext = hasExt(name, "svg png webp jpg jpeg");
             passes: for ([_]bool{ px >= 48, false }) |strict| for (ic.dirs.items) |d| {
                 if (!strict and best != null) break :passes;
                 if (best != null and d.theme != best_theme) break;
                 if (d.symbolic != want_sym) continue;
                 if (strict and !d.scalable and d.size < 32) continue;
-                for ([_][]const u8{ "svg", "png" }) |ext| {
+                if (has_ext) {
+                    const p = std.fmt.bufPrintSentinel(
+                        &buffer, "{s}/{s}", .{ d.path, name }, 0,
+                    ) catch continue;
+                    if (c.access(p.ptr, c.R_OK) == 0) {
+                        const z = files.joinZ(arena, &.{p}) orelse continue;
+                        const cand: Found = .{
+                            .path = z, .svg = std.mem.endsWith(u8, name, ".svg"),
+                            .size = if (d.scalable) 0 else d.size,
+                        };
+                        if (best == null) best_theme = d.theme;
+                        if (best == null or better(cand, best.?, px)) best = cand;
+                    }
+                    continue;
+                }
+                for ([_][]const u8{ "svg", "png", "webp", "jpg" }) |ext| {
                     const p = std.fmt.bufPrintSentinel(
                         &buffer, "{s}/{s}.{s}", .{ d.path, name, ext }, 0,
                     ) catch continue;
@@ -337,13 +414,25 @@ pub const Icons = struct {
                     if (best == null or better(cand, best.?, px)) best = cand;
                 }
             };
-            if (best == null) for (ic.pixmaps.items) |dir| for ([_][]const u8{ "svg", "png" }) |ext| {
-                const p = std.fmt.bufPrintSentinel(
-                    &buffer, "{s}/{s}.{s}", .{ dir, name, ext }, 0,
-                ) catch continue;
-                if (best == null and c.access(p.ptr, c.R_OK) == 0) {
-                    const z = files.joinZ(arena, &.{p}) orelse continue;
-                    best = .{ .path = z, .svg = ext[0] == 's', .size = 0 };
+            if (best == null) for (ic.pixmaps.items) |dir| {
+                if (has_ext) {
+                    const p = std.fmt.bufPrintSentinel(
+                        &buffer, "{s}/{s}", .{ dir, name }, 0,
+                    ) catch continue;
+                    if (best == null and c.access(p.ptr, c.R_OK) == 0) {
+                        const z = files.joinZ(arena, &.{p}) orelse continue;
+                        best = .{ .path = z, .svg = std.mem.endsWith(u8, name, ".svg"), .size = 0 };
+                    }
+                    continue;
+                }
+                for ([_][]const u8{ "svg", "png", "webp", "jpg" }) |ext| {
+                    const p = std.fmt.bufPrintSentinel(
+                        &buffer, "{s}/{s}.{s}", .{ dir, name, ext }, 0,
+                    ) catch continue;
+                    if (best == null and c.access(p.ptr, c.R_OK) == 0) {
+                        const z = files.joinZ(arena, &.{p}) orelse continue;
+                        best = .{ .path = z, .svg = ext[0] == 's', .size = 0 };
+                    }
                 }
             };
         }
@@ -1194,4 +1283,34 @@ test "icon theme fallback: chosen theme, Inherits, hicolor, built-in list" {
     ic.scanBases(&.{base});
     const f = ic.resolve("a", 48) orelse return error.TestUnexpectedResult;
     try std.testing.expect(std.mem.indexOf(u8, f.path, "/Adwaita/") != null);
+}
+
+test "user hicolor without index.theme and loose icon files resolve" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var pbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const base = pbuf[0..try tmp.dir.realPath(std.testing.io, &pbuf)];
+    var dbuf: [512]u8 = undefined;
+    const hdir = try std.fmt.bufPrint(&dbuf, "{s}/hicolor/256x256/apps", .{base});
+    try std.testing.expect(files.makePath(hdir));
+    var fbuf: [512]u8 = undefined;
+    const hp = try std.fmt.bufPrint(&fbuf, "{s}/mhxy.png", .{hdir});
+    try std.testing.expect(files.writeAtomic(hp, "png"));
+    const lp = try std.fmt.bufPrint(&fbuf, "{s}/loose.png", .{base});
+    try std.testing.expect(files.writeAtomic(lp, "png"));
+
+    var ic = Icons.init(std.testing.allocator);
+    defer ic.deinit();
+    ic.setTheme("");
+    const zbase = try ic.arena.allocator().alloc(u8, base.len + 1);
+    for (base, 0..) |ch, idx| zbase[idx] = ch;
+    zbase[base.len] = 0;
+    try ic.pixmaps.append(ic.gpa, zbase[0..base.len :0]);
+    ic.scanBases(&.{base});
+    const r1 = ic.resolve("mhxy", 64) orelse return error.TestUnexpectedResult;
+    try std.testing.expect(std.mem.endsWith(u8, r1.path, "/256x256/apps/mhxy.png"));
+    const r2 = ic.resolve("loose", 64) orelse return error.TestUnexpectedResult;
+    try std.testing.expect(std.mem.endsWith(u8, r2.path, "/loose.png"));
+    const r3 = ic.resolve("loose.png", 64) orelse return error.TestUnexpectedResult;
+    try std.testing.expect(std.mem.endsWith(u8, r3.path, "/loose.png"));
 }

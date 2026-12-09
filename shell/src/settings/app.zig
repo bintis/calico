@@ -24,6 +24,7 @@ const memory = @import("../core/memory.zig");
 const proc = @import("../core/proc.zig");
 const report = @import("../core/report.zig");
 const ui_mod = @import("../ui/ui.zig");
+const vlist = @import("../ui/vlist.zig");
 const apps_mod = @import("../services/apps.zig");
 const Icons = @import("../services/appicons.zig").Icons;
 const audio_mod = @import("../services/audio.zig");
@@ -52,6 +53,9 @@ const caps_gate = @import("caps_gate.zig");
 const pages_keys = caps_gate.keys;
 const pages_cmds = @import("pages_cmds.zig");
 const pages_launcher = @import("pages_launcher.zig");
+const pages_advanced = @import("pages_advanced.zig");
+const sidebar_mod = @import("sidebar.zig");
+const search_mod = @import("search.zig");
 const app_controls = @import("app_controls.zig");
 
 const Ui = ui_mod.Ui;
@@ -64,7 +68,7 @@ const Field = pages_sys.Field;
 const Slider = pages_sys.Slider;
 
 pub const version = "0.1.0";
-const side_w: f32 = 200;
+const side_w: f32 = sidebar_mod.width;
 const header_h: f32 = 44;
 const margin: f32 = 36;
 const refresh_ms: u64 = 2000;
@@ -86,7 +90,7 @@ pub const Control = enum(u8) {
     center_mpd_toggle, center_add_dir, hypr_preserve_split, hypr_scroll_single,
     hypr_snap, hypr_blur, hypr_shadow, hypr_anim,
     hypr_genie, hypr_hymission, hypr_open_displays, hypr_mouse_nat,
-    hypr_tp_nat, hypr_apply, hypr_hook, hypr_open, hypr_cursor_follows,
+    hypr_tp_nat, hypr_apply, hypr_hook, hypr_open, hypr_cursor_follows, native_blur,
     slider_gaps_in, slider_gaps_out, slider_rounding, slider_blur_size,
     slider_glass_rim, slider_glass_tint, slider_vibrancy, slider_noise,
     slider_shadow_range, slider_opacity, slider_sens, audio_out_slider,
@@ -101,6 +105,8 @@ pub const Control = enum(u8) {
     launcher_show_freq, launcher_cats_reset,
     bar_icon_override, pick_tray_icon_dir, tray_icon_dir_reset,
     lock_sharp, dock_library,
+    adv_log_enabled, adv_log_trace, adv_log_open, adv_log_clear,
+    adv_guide_on_start, adv_guide_open, adv_cfg_reload,
 };
 
 /// Segmented choices (hit ids 0x1000 + 16 * value + segment).
@@ -117,7 +123,7 @@ pub const Choice = enum(u8) {
     tile_kind, scroll_col, scroll_follow, border_size,
     border_preset, blur_variant, blur_passes, anim_speed,
     genie_target, follow_mouse, kb_repeat, mon_vrr, sysmon_opener,
-    gtk_scheme, language,
+    gtk_scheme, language, adv_log_level,
 };
 
 pub fn controlId(c: Control) u32 {
@@ -136,7 +142,7 @@ const id_win_drag: u32 = 0x0F0;
 const id_win_min: u32 = 0x0F1;
 const id_win_max: u32 = 0x0F2;
 const id_win_close: u32 = 0x0F3;
-const id_nav: u32 = 0x100;
+const id_nav: u32 = sidebar_mod.id_nav;
 pub const id_swatch: u32 = 0x400;
 pub const id_custom_preset: u32 = 0x410;
 pub const id_font_preset: u32 = 0x420;
@@ -177,13 +183,15 @@ pub const id_ime_down: u32 = 0x840;
 pub const id_ime_del: u32 = 0x860;
 pub const id_ime_add: u32 = 0x880;
 pub const id_sysmon_preset: u32 = 0x8C0;
+pub const id_osd_anchor: u32 = 0x8E0;
+pub const id_bar_builder: u32 = 0x5200;
 pub const id_pin: u32 = 0x2000;
 pub const id_ws_mode: u32 = 0x2600;
 /// + index of the workspace: its name field (pages_ws.zig).
 pub const id_ws_name: u32 = 0x2640;
 pub const id_pick: u32 = 0x3000;
 
-const theme_mode_choices = [_]config.ThemeMode{ .auto, .glass, .dark, .light, .custom };
+const theme_mode_choices = [_]config.ThemeMode{ .auto, .glass, .liquid, .dark, .light, .custom };
 pub var gtk_scheme_labels = model_mod.textsIn(&gtk_scheme_keys, .en);
 pub var theme_mode_labels = model_mod.textsIn(&theme_mode_keys, .en);
 const shape_style_choices = [_]config.ShapeStyle{ .rect, .rounded, .pill };
@@ -199,6 +207,7 @@ const gtk_scheme_keys = [_][]const u8{
 const theme_mode_keys = [_][]const u8{
     "settings.common.auto",
     "settings.appearance.theme_glass",
+    "settings.appearance.theme_liquid",
     "settings.common.dark",
     "settings.common.light",
     "settings.appearance.theme_custom",
@@ -357,15 +366,18 @@ pub const App = struct {
     refresh: timer_mod.Timer = .{},
     ipc_fd: i32 = -1,
     ipc_handler: loop_mod.Handler = undefined,
-    scroll: f32 = 0,
-    content_h: f32 = 0,
+    vscroll: vlist.SmoothScroll = .{},
+    vheights: vlist.HeightCache = .{},
     last_header_click_ns: u64 = 0,
-    sbar: ui_mod.ScrollDrag = .{},
+    side: sidebar_mod.State = .{},
+    search: search_mod.State = .{},
     picker: bool = false,
     color_picker: color_picker.PickerState = .{},
     // Sliders
     drag_slider: ?Slider = null,
     drag_val: f32 = 0,
+    /// Pointer position of the last frame with the Liquid Glass light.
+    light_at: ?[2]f32 = null,
     slider_tracks: [pages_sys.slider_count]Rect = @splat(.{}),
     // Per-app audio stream slider drag
     drag_stream: ?usize = null,
@@ -390,6 +402,7 @@ shape_board: shape_board.State = .{},
     field_rects: [pages_sys.field_count]Rect = @splat(.{}),
     /// Index of the workspace of the name field in edit (pages_ws.zig).
     ws_edit: usize = 0,
+    bar_target_island: u8 = 0,
     // Wi-Fi password prompt
     pw_ssid: config.FixedText(64) = .{},
     pw_show: bool = false,
@@ -453,8 +466,8 @@ shape_board: shape_board.State = .{},
         if (a.editing != null) a.commitField();
         if (a.model.page == page or !caps_gate.shows(page)) return;
         a.model.page = page;
-        a.scroll = 0;
-        a.sbar = .{};
+        a.vscroll.reset();
+        a.side.ensureVisible(page, a.window.height);
         a.picker = false;
         a.color_picker.drag_mode = .none;
         a.drag_capsule = null;
@@ -463,8 +476,7 @@ shape_board: shape_board.State = .{},
         a.display.dragging = null;
         a.status.len = 0;
         const t = pageTag(page);
-        a.window.animateAfterBuild(t, .{ .property = .opacity, .from = .{ 0, 0 }, .to = .{ 1, 1 }, .duration_ms = theme.t_base_ms, .curve = theme.out });
-        a.window.animateAfterBuild(t, .{ .property = .translation, .from = .{ 0, 12 }, .to = .{ 0, 0 }, .duration_ms = theme.t_base_ms, .curve = theme.out });
+        ui_mod.motion.slideIn(a.window, t, 0, 12);
         a.onPageEntered(page);
         a.window.invalidate();
     }
@@ -531,11 +543,7 @@ shape_board: shape_board.State = .{},
 
     fn scrollBy(a: *App, dy: f32) void {
         const vh = @max(1.0, @as(f32, @floatFromInt(a.window.height)) - header_h);
-        const max = @max(0, a.content_h - vh);
-        const next = std.math.clamp(a.scroll + dy, 0, max);
-        if (next == a.scroll) return;
-        a.scroll = next;
-        a.window.invalidate();
+        if (a.vscroll.scrollBy(dy, vh)) a.window.invalidate();
     }
 
     pub fn startField(a: *App, f: Field) void {
@@ -592,7 +600,7 @@ shape_board: shape_board.State = .{},
         a.window.invalidate();
     }
 
-    fn commitField(a: *App) void {
+    pub fn commitField(a: *App) void {
         const f = a.editing orelse return;
         a.editing = null;
         a.preedit_len = 0;
@@ -734,6 +742,7 @@ pub fn run(gpa: std.mem.Allocator, socket_path: []const u8, initial_page: ?[]con
         a.apps.deinit();
         a.icons.deinit();
         a.mon_arena.deinit();
+        a.vheights.deinit(gpa);
         a.keys.deinit();
         a.loop.deinit();
     }
@@ -759,7 +768,7 @@ pub fn run(gpa: std.mem.Allocator, socket_path: []const u8, initial_page: ?[]con
         .width = 960,
         .height = 700,
         .min_width = 760,
-        .min_height = 688,
+        .min_height = 480,
         .background = theme.window_bg,
     }, .{ .context = a, .build = build, .event = event, .after_events = afterEvents }) catch |err| {
         std.debug.print("calico-shell settings: no window: {s}\n", .{@errorName(err)});
@@ -778,7 +787,9 @@ pub fn run(gpa: std.mem.Allocator, socket_path: []const u8, initial_page: ?[]con
     a.ipc_handler = .{ .context = a, .ready = onIpc };
     a.loop.add(guard, linux.EPOLL.IN, &a.ipc_handler) catch {};
     defer a.loop.remove(guard);
+    a.side.ensureVisible(a.model.page, a.window.height);
     a.onPageEntered(a.model.page);
+    ui_mod.motion.slideIn(a.window, pageTag(a.model.page), 0, 12);
     a.window.run();
     return 0;
 }
@@ -940,23 +951,43 @@ fn onRefresh(context: *anyopaque) void {
 
 // --- drawing -------------------------------------------------------------------
 
+/// True when the pointer moved far enough to move the Liquid Glass light
+/// (a redraw per 3 px, not per motion event).
+fn lightMoved(a: *App, at: [2]f32) bool {
+    if (a.light_at) |l| {
+        if (@abs(l[0] - at[0]) < 3 and @abs(l[1] - at[1]) < 3) return false;
+    }
+    a.light_at = at;
+    return true;
+}
+
 fn build(context: *anyopaque, ui: *Ui) void {
     const a = appOf(context);
     if (syncLabels()) a.window.setTitle(i18n.tZ("settings.app.window_title"));
     if (a.audio.changed) a.audio.changed = false;
     if (a.net.changed) a.net.changed = false;
+    ui.has_backdrop = theme.is_liquid;
+    ui.self_backdrop = theme.is_liquid;
+    ui.pointer = if (theme.is_liquid) a.window.pointer_at else null;
+    if (theme.is_liquid) ui_mod.liquid.drawWindowBackdrop(ui, ui.bounds());
     ui.hit(.{ .x = 0, .y = 0, .w = ui.width, .h = header_h }, id_win_drag);
-    sidebar(a, ui);
+    sidebar_mod.draw(&a.side, ui, a.model.page, a.search.open);
     const area: Rect = .{
         .x = side_w, .y = header_h, .w = ui.width - side_w, .h = @max(1, ui.height - header_h),
     };
     const page = a.model.page;
-    const sy = ui.snap(a.scroll);
-    ui.push(pageTag(page), .{ .clip = .{ .rect = area } });
-    ui.push(0, .{ .transform = .{ 1, 0, 0, 1, 0, -sy } });
+    if (a.vscroll.step(ui.now_ns, area.h)) ui.retry = true;
+    const sy = ui.snap(a.vscroll.pos);
+    ui.push(0, .{ .clip = .{ .rect = area } });
+    ui.push(pageTag(page), .{ .transform = .{ 1, 0, 0, 1, 0, -sy } });
     var f: Form = .{
-        .ui = ui, .x = side_w + margin, .w = @max(320, ui.width - side_w - 2 * margin),
+        .ui = ui,
+        .x = side_w + margin,
+        .w = @max(320, ui.width - side_w - 2 * margin),
         .y = header_h + 4,
+        .view_top = header_h + sy - widgets.row_h,
+        .view_bot = header_h + sy + area.h + widgets.row_h,
+        .vheights = &a.vheights,
     };
     f.heading(model_mod.title(page));
     if (a.model.err) |err| banner(
@@ -983,11 +1014,16 @@ fn build(context: *anyopaque, ui: *Ui) void {
         .lock => pages_sys.drawLockPage(a, &f),
         .resources => pages_sys.drawResources(a, &f),
         .plugins => pages_plugins.draw(a, &f),
+        .advanced => pages_advanced.draw(a, &f),
         .about => pages_sys.drawAbout(a, &f),
     }
     ui.pop();
     ui.pop();
-    a.content_h = @max(0, f.y - header_h + margin);
+    a.vscroll.extent = @max(0, f.y - header_h + margin);
+    if (a.vscroll.clamp(area.h)) ui.retry = true;
+    // Liquid Glass: no scroll edge band. A tinted band read as a dark shadow on
+    // translucent glass, and a progressive blur of the window's own (mostly
+    // transparent) pixels came out as a milky strip. The content just clips.
     if (a.editing) |ef| {
         const er = a.field_rects[@intFromEnum(ef)];
         a.window.textinput.setCursor(a.window, .{
@@ -999,9 +1035,10 @@ fn build(context: *anyopaque, ui: *Ui) void {
     }
     windowControls(a, ui);
     const sb_r: Rect = .{
-        .x = 0, .y = header_h + 2, .w = ui.width - 3, .h = @max(24, ui.height - header_h - 6),
+        .x = 0, .y = header_h, .w = ui.width - 3, .h = @max(24, ui.height - header_h),
     };
-    ui.scrollbar(sb_r, a.content_h, a.scroll);
+    ui.scrollbar(sb_r, a.vscroll.extent, a.vscroll.pos);
+    search_mod.draw(a, ui);
 }
 
 fn windowControls(a: *const App, ui: *Ui) void {
@@ -1049,7 +1086,7 @@ fn windowControls(a: *const App, ui: *Ui) void {
         theme.destructive
     else
         theme.clear;
-    if (cls_bg[3] > 0) ui.box(0, close_r, rad, cls_bg);
+    ui.box(id_win_close | 0x4000_0000, close_r, rad, cls_bg);
     ui.hit(close_r, id_win_close);
     const cls_fg = if (cls_pr or cls_hov) theme.on_accent else theme.text_secondary;
     ui.icon(.{ .x = close_r.x + 8, .y = close_r.y + 8, .w = 12, .h = 12 }, .close, cls_fg);
@@ -1076,67 +1113,6 @@ pub fn drawMascot(a: *App, ui: *Ui, r: Rect) void {
         ui.box(0, r, theme.controlRadius(r.h), theme.alpha(theme.accent, 0.22));
         ui.icon(ui_mod.centered(r, r.w * 0.52, r.h * 0.52), .sparkle, theme.accent);
     }
-}
-
-fn sidebar(a: *App, ui: *Ui) void {
-    const h = ui.height;
-    ui.box(0, .{ .x = side_w - 1, .w = 1, .h = h }, 0, theme.separator);
-    const title_r: Rect = .{ .x = 20, .y = 20, .w = side_w - 36, .h = 28 };
-    ui.label(
-        title_r,
-        i18n.t("settings.app.title"),
-        theme.title2,
-        theme.text_primary,
-        .bold,
-        .start,
-    );
-    var y: f32 = 62;
-    const nav_x: f32 = 12;
-    const nav_w: f32 = side_w - 24;
-    const nav_h: f32 = 30;
-    const nav_r = theme.controlRadius(nav_h);
-    for (std.enums.values(Page)) |page| {
-        if (!caps_gate.shows(page)) continue;
-        const r: Rect = .{ .x = nav_x, .y = y, .w = nav_w, .h = nav_h };
-        const id = id_nav + @backingInt(page);
-        const on = a.model.page == page;
-        if (on) {
-            const sel_fill = theme.alpha(theme.accent, if (theme.is_light) 0.14 else 0.20);
-            ui.glide(ui_mod.tag("settings.nav", 0), r, nav_r, sel_fill);
-        }
-        _ = ui.button(id, r, nav_r);
-        const ic_col = if (on) theme.accent else theme.text_secondary;
-        const ic_x = r.x + 12;
-        ui.icon(.{ .x = ic_x, .y = r.y + 7, .w = 16, .h = 16 }, pageIcon(page), ic_col);
-        const lr: Rect = .{ .x = ic_x + 24, .y = r.y, .w = r.w - 42, .h = r.h };
-        const t_col = if (on) theme.text_primary else theme.text_secondary;
-        ui.fitted(lr, model_mod.title(page), theme.body, t_col, if (on) .bold else .medium, .start);
-        y += 32;
-    }
-}
-
-fn pageIcon(page: Page) ui_mod.Icon {
-    return switch (page) {
-        .appearance => .sun,
-        .bar => .window,
-        .dock => .apps,
-        .launcher => .search,
-        .desktop => .image,
-        .displays => .monitor,
-        .center => .grid,
-        .compositor => .tiling,
-        .workspaces => .layout_float,
-        .window_rules => .copy,
-        .shortcuts => .list,
-        .ime => .globe,
-        .sound => .speaker,
-        .network => .wifi,
-        .notifications => .bell,
-        .lock => .lock,
-        .resources => .cpu,
-        .plugins => .sparkle,
-        .about => .user,
-    };
 }
 
 fn banner(f: *Form, text: []const u8) void {
@@ -1339,9 +1315,13 @@ fn event(context: *anyopaque, w: *Window, ev: window_mod.Event) void {
             }
             if (shape_board.press(a, p.id, p.at)) return w.invalidate();
             if (p.id == ui_mod.id_scrollbar) {
-                const vh = @max(1, @as(f32, @floatFromInt(w.height)) - header_h - 6);
-                a.scroll = a.sbar.drag(true, header_h + 2, vh, a.content_h, a.scroll, p.at[1]);
-                return w.invalidate();
+                const vh = @max(1, @as(f32, @floatFromInt(w.height)) - header_h);
+                if (a.vscroll.drag(true, header_h, vh, p.at[1])) w.invalidate();
+                return;
+            }
+            if (p.id == sidebar_mod.id_scrollbar) {
+                if (a.side.drag(true, w.height, p.at[1])) w.invalidate();
+                return;
             }
             if (p.id >= id_disp_tile and p.id < id_disp_tile + a.display.count) {
                 a.display.beginDrag(p.id - id_disp_tile, p.at);
@@ -1367,11 +1347,13 @@ fn event(context: *anyopaque, w: *Window, ev: window_mod.Event) void {
             if (sliderForId(p.id)) |s| dragSlider(a, s, p.at[0]);
         },
         .motion => |at| {
+            if (theme.is_liquid and lightMoved(a, at)) w.invalidate();
             if (shape_board.move(a, at)) return w.invalidate();
-            if (a.sbar.active) {
-                const vh = @max(1, @as(f32, @floatFromInt(w.height)) - header_h - 6);
-                const next = a.sbar.drag(false, header_h + 2, vh, a.content_h, a.scroll, at[1]);
-                if (next != a.scroll) { a.scroll = next; w.invalidate(); }
+            if (a.vscroll.sbar.active) {
+                const vh = @max(1, @as(f32, @floatFromInt(w.height)) - header_h);
+                if (a.vscroll.drag(false, header_h, vh, at[1])) w.invalidate();
+            } else if (a.side.vscroll.sbar.active) {
+                if (a.side.drag(false, w.height, at[1])) w.invalidate();
             } else if (a.color_picker.drag_mode != .none) {
                 a.color_picker.updateDrag(at);
                 if (!a.color_picker.drag_for_desktop) {
@@ -1392,8 +1374,10 @@ fn event(context: *anyopaque, w: *Window, ev: window_mod.Event) void {
         .release => |r| {
             defer w.invalidate();
             if (shape_board.release(a)) return;
-            if (a.sbar.active) {
-                a.sbar.active = false;
+            if (a.vscroll.sbar.active) {
+                a.vscroll.sbar.active = false;
+            } else if (a.side.vscroll.sbar.active) {
+                a.side.vscroll.sbar.active = false;
             } else if (a.color_picker.endDrag()) |res| {
                 if (res.for_desktop) {
                     applyDesktopSolidColor(a, res.hex);
@@ -1415,21 +1399,42 @@ fn event(context: *anyopaque, w: *Window, ev: window_mod.Event) void {
                 commitSlider(a, s, a.drag_val);
             } else if (r.button == .left) click(a, r.id);
         },
-        .leave => a.sbar.active = false,
-        .scroll => |s| if (s.at[0] > side_w) a.scrollBy(s.dy),
+        .leave => {
+            a.vscroll.sbar.active = false;
+            a.side.vscroll.sbar.active = false;
+            if (theme.is_liquid and a.light_at != null) {
+                a.light_at = null;
+                w.invalidate();
+            }
+        },
+        .scroll => |s| {
+            if (search_mod.scroll(a, s.at, s.dy)) return;
+            if (s.at[0] > side_w) {
+                a.scrollBy(s.dy);
+            } else if (a.side.scrollBy(s.dy, w.height)) {
+                w.invalidate();
+            }
+        },
         .key => |k| {
+            if (search_mod.handleKey(a, k.sym, k.text, k.ctrl)) return;
             const mods: pages_keys.Mods = .{
                 .ctrl = k.ctrl, .shift = k.shift, .alt = k.alt, .logo = k.logo,
             };
             if (!pages_keys.capture(a, k.sym, mods)) handleKey(a, k.sym, k.text, k.ctrl);
         },
-        .commit => |txt| if (a.editing != null) a.appendEdit(txt),
+        .commit => |txt| {
+            if (a.search.open) search_mod.appendText(a, txt)
+            else if (a.editing != null) a.appendEdit(txt);
+        },
         .preedit => |txt| {
             a.preedit_len = @min(txt.len, a.preedit_buf.len);
             @memcpy(a.preedit_buf[0..a.preedit_len], txt[0..a.preedit_len]);
             w.invalidate();
         },
-        .resized => a.scrollBy(0),
+        .resized => {
+            a.scrollBy(0);
+            if (a.side.scrollBy(0, w.height)) w.invalidate();
+        },
         else => {},
     }
 }
@@ -1481,6 +1486,8 @@ fn click(a: *App, id: u32) void {
         if (control.send(a.socket_path, "minimize", &mbuf)) |_| {} else |_| a.window.minimize();
         return;
     }
+    if (id == sidebar_mod.id_search_btn) return search_mod.toggle(a);
+    if (search_mod.click(a, id)) return;
     // Clicking a text field starts editing; clicking anything else commits open edit.
     if (id >= 0x300 and id < 0x300 + pages_sys.field_count)
         return a.startField(@enumFromInt(@as(u8, @intCast(id - 0x300))));
@@ -1646,6 +1653,11 @@ fn click(a: *App, id: u32) void {
         return;
     }
     if (pages_launcher.handleClick(a, id)) return;
+    if (id >= id_osd_anchor and id < id_osd_anchor + 9) {
+        const idx: u8 = @intCast(id - id_osd_anchor);
+        m.setChoice("osd", "anchor", @tagName(@as(config.GridAnchor, @enumFromInt(idx))));
+        return;
+    }
     if (id >= id_pin and id < id_pin + config.max_pins) return m.removePin(id - id_pin);
     if (id >= id_ws_mode and id < id_ws_mode + 36) {
         const rel = id - id_ws_mode;
@@ -1709,6 +1721,7 @@ fn clickChoice(a: *App, choice: Choice, seg: usize) void {
         .{ Choice.anim_speed, "hyprland", "anim_speed", config.AnimSpeed, true },
         .{ Choice.genie_target, "hyprland", "genie_target", config.GenieTarget, true },
         .{ Choice.gtk_scheme, "appearance", "gtk_scheme", config.GtkScheme, false },
+        .{ Choice.adv_log_level, "advanced", "log_level", config.LogLevel, false },
     };
     inline for (choice_map) |row| if (choice == row[0]) {
         const val = enumTag(row[3], seg);

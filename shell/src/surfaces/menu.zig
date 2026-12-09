@@ -141,10 +141,7 @@ pub const Menu = struct {
         const s = Surface.create(m.shell, output, cfg, .{ .context = m, .build = build, .event = event }) catch return;
         m.surface = s;
         m.syncInput();
-        s.animateAfterBuild(tag_root, .{ .property = .opacity, .from = .{ 0, 0 },
-            .to = .{ 1, 1 }, .duration_ms = 120, .curve = theme.out });
-        s.animateAfterBuild(tag_root, .{ .property = .translation, .from = .{ 0, -4 },
-            .to = .{ 0, 0 }, .duration_ms = 160, .curve = theme.snappy });
+        ui_mod.motion.slideIn(s, tag_root, 0, -6);
     }
 
     pub fn surfaceShown(m: *Menu, s: *Surface) void {
@@ -164,17 +161,18 @@ pub const Menu = struct {
             m.closing = false;
             return;
         }
-        s.animate(tag_root, .{ .property = .opacity, .to = .{ 0, 0 }, .duration_ms = 100, .curve = theme.in });
+        ui_mod.motion.fadeOut(s, tag_root);
         s.setInput(&.{});
         var cfg = s.config;
         cfg.keyboard = .none;
         s.reconfigure(cfg);
-        m.timer.after(140);
+        m.timer.after(ui_mod.motion.close_delay_ms);
     }
 
     /// The output went away.
     pub fn forgetOutput(m: *Menu, o: *Output) void {
         if (m.output != o) return;
+        m.timer.cancel();
         m.grab.release();
         if (m.surface) |s| s.destroy();
         m.surface = null;
@@ -202,7 +200,7 @@ pub const Menu = struct {
         m.sub_focus = null;
         m.syncInput();
         if (m.surface) |s| {
-            if (value != null) s.animateAfterBuild(tag_sub, .{ .property = .opacity, .from = .{ 0, 0 }, .to = .{ 1, 1 }, .duration_ms = 110, .curve = theme.out });
+            if (value != null) ui_mod.motion.slideIn(s, tag_sub, -6, 0);
             s.invalidate();
         }
     }
@@ -259,7 +257,8 @@ fn panel(ui: *Ui, r: Rect, list: []const Entry, base: u32, focus: ?usize, open_s
         const id = base + @as(u32, @intCast(i));
         const lit = focus == i or open_sub == i;
         if (e.enabled) {
-            if (lit and ui.hover != id) ui.box(0, row, theme.r_s, theme.hover);
+            const lit_bg = if (lit and ui.hover != id) theme.hover else theme.clear;
+            ui.box(id | 0x4000_0000, row, theme.r_s, lit_bg);
             _ = ui.button(id, row, theme.r_s);
         }
         const color = if (!e.enabled) theme.text_tertiary else if (e.danger) theme.destructive else theme.text_primary;

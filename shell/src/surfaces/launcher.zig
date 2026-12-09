@@ -71,7 +71,7 @@ const keep_ms = 30_000;
 /// After the close fade, the hidden launcher frees its GPU buffers.
 const suspend_ms = 400;
 /// Length of the close fade.
-const close_ms = 130;
+const close_ms = ui_mod.motion.close_delay_ms;
 const toggle_guard_ns: u64 = 350 * std.time.ns_per_ms;
 const max_query = 256;
 const max_prompt = 64;
@@ -315,14 +315,7 @@ pub const Launcher = struct {
     }
 
     fn animateOpen(s: *Surface) void {
-        s.animateAfterBuild(tag_root, .{
-            .property = .opacity, .from = .{ 0, 0 }, .to = .{ 1, 1 },
-            .duration_ms = 140, .curve = theme.out,
-        });
-        s.animateAfterBuild(tag_root, .{
-            .property = .scale, .from = .{ 0.96, 0.96 }, .to = .{ 1, 1 },
-            .duration_ms = 180, .curve = theme.snappy,
-        });
+        ui_mod.motion.popIn(s, tag_root, 0.96);
     }
 
     pub fn close(l: *Launcher) void {
@@ -339,12 +332,7 @@ pub const Launcher = struct {
             l.destroySurface();
             return;
         }
-        s.animate(tag_root, .{
-            .property = .opacity, .to = .{ 0, 0 }, .duration_ms = close_ms, .curve = theme.in,
-        });
-        s.animate(tag_root, .{
-            .property = .scale, .to = .{ 0.98, 0.98 }, .duration_ms = close_ms, .curve = theme.in,
-        });
+        ui_mod.motion.popOut(s, tag_root, 0.98);
         s.setInput(&.{});
         var cfg = s.config;
         cfg.keyboard = .none;
@@ -388,6 +376,7 @@ pub const Launcher = struct {
     }
 
     fn destroySurface(l: *Launcher) void {
+        l.timer.cancel();
         l.closeOverlays();
         l.clearDrag();
         l.imeStop();
@@ -788,10 +777,7 @@ pub const Launcher = struct {
         l.scroll = l.scroll_target;
         const s = l.surface.?;
         s.setInput(&.{l.panelRect()});
-        s.animateAfterBuild(tag_content, .{
-            .property = .opacity, .from = .{ 0, 0 }, .to = .{ 1, 1 },
-            .duration_ms = theme.t_base_ms, .curve = theme.out,
-        });
+        ui_mod.motion.slideIn(s, tag_content, 0, 8);
         s.invalidate();
     }
 
@@ -872,7 +858,7 @@ pub const Launcher = struct {
         const g = std.math.clamp(goal, 0, l.maxScroll());
         if (l.scroll == l.scroll_target) l.scroll_ns = loop.nowNs();
         l.scroll_target = g;
-        if (now or config.reduce_motion) l.scroll = g;
+        if (now or !config.animOn()) l.scroll = g;
         if (l.surface) |s| s.invalidate();
     }
 
@@ -913,7 +899,10 @@ pub const Launcher = struct {
         for (0..n) |i| l.prompt_buf[i] = initial[i];
         l.prompt_len = n;
         l.preedit_len = 0;
-        if (l.surface) |s| s.invalidate();
+        if (l.surface) |s| {
+            ui_mod.motion.popIn(s, lui.tag_prompt, 0.94);
+            s.invalidate();
+        }
     }
 
     fn commitPrompt(l: *Launcher) void {
@@ -1252,9 +1241,9 @@ fn build(context: *anyopaque, ui: *Ui) void {
     const panel = l.panelRect();
     ui.push(tag_root, .{});
     ui.glass(panel, .l3, theme.r_xl);
-    // Make the panel almost opaque. Text then has good contrast on any
-    // wallpaper. The 1 px inset keeps the glass rim visible.
-    const fill = theme.rgb(theme.base_bg_hex, 0.80);
+    // Keep text contrast high over busy wallpapers while preserving Liquid Glass sheen.
+    const fill_a: f32 = if (theme.is_liquid) (if (theme.is_light) 0.34 else 0.36) else 0.80;
+    const fill = theme.rgb(theme.base_bg_hex, fill_a);
     ui.box(0, ui_mod.inset(panel, 1), @max(0, theme.r_xl - 1), fill);
     ui.hit(panel, lui.id_panel_bg);
     ui.push(tag_content, .{});
@@ -1373,7 +1362,7 @@ fn selectionBox(l: *const Launcher, ui: *Ui, r: Rect) void {
         .radii = @splat(theme.r_m),
         .fill = .{ .color = theme.selection },
         .edge = .{ .color = theme.alpha(theme.accent, edge_a), .width = 1 },
-        .ease = if (l.glide and !moving and !config.reduce_motion) theme.glide else null,
+        .ease = if (l.glide and !moving and config.animOn()) theme.glide else null,
     } });
 }
 
@@ -1810,11 +1799,13 @@ fn event(context: *anyopaque, s: *Surface, ev: surface_mod.Event) void {
                             l.menu_kind = .app;
                             l.menu_app_id.set(l.shell.apps.list.items[e.app].id);
                         }
+                        ui_mod.motion.popIn(s, lui.tag_menu, 0.94);
                         s.invalidate();
                         return;
                     }
                 }
                 l.menu_kind = .bg;
+                ui_mod.motion.popIn(s, lui.tag_menu, 0.94);
                 s.invalidate();
                 return;
             }
@@ -1890,6 +1881,7 @@ fn event(context: *anyopaque, s: *Surface, ev: surface_mod.Event) void {
                         l.manage_rect.y + l.manage_rect.h + 6,
                     };
                     l.menu_kind = .manage;
+                    ui_mod.motion.popIn(s, lui.tag_menu, 0.94);
                 },
                 else => if (r.id >= lui.id_filter_tag and r.id < lui.id_filter_tag + l.tab_n) {
                     const p = &l.pages.items[l.tabs[r.id - lui.id_filter_tag]];

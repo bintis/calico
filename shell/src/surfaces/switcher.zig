@@ -50,10 +50,10 @@ const refresh_ms = 1000;
 pub const id_card: u32 = 0x100;
 pub const id_background: u32 = 0x50;
 
-pub const Style = enum { flip, cover_flow, grid };
+pub const Style = enum { flip, cover_flow, grid, niri, umbriel };
 pub const default_style: Style = .flip;
 
-fn is3D(st: Style) bool {
+pub fn is3D(st: Style) bool {
     return st == .flip or st == .cover_flow;
 }
 
@@ -62,9 +62,9 @@ fn presetOf(st: Style) flip.Preset {
 }
 
 /// 3D stage timings in ms (strictly <= 200 ms).
-const open_ms: f32 = 180;
-const close_ms: f32 = 180;
-const cancel_ms: f32 = 150;
+const open_ms: f32 = ui_mod.motion.duration_ms;
+const close_ms: f32 = ui_mod.motion.duration_ms;
+const cancel_ms: f32 = ui_mod.motion.duration_ms;
 const dying_ms: f32 = 180;
 
 /// Tiered thumbnail limits inside zui's 1024x1024 color_glyphs pages.
@@ -330,7 +330,7 @@ pub const Switcher = struct {
     pub fn offsetForActive(sw: *const Switcher, active_pos: usize, p: f32) f32 {
         return switch (sw.style) {
             .cover_flow => flip.offsetSigned(active_pos, p, sw.active_n),
-            .flip, .grid => flip.offsetOf(active_pos, p, sw.active_n),
+            .flip, .grid, .niri, .umbriel => flip.offsetOf(active_pos, p, sw.active_n),
         };
     }
 
@@ -371,7 +371,7 @@ pub const Switcher = struct {
     }
 
     fn rebuildFilter(sw: *Switcher) void {
-        const before_grid = sw.grid;
+        const before_dim = sw.panelDims();
         const keep = sw.selected;
         sw.rebuildActiveList();
         sw.fling.cancel();
@@ -384,9 +384,14 @@ pub const Switcher = struct {
             const pf: f32 = @floatFromInt(pos);
             sw.spring = .{ .p = pf, .target = pf };
         }
-        sw.grid = layout(@max(1, sw.active_n), sw.out_size[0] * 0.9 - 2 * margin, sw.out_size[1] * 0.9 - 2 * margin);
+        sw.grid = layout(
+            @max(1, sw.active_n),
+            sw.out_size[0] * 0.9 - 2 * margin,
+            sw.out_size[1] * 0.9 - 2 * margin,
+        );
         if (sw.surface) |s| {
-            if (sw.style == .grid and (before_grid.w != sw.grid.w or before_grid.h != sw.grid.h)) {
+            const now_dim = sw.panelDims();
+            if (!is3D(sw.style) and (before_dim[0] != now_dim[0] or before_dim[1] != now_dim[1])) {
                 s.reconfigure(sw.config());
                 s.setInput(&.{sw.panelRect()});
             }
@@ -425,7 +430,7 @@ pub const Switcher = struct {
         sw.rebuildFilter();
     }
 
-    fn open(sw: *Switcher, backward: bool, hold: bool, style: Style) void {
+    pub fn open(sw: *Switcher, backward: bool, hold: bool, style: Style) void {
         const sh = sw.shell;
         if (sh.lock.active()) return;
         if (sw.surface != null) sw.finish();
@@ -492,12 +497,9 @@ pub const Switcher = struct {
         sw.surface = Surface.create(sh, o, sw.config(), .{ .context = sw, .build = build, .event = event }) catch null;
         const s = sw.surface orelse return;
         switch (style) {
-            .grid => {
+            .grid, .niri, .umbriel => {
                 s.setInput(&.{sw.panelRect()});
-                s.animateAfterBuild(tag_root, .{ .property = .opacity, .from = .{ 0, 0 },
-                    .to = .{ 1, 1 }, .duration_ms = theme.t_fast_ms, .curve = theme.out });
-                s.animateAfterBuild(tag_root, .{ .property = .scale, .from = .{ 0.94, 0.94 },
-                    .to = .{ 1, 1 }, .duration_ms = 180, .curve = theme.snappy });
+                ui_mod.motion.popIn(s, tag_root, 0.94);
                 if (sw.selected < sw.n) sw.capture(sw.selected);
                 for (0..sw.n) |i| sw.capture(i);
             },
@@ -508,11 +510,30 @@ pub const Switcher = struct {
         sw.refresh.after(refresh_ms);
     }
 
-    /// Close without an action (3D modes: cards glide/fade out first).
+    /// Close without an action (all modes glide/fade out in 200ms).
     pub fn close(sw: *Switcher) void {
-        if (is3D(sw.style) and sw.isOpen() and config_mod.animOn())
-            return sw.startClosing(null, .{}, cancel_ms);
-        sw.finish();
+        if (!sw.isOpen() or !config_mod.animOn()) return sw.finish();
+        if (is3D(sw.style)) return sw.startClosing(null, .{}, cancel_ms);
+        sw.startFlatClosing();
+    }
+
+    fn startFlatClosing(sw: *Switcher) void {
+        const s = sw.surface orelse return sw.finish();
+        sw.closing = .{
+            .index = null,
+            .start = loop.nowNs(),
+            .ms = ui_mod.motion.duration_ms,
+            .target = .{},
+        };
+        sw.focused = false;
+        sw.refresh.cancel();
+        sw.shell.capture.clear();
+        ui_mod.motion.popOut(s, tag_root, 0.96);
+        var cfg = s.config;
+        cfg.keyboard = .none;
+        s.reconfigure(cfg);
+        s.setInput(&.{});
+        sw.finish_timer.after(ui_mod.motion.close_delay_ms);
     }
 
     /// Remove the surface and the thumbnails at once.
@@ -578,7 +599,7 @@ pub const Switcher = struct {
         const now = loop.nowNs();
         _ = sw.advance(now);
         const start_m = std.math.clamp(sw.morph, 0.05, 1.0);
-        const eff_ms: f32 = if (config_mod.reduce_motion) 60.0 else @max(80.0, ms * start_m);
+        const eff_ms: f32 = if (!config_mod.animOn()) 60.0 else @max(80.0, ms * start_m);
         sw.closing = .{ .index = index, .start = now, .ms = eff_ms, .target = target };
         sw.morph_dir = -1.0;
         sw.morph_dur_ms = eff_ms / start_m;
@@ -610,10 +631,17 @@ pub const Switcher = struct {
         if (sh.comp.stale and sh.comp.available) sh.comp.call(.refresh, .{});
         const mon = if (sw.output) |o| sh.comp.snapshot.monitor(o.nameText()) else null;
         sw.action = .{ .entry = e, .ws_id = if (mon) |m| m.activeWorkspace.id else 1 };
-        if (is3D(sw.style) and config_mod.animOn()) {
+        if (config_mod.animOn()) {
             const had_keyboard = sw.focused;
-            const target: Rect = if (e.kind == .window) e.origin_rect else .{ .w = sw.out_size[0], .h = sw.out_size[1] };
-            sw.startClosing(if (index < sw.n) index else null, target, close_ms);
+            if (is3D(sw.style)) {
+                const target: Rect = if (e.kind == .window)
+                    e.origin_rect
+                else
+                    .{ .w = sw.out_size[0], .h = sw.out_size[1] };
+                sw.startClosing(if (index < sw.n) index else null, target, close_ms);
+            } else {
+                sw.startFlatClosing();
+            }
             // Without the keyboard there is no leave to wait for.
             if (!had_keyboard) sw.runAction();
         } else sw.finish();
@@ -663,13 +691,13 @@ pub const Switcher = struct {
         sw.selected = i;
         const pos = sw.activePosOf(i) orelse 0;
         sw.spring = .{ .p = @floatFromInt(pos), .target = @floatFromInt(pos) };
-        if (sw.style == .grid and sw.entries[i].shown == null) sw.capture(i);
+        if (!is3D(sw.style) and sw.entries[i].shown == null) sw.capture(i);
         if (sw.surface) |s| s.invalidate();
     }
 
     fn move(sw: *Switcher, delta: i32) void {
         if (sw.active_n == 0) return;
-        if (sw.style == .grid) {
+        if (!is3D(sw.style)) {
             const cur_pos = sw.activePosOf(sw.selected) orelse 0;
             const next_pos = step(cur_pos, sw.active_n, delta);
             return sw.select(sw.active_idx[next_pos]);
@@ -737,7 +765,7 @@ pub const Switcher = struct {
 
     pub fn moving(sw: *const Switcher, now: u64) bool {
         if (!config_mod.animOn() or !is3D(sw.style) or sw.surface == null) return false;
-        const use_morph = sw.shell.config.current.switcher.morph and !config_mod.reduce_motion;
+        const use_morph = sw.shell.config.current.switcher.morph and config_mod.animOn();
         const since_open = sw_draw.toMs(now -| sw.open_ns);
         return !sw.spring.settled() or
             sw.fling.active or
@@ -1016,7 +1044,7 @@ pub const Switcher = struct {
         const kept = addr[0..@min(keep.len, addr.len)];
         @memcpy(kept, keep[0..kept.len]);
         if (sw.output) |o| sw.measure(o);
-        const before = sw.grid;
+        const before_dim = sw.panelDims();
         const before_active = sw.active_n;
         sw.collect();
         sw.rebuildActiveList();
@@ -1036,7 +1064,8 @@ pub const Switcher = struct {
         }
         sw.grid = layout(@max(1, sw.active_n), sw.out_size[0] * 0.9 - 2 * margin, sw.out_size[1] * 0.9 - 2 * margin);
         const s = sw.surface.?;
-        if (sw.style == .grid and (before.w != sw.grid.w or before.h != sw.grid.h)) {
+        const now_dim = sw.panelDims();
+        if (!is3D(sw.style) and (before_dim[0] != now_dim[0] or before_dim[1] != now_dim[1])) {
             s.reconfigure(sw.config());
             s.setInput(&.{sw.panelRect()});
         }
@@ -1162,6 +1191,27 @@ pub const Switcher = struct {
         sw.shell.capture.request(e.address, px_w, px_h);
     }
 
+    pub fn panelDims(sw: *const Switcher) [2]f32 {
+        return switch (sw.style) {
+            .niri => blk: {
+                const max_w = @max(min_w, sw.out_size[0] * 0.9 - 2 * margin);
+                const fit = @as(usize, @intFromFloat(@floor((max_w - 2 * pad + 12) / 236)));
+                const max_vis = @max(@as(usize, 1), fit);
+                const vis = @min(@max(@as(usize, 1), sw.active_n), @min(max_vis, @as(usize, 5)));
+                const fw: f32 = @floatFromInt(vis);
+                const fg: f32 = @floatFromInt(vis - 1);
+                const strip_w = fw * 224 + fg * 12;
+                const pw = @max(min_w, @min(max_w, strip_w + 2 * pad));
+                break :blk .{ pw, 2 * pad + title_h + 188 };
+            },
+            .umbriel => .{
+                @max(min_w, @min(@as(f32, 740), sw.out_size[0] * 0.86 - 2 * margin)),
+                @min(@as(f32, 410), sw.out_size[1] * 0.82 - 2 * margin),
+            },
+            else => .{ sw.grid.w, sw.grid.h },
+        };
+    }
+
     fn config(sw: *const Switcher) surface_mod.Config {
         if (is3D(sw.style)) return .{
             .namespace = namespace,
@@ -1170,19 +1220,21 @@ pub const Switcher = struct {
             .exclusive = -1,
             .keyboard = .exclusive,
         };
+        const d = sw.panelDims();
         return .{
             .namespace = namespace,
             .layer = .overlay,
             .anchor = 0,
-            .width = @intFromFloat(@ceil(sw.grid.w + 2 * margin)),
-            .height = @intFromFloat(@ceil(sw.grid.h + 2 * margin)),
+            .width = @intFromFloat(@ceil(d[0] + 2 * margin)),
+            .height = @intFromFloat(@ceil(d[1] + 2 * margin)),
             .exclusive = -1,
             .keyboard = .exclusive,
         };
     }
 
     pub fn panelRect(sw: *const Switcher) Rect {
-        return .{ .x = margin, .y = margin, .w = sw.grid.w, .h = sw.grid.h };
+        const d = sw.panelDims();
+        return .{ .x = margin, .y = margin, .w = d[0], .h = d[1] };
     }
 
     /// Card i in surface coordinates.
@@ -1213,6 +1265,8 @@ pub const Switcher = struct {
             .flip => .flip,
             .cover_flow => .cover_flow,
             .grid => .grid,
+            .niri => .niri,
+            .umbriel => .umbriel,
         };
         while (words.next()) |x| {
             if (eql(u8, x, "stay")) {
@@ -1223,6 +1277,10 @@ pub const Switcher = struct {
                 style = .cover_flow;
             } else if (eql(u8, x, "grid")) {
                 style = .grid;
+            } else if (eql(u8, x, "niri")) {
+                style = .niri;
+            } else if (eql(u8, x, "umbriel")) {
+                style = .umbriel;
             }
         }
         if (eql(u8, verb, "next") or eql(u8, verb, "prev")) {
@@ -1694,7 +1752,7 @@ fn event(context: *anyopaque, s: *Surface, ev: surface_mod.Event) void {
             if (sw.pointer_first) |first| {
                 if (!sw.pointer_armed and @abs(p[0] - first[0]) + @abs(p[1] - first[1]) > 3) {
                     sw.pointer_armed = true;
-                    if (sw.style == .grid and s.hover >= id_card) {
+                    if (!is3D(sw.style) and s.hover >= id_card) {
                         const pos = s.hover - id_card;
                         if (pos < sw.active_n) sw.select(sw.active_idx[pos]);
                     }
@@ -1714,7 +1772,7 @@ fn event(context: *anyopaque, s: *Surface, ev: surface_mod.Event) void {
                 s.invalidate();
             }
         },
-        .hover => |id| if (sw.style == .grid and sw.pointer_armed and id >= id_card) {
+        .hover => |id| if (!is3D(sw.style) and sw.pointer_armed and id >= id_card) {
             const pos = id - id_card;
             if (pos < sw.active_n) sw.select(sw.active_idx[pos]);
         },
@@ -1749,10 +1807,10 @@ fn event(context: *anyopaque, s: *Surface, ev: surface_mod.Event) void {
                         sw.retarget();
                     }
                 } else if (r.id == id_background) sw.close();
-            } else if (sw.style == .grid and r.button == .middle and r.id >= id_card) {
+            } else if (!is3D(sw.style) and r.button == .middle and r.id >= id_card) {
                 const pos = r.id - id_card;
                 if (pos < sw.active_n) sw.closeCard(sw.active_idx[pos]);
-            } else if (sw.style == .grid and r.button == .left and r.id >= id_card) {
+            } else if (!is3D(sw.style) and r.button == .left and r.id >= id_card) {
                 const pos = r.id - id_card;
                 if (pos < sw.active_n) {
                     sw.selected = sw.active_idx[pos];

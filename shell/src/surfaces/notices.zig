@@ -139,16 +139,18 @@ fn build(context: *anyopaque, ui: *Ui) void {
         if (old_y) |oy| {
             if (oy != y) s.animateAfterBuild(t, .{
                 .property = .translation, .from = .{ 0, oy - y }, .to = .{ 0, 0 },
-                .duration_ms = 180, .curve = theme.smooth,
+                .duration_ms = ui_mod.motion.duration_ms, .curve = theme.smooth,
             });
         } else {
-            s.animateAfterBuild(t, .{ .property = .translation, .from = .{ 28, 0 },
-                .to = .{ 0, 0 }, .duration_ms = 180, .curve = theme.snappy });
-            s.animateAfterBuild(t, .{ .property = .opacity, .from = .{ 0, 0 },
-                .to = .{ 1, 1 }, .duration_ms = 160, .curve = theme.out });
+            ui_mod.motion.slideIn(s, t, 28, 0);
         }
         const r: Rect = .{ .x = m, .y = y, .w = w, .h = card };
-        ui.push(t, .{ .exit = .{ .property = .opacity, .to = .{ 0, 0 }, .duration_ms = 160, .curve = theme.in } });
+        ui.push(t, .{ .exit = .{
+            .property = .opacity,
+            .to = .{ 0, 0 },
+            .duration_ms = ui_mod.motion.duration_ms,
+            .curve = theme.in,
+        } });
         ui.glass(r, .l2, theme.r_l);
         const k: u32 = @intCast(next_n);
         pages.noteCard(ui, n.shell, r, note, 0x100 + k, 0x200 + k, 0x300 + k * 8);
@@ -189,6 +191,8 @@ fn event(context: *anyopaque, _: *Surface, ev: surface_mod.Event) void {
             n.update();
         },
         .closed => {
+            n.expire_timer.cancel();
+            n.drop_timer.cancel();
             if (n.surface) |s| s.destroy();
             n.surface = null;
         },

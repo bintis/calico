@@ -6,10 +6,12 @@
 //! 1 s after the last change. The surface is destroyed 2 s after it is
 //! hidden. services/ime_switch.zig decides when it shows.
 const std = @import("std");
+const config = @import("../core/config.zig");
 const theme = @import("../theme.zig");
 const surface_mod = @import("../core/surface.zig");
 const timer_mod = @import("../core/timer.zig");
 const ui_mod = @import("../ui/ui.zig");
+const osd_mod = @import("osd.zig");
 const kimpanel_mod = @import("../services/kimpanel.zig");
 const Shell = @import("../shell.zig").Shell;
 const Surface = surface_mod.Surface;
@@ -30,6 +32,7 @@ pub const ImeOsd = struct {
     drop_timer: timer_mod.Timer = .{},
     hidden: bool = true,
     shown: u32 = 0,
+    last_anchor: ?config.GridAnchor = null,
 
     pub fn init(o: *ImeOsd, shell: *Shell) !void {
         o.* = .{ .shell = shell };
@@ -60,27 +63,39 @@ pub const ImeOsd = struct {
         o.drop_timer.cancel();
         o.hide_timer.after(visible_ms);
         o.shown +%= 1;
+        const oc = o.shell.config.current.osd;
+        if (o.surface != null and o.last_anchor != oc.anchor) {
+            o.surface.?.destroy();
+            o.surface = null;
+        }
         if (o.surface == null) {
             const output = o.shell.focusedOutput() orelse return;
             const m = theme.shadow_margin;
+            const pl = osd_mod.placementFor(
+                oc.anchor,
+                @floatFromInt(oc.margin_x),
+                @floatFromInt(oc.margin_y),
+                m,
+                o.shell.config.current.bar,
+            );
             o.surface = Surface.create(o.shell, output, .{
                 .namespace = theme.osd_namespace,
                 .layer = .overlay,
+                .anchor = pl.anchor,
                 .width = @intFromFloat(w + 2 * m),
                 .height = @intFromFloat(h + 2 * m),
                 .exclusive = -1,
+                .margin = pl.margin,
             }, .{ .context = o, .build = build, .event = event }) catch null;
             const s = o.surface orelse return;
             s.setInput(&.{});
             o.hidden = true;
+            o.last_anchor = oc.anchor;
         }
         const s = o.surface.?;
         if (o.hidden) {
             o.hidden = false;
-            s.animateAfterBuild(tag_root, .{ .property = .opacity, .from = .{ 0, 0 },
-                .to = .{ 1, 1 }, .duration_ms = theme.t_fast_ms, .curve = theme.out });
-            s.animateAfterBuild(tag_root, .{ .property = .scale, .from = .{ 0.9, 0.9 },
-                .to = .{ 1, 1 }, .duration_ms = 200, .curve = theme.snappy });
+            ui_mod.motion.popIn(s, tag_root, 0.9);
         }
         s.invalidate();
     }
@@ -114,8 +129,7 @@ fn onHide(context: *anyopaque) void {
         o.surface = null;
         return;
     }
-    s.animate(tag_root, .{ .property = .opacity, .to = .{ 0, 0 },
-        .duration_ms = theme.t_base_ms, .curve = theme.in });
+    ui_mod.motion.fadeOut(s, tag_root);
     o.drop_timer.after(2000);
 }
 
@@ -134,8 +148,12 @@ fn build(context: *anyopaque, ui: *Ui) void {
     const r: Rect = .{ .x = m, .y = m, .w = w, .h = h };
     ui.push(tag_root, .{});
     // A plain panel: no drop shadow, rim or bottom shade. Those showed as a line under the panel.
-    ui.blur(r, 28);
-    ui.boxEdge(0, r, 28, theme.glass_l2, theme.outline);
+    if (theme.is_liquid) {
+        ui.drawLiquidChrome(r, 28, theme.glass_l2, .l2, false);
+    } else {
+        ui.blur(r, 28);
+        ui.boxEdge(0, r, 28, theme.glass_l2, theme.outline);
+    }
     const t: Rect = .{ .x = r.x + (w - tile) / 2, .y = r.y + 20, .w = tile, .h = tile };
     ui.box(0, t, 18, theme.alpha(theme.accent, 0.22));
     ui.fitted(ui_mod.insetXY(t, 6, 0), kp.shortBadge(), 26, theme.text_primary, .bold, .center);
@@ -162,6 +180,8 @@ fn build(context: *anyopaque, ui: *Ui) void {
 fn event(context: *anyopaque, _: *Surface, ev: surface_mod.Event) void {
     const o = osdOf(context);
     if (ev == .closed) {
+        o.hide_timer.cancel();
+        o.drop_timer.cancel();
         if (o.surface) |s| s.destroy();
         o.surface = null;
     }

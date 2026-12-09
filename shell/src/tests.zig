@@ -14,14 +14,20 @@ test {
     _ = @import("core/memory.zig");
     _ = @import("core/text.zig");
     _ = @import("core/trace.zig");
+    _ = @import("core/log.zig");
     _ = @import("core/images.zig");
     _ = @import("core/dbus.zig");
     _ = @import("ui/ui.zig");
+    _ = @import("ui/vlist.zig");
+    _ = @import("ui/liquid.zig");
+    _ = @import("ui/motion.zig");
     _ = @import("ui/icons.zig");
     _ = @import("ui/neoline.zig");
     _ = @import("services/plugin_opts.zig");
     _ = @import("surfaces/plugin_window.zig");
     _ = @import("settings/pages_plugins.zig");
+    _ = @import("settings/sidebar.zig");
+    _ = @import("settings/search.zig");
     _ = @import("settings/caps_gate.zig");
     _ = @import("settings/pages_widgets.zig");
     _ = @import("compositor/api.zig");
@@ -68,6 +74,9 @@ test {
     _ = @import("services/gtk_themes.zig");
     _ = @import("services/cursor_theme.zig");
     _ = @import("core/config.zig");
+    _ = @import("core/config_bar.zig");
+    _ = @import("core/config_extra.zig");
+    _ = @import("core/config_test.zig");
     _ = @import("core/user_cmds.zig");
     _ = @import("core/palette.zig");
     _ = @import("theme.zig");
@@ -100,5 +109,6 @@ test {
     _ = @import("core/window_rules.zig");
     _ = @import("settings/pages_launcher.zig");
     _ = @import("settings/color_picker.zig");
+    _ = @import("surfaces/guide.zig");
     _ = @import("ctl/launch.zig");
 }

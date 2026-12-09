@@ -41,6 +41,7 @@ pub const disable = Text{ .en = "Disable", .zh = "停用" };
 pub const disabled = Text{ .en = "Disabled", .zh = "已停用" };
 pub const edit = Text{ .en = "Edit", .zh = "编辑" };
 pub const edit_title = Text{ .en = "Edit shortcut", .zh = "编辑快捷键" };
+pub const enable = Text{ .en = "Enable", .zh = "启用" };
 pub const file = Text{ .en = "Shortcut file", .zh = "快捷键文件" };
 pub const local_action = Text{
     .en = "The action uses a local Lua function. Enter a new action to use other keys.",

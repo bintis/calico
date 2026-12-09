@@ -35,6 +35,7 @@ pub const Page = enum(u8) {
     lock,
     resources,
     plugins,
+    advanced,
     about,
 };
 
@@ -66,6 +67,7 @@ pub fn parsePageArg(name: []const u8) ?Page {
     if (eql(name, "wifi")) return .network;
     if (eql(name, "theme")) return .appearance;
     if (eql(name, "fcitx") or eql(name, "fcitx5") or eql(name, "input")) return .ime;
+    if (eql(name, "adv") or eql(name, "log") or eql(name, "debug")) return .advanced;
     return null;
 }
 
@@ -242,6 +244,16 @@ pub const Model = struct {
         defer tmp.deinit();
         const lit = config.stringArray(tmp.allocator(), &pins) catch return;
         m.set("dock", "pins", lit);
+    }
+
+    pub fn setBarLayout(m: *Model, b: *const config.Config.Bar) void {
+        if (!b.custom_layout) {
+            m.set("bar", "layout", null);
+            return;
+        }
+        var buf: [1024]u8 = undefined;
+        const dsl = config.Config.Bar.formatLayout(b, &buf);
+        m.setString("bar", "layout", dsl);
     }
 
     pub fn addPin(m: *Model, id: []const u8) void {

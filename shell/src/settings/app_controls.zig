@@ -9,6 +9,7 @@ const proc = @import("../core/proc.zig");
 const control = @import("../core/control.zig");
 const i18n = @import("../core/i18n.zig");
 const files = @import("../core/files.zig");
+const log_mod = @import("../core/log.zig");
 const pages_ime = @import("pages_ime.zig");
 const pages_plugins = @import("pages_plugins.zig");
 const caps_gate = @import("caps_gate.zig");
@@ -46,6 +47,9 @@ pub fn clickControl(a: *App, ctrl: Control, cfg: config.Config) void {
         .{ Control.desktop_dynamic, "desktop", "dynamic_wallpaper", false },
         .{ Control.dnd, "notifications", "dnd", false },
         .{ Control.lock_sharp, "lock", "sharp_wallpaper", false },
+        .{ Control.adv_log_enabled, "advanced", "log_enabled", false },
+        .{ Control.adv_log_trace, "advanced", "log_trace", false },
+        .{ Control.adv_guide_on_start, "advanced", "guide_on_start", false },
         .{ Control.audio_osd, "sound", "osd_enabled", false },
         .{ Control.ime_osd, "ime", "osd_enabled", false },
         .{ Control.sysmon_usage_bars, "resources", "usage_bars", false },
@@ -62,6 +66,7 @@ pub fn clickControl(a: *App, ctrl: Control, cfg: config.Config) void {
         .{ Control.hypr_mouse_nat, "hyprland", "mouse_natural_scroll", true },
         .{ Control.hypr_tp_nat, "hyprland", "touchpad_natural_scroll", true },
         .{ Control.hypr_cursor_follows, "hyprland", "cursor_follows_focus", true },
+        .{ Control.native_blur, "hyprland", "native_blur", true },
     };
     inline for (bool_map) |row| if (ctrl == row[0]) {
         const next = !@field(@field(cfg, row[1]), row[2]);
@@ -98,6 +103,7 @@ pub fn clickControl(a: *App, ctrl: Control, cfg: config.Config) void {
             for (keys) |k| m.set("bar", k, null);
             m.set("bar", "show_desktop", null);
             m.set("bar", "item_order", null);
+            m.set("bar", "layout", null);
         },
         .pins_add => {
             a.picker = !a.picker;
@@ -284,6 +290,17 @@ pub fn clickControl(a: *App, ctrl: Control, cfg: config.Config) void {
                 a.status.set(i18n.t("settings.app.fcitx_written"));
             } else a.status.set(i18n.t("settings.app.fcitx_failed"));
         },
+        .adv_log_open => {
+            var pbuf: [std.fs.max_path_bytes]u8 = undefined;
+            const lp = log_mod.logPath(&pbuf);
+            if (lp.len > 0) _ = proc.launch(&.{ "xdg-open", lp });
+        },
+        .adv_log_clear => {
+            a.sendShell("log clear");
+            log_mod.clear();
+        },
+        .adv_guide_open => a.sendShell("guide open"),
+        .adv_cfg_reload => a.sendShell("config reload"),
         else => {},
     }
 }

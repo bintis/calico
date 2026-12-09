@@ -1517,6 +1517,7 @@ fn drawItem(d: *Desktop, ui: *Ui, i: usize, offset: [2]f32, ghost: bool) void {
 
 fn build(context: *anyopaque, ui: *Ui) void {
     const d = desktopOf(context);
+    ui.has_backdrop = !d.isDynamic();
     d.drawWallpaper(ui);
     if (d.shared.primary == d) widgets_desk.drawAll(&d.wstate, d.shell, ui);
     if (d.icons_on) {

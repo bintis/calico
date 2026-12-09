@@ -29,20 +29,19 @@ const Font = struct {
     hb: *c.hb_font_t,
     sizes: [24]c.FT_Size = @splat(null),
     size_px: [24]u16 = @splat(0),
+    size_strike: [24]u16 = @splat(0),
     size_n: u8 = 0,
-    /// The most FT_Size objects of this face. A CFF size keeps hinter data for
-    /// each font dict: approximately 75 KB for Noto Sans CJK. The CJK fonts
-    /// draw only glyphs that are not in the glyph cache yet, so few sizes
-    /// are sufficient for them (cjk_sizes).
     max_sizes: u8 = 24,
     evict: u8 = 0,
     active_px: u16 = 0,
+    strike_px: u16 = 0,
 
     fn activate(f: *Font, px: u16) bool {
         if (f.active_px == px) return true;
         for (0..f.size_n) |i| if (f.size_px[i] == px) {
             if (c.FT_Activate_Size(f.sizes[i]) != 0) return false;
             f.active_px = px;
+            f.strike_px = f.size_strike[i];
             return true;
         };
         var idx: ?u8 = null;
@@ -59,13 +58,39 @@ const Font = struct {
             if (c.FT_Activate_Size(f.sizes[v]) != 0) return false;
             idx = v;
         }
-        if (c.FT_Set_Pixel_Sizes(f.face, 0, px) != 0) {
+        const fixed_sz = (f.face.*.face_flags & c.FT_FACE_FLAG_FIXED_SIZES) != 0 and
+            f.face.*.num_fixed_sizes > 0;
+        var strike: u16 = px;
+        if (fixed_sz) {
+            const avail = f.face.*.available_sizes;
+            const n: usize = @intCast(f.face.*.num_fixed_sizes);
+            var best: usize = 0;
+            var best_h: c.FT_Short = avail[0].height;
+            for (1..n) |i| {
+                const h = avail[i].height;
+                const want: c.FT_Short = @intCast(@min(px, 512));
+                if ((best_h < want and h > best_h) or (h >= want and h < best_h)) {
+                    best = i;
+                    best_h = h;
+                }
+            }
+            if (c.FT_Select_Size(f.face, @intCast(best)) != 0) {
+                if (idx) |i| f.size_px[i] = 0;
+                f.active_px = 0;
+                return false;
+            }
+            strike = @intCast(@max(1, best_h));
+        } else if (c.FT_Set_Pixel_Sizes(f.face, 0, px) != 0) {
             if (idx) |i| f.size_px[i] = 0;
             f.active_px = 0;
             return false;
         }
-        if (idx) |i| f.size_px[i] = px;
+        if (idx) |i| {
+            f.size_px[i] = px;
+            f.size_strike[i] = strike;
+        }
         f.active_px = px;
+        f.strike_px = strike;
         return true;
     }
 };
@@ -83,12 +108,15 @@ pub const Request = struct {
     weight: Weight = .regular, alignment: Align = .start, color: zui.Color,
 };
 
+const slot_emoji: u8 = 8;
+
 const patterns = [_][:0]const u8{
     "Inter:weight=regular",  "sans-serif:charset=4e2d:weight=regular",
     "Inter:weight=medium",   "sans-serif:charset=4e2d:weight=medium",
     "Inter:weight=bold",     "sans-serif:charset=4e2d:weight=bold",
     // The lock clock (design 5.6 lock.clock: 96 px, weight 300).
     "Inter Display:weight=light", "sans-serif:charset=4e2d:weight=light",
+    "emoji,Noto Color Emoji,sans-serif",
 };
 
 pub const Text = struct {
@@ -203,6 +231,7 @@ pub const Text = struct {
         const weights = [_][]const u8{ "regular", "medium", "bold", "light" };
         const w = weights[@min(slot / 2, weights.len - 1)];
         const fam = t.familyName();
+        if (slot == slot_emoji) return patterns[slot_emoji];
         if (fam.len > 0 and slot % 2 == 0) {
             return std.fmt.bufPrintSentinel(
                 buf,
@@ -316,6 +345,11 @@ pub const Text = struct {
         return if (t.fonts[0] != null) 0 else null;
     }
 
+    fn fontEmoji(t: *Text) ?u8 {
+        t.openSlots(&.{slot_emoji});
+        return if (t.fonts[slot_emoji] != null) slot_emoji else null;
+    }
+
     fn covered(t: *Text, slot: u8, codepoint: u21) bool {
         if (codepoint < 0x80) return true;
         return c.FT_Get_Char_Index(t.fonts[slot].?.face, codepoint) != 0;
@@ -369,6 +403,7 @@ pub const Text = struct {
     /// Shape value. The glyphs go to the end of t.placed. Returns the advance in 26.6 pixels.
     fn shapeAll(t: *Text, value: []const u8, weight: Weight, px: u16) !i32 {
         const primary = t.font(weight, false) orelse return error.NoFont;
+        const cjk = t.font(weight, true) orelse primary;
         var pen: i32 = 0;
         var view = std.unicode.Utf8View.init(value) catch return 0;
         var it = view.iterator();
@@ -377,7 +412,18 @@ pub const Text = struct {
         while (true) {
             const at = it.i;
             const cp = it.nextCodepoint() orelse break;
-            const slot = if (t.covered(primary, cp)) primary else (t.font(weight, true) orelse primary);
+            const keep_emoji = current == slot_emoji and
+                (cp == 0x200D or cp == 0xFE0F or (cp >= 0x1F3FB and cp <= 0x1F3FF));
+            const slot: u8 = if (keep_emoji)
+                slot_emoji
+            else if (t.covered(primary, cp))
+                primary
+            else if (t.covered(cjk, cp))
+                cjk
+            else if (cp >= 0x2000) blk: {
+                const em = t.fontEmoji() orelse break :blk cjk;
+                break :blk if (t.covered(em, cp)) em else cjk;
+            } else cjk;
             if (current) |cur| if (cur != slot) {
                 try t.shape(cur, value[start..at], px, &pen);
                 start = at;
@@ -417,12 +463,18 @@ pub const Text = struct {
             if (s.w == 0) continue;
             if (page != null and page.? != s.page) g.flush(scene, page.?, r.color);
             page = s.page;
-            const gx = origin + @round(@as(f32, @floatFromInt(p.x)) / 64) + @as(f32, @floatFromInt(s.left));
-            const gy = baseline + @round(@as(f32, @floatFromInt(p.y)) / 64) - @as(f32, @floatFromInt(s.top));
+            const qs = s.qscale;
+            const gx = origin + @round(@as(f32, @floatFromInt(p.x)) / 64) +
+                @as(f32, @floatFromInt(s.left)) * qs;
+            const gy = baseline + @round(@as(f32, @floatFromInt(p.y)) / 64) -
+                @as(f32, @floatFromInt(s.top)) * qs;
             const fw: f32 = @floatFromInt(s.w);
             const fh: f32 = @floatFromInt(s.h);
             g.quads.append(t.gpa, .{
-                .dest = .{ .x = gx / scale, .y = gy / scale, .w = fw / scale, .h = fh / scale },
+                .dest = .{
+                    .x = gx / scale, .y = gy / scale,
+                    .w = fw * qs / scale, .h = fh * qs / scale,
+                },
                 .source = .{ .x = @floatFromInt(s.x), .y = @floatFromInt(s.y), .w = fw, .h = fh },
             }) catch return;
         }
@@ -445,7 +497,9 @@ fn mapFileZ(path: [:0]const u8) ?[]align(std.heap.page_size_min) const u8 {
 }
 
 const Key = struct { font: u8, glyph: u32, px: u16 };
-const Slot = struct { page: u32, x: u16, y: u16, w: u16, h: u16, left: i16, top: i16 };
+const Slot = struct {
+    page: u32, x: u16, y: u16, w: u16, h: u16, left: i16, top: i16, qscale: f32 = 1,
+};
 const Page = struct { id: u32, x: u16 = 1, y: u16 = 1, row: u16 = 0 };
 
 /// The glyph cache of one canvas.
@@ -453,23 +507,29 @@ pub const Glyphs = struct {
     gpa: std.mem.Allocator,
     cache: std.AutoHashMapUnmanaged(Key, Slot) = .empty,
     pages: std.ArrayList(Page) = .empty,
+    color_pages: std.ArrayList(Page) = .empty,
     quads: std.ArrayList(zui.Quad) = .empty,
     bitmap: std.ArrayList(u8) = .empty,
 
     pub fn deinit(g: *Glyphs) void {
         g.cache.deinit(g.gpa);
-        inline for (.{ &g.pages, &g.quads, &g.bitmap }) |list| list.deinit(g.gpa);
+        inline for (.{ &g.pages, &g.color_pages, &g.quads, &g.bitmap }) |list| {
+            list.deinit(g.gpa);
+        }
     }
 
     pub fn reset(g: *Glyphs) void {
         g.cache.clearAndFree(g.gpa);
-        inline for (.{ &g.pages, &g.quads, &g.bitmap }) |l| l.clearAndFree(g.gpa);
+        inline for (.{ &g.pages, &g.color_pages, &g.quads, &g.bitmap }) |l| {
+            l.clearAndFree(g.gpa);
+        }
     }
 
     /// Reclaim bloated glyph pages and scratch buffers on idle persistent canvases.
     pub fn trimExcess(g: *Glyphs, canvas: *zui.Canvas) bool {
-        if (g.pages.items.len > 2 or g.cache.count() > 384) {
+        if (g.pages.items.len > 2 or g.color_pages.items.len > 1 or g.cache.count() > 384) {
             for (g.pages.items) |p| canvas.atlas.glyphDrop(p.id);
+            for (g.color_pages.items) |p| canvas.atlas.glyphDrop(p.id);
             g.reset();
             return true;
         }
@@ -483,25 +543,44 @@ pub const Glyphs = struct {
         t.touched = true;
         const f = &(t.fonts[key.font].?);
         if (!f.activate(key.px)) return null;
-        const fl = if (key.px >= 20) fl_hi else fl_lo;
+        var fl = if (key.px >= 20) fl_hi else fl_lo;
+        if ((f.face.*.face_flags & c.FT_FACE_FLAG_COLOR) != 0) fl |= c.FT_LOAD_COLOR;
         if (c.FT_Load_Glyph(f.face, key.glyph, fl) != 0) return null;
         const glyph = f.face.*.glyph;
         const bm = &glyph.*.bitmap;
+        const has_strike = (f.face.*.face_flags & c.FT_FACE_FLAG_FIXED_SIZES) != 0 and
+            f.strike_px > 0;
+        const qs: f32 = if (has_strike)
+            @as(f32, @floatFromInt(key.px)) / @as(f32, @floatFromInt(f.strike_px))
+        else
+            1;
         var s: Slot = .{
             .page = 0, .x = 0, .y = 0, .w = @intCast(bm.width), .h = @intCast(bm.rows),
             .left = @intCast(glyph.*.bitmap_left), .top = @intCast(glyph.*.bitmap_top),
+            .qscale = qs,
         };
         if (s.w > 0 and s.h > 0) {
-            const place = g.reserve(canvas, s.w, s.h) orelse return null;
+            const colored = bm.pixel_mode == c.FT_PIXEL_MODE_BGRA;
+            const place = g.reserve(canvas, s.w, s.h, colored) orelse return null;
             s.page = place.id;
             s.x = place.x;
             s.y = place.y;
             const pitch: usize = @intCast(@abs(bm.pitch));
-            g.bitmap.resize(g.gpa, @as(usize, s.w) * s.h) catch return null;
-            for (0..s.h) |row| {
-                @memcpy(g.bitmap.items[row * s.w ..][0..s.w], bm.buffer[row * pitch ..][0..s.w]);
+            const bpp: usize = if (colored) 4 else 1;
+            const row_bytes = @as(usize, s.w) * bpp;
+            g.bitmap.resize(g.gpa, row_bytes * s.h) catch return null;
+            if (colored) {
+                swizzleBgraToRgba(g.bitmap.items, bm.buffer, s.w, s.h, pitch);
+            } else {
+                for (0..s.h) |row| {
+                    const dst = g.bitmap.items[row * row_bytes ..][0..row_bytes];
+                    const src = bm.buffer[row * pitch ..][0..row_bytes];
+                    for (dst, src) |*d, v| d.* = v;
+                }
             }
-            canvas.atlas.glyphUpdate(s.page, s.x, s.y, s.w, s.h, g.bitmap.items, s.w);
+            canvas.atlas.glyphUpdate(
+                s.page, s.x, s.y, s.w, s.h, g.bitmap.items, @intCast(row_bytes),
+            );
             if (g.bitmap.capacity > 16384) g.bitmap.clearAndFree(g.gpa);
         }
         g.cache.put(g.gpa, key, s) catch return null;
@@ -510,10 +589,11 @@ pub const Glyphs = struct {
 
     const Place = struct { id: u32, x: u16, y: u16 };
 
-    fn reserve(g: *Glyphs, canvas: *zui.Canvas, w: u16, h: u16) ?Place {
+    fn reserve(g: *Glyphs, canvas: *zui.Canvas, w: u16, h: u16, colored: bool) ?Place {
+        const list = if (colored) &g.color_pages else &g.pages;
         const side: u16 = @intCast(zui.glyph_side);
-        if (g.pages.items.len > 0) {
-            const p = &g.pages.items[g.pages.items.len - 1];
+        if (list.items.len > 0) {
+            const p = &list.items[list.items.len - 1];
             if (p.x + w + 1 > side) {
                 p.y += p.row + 1;
                 p.x = 1;
@@ -526,9 +606,9 @@ pub const Glyphs = struct {
                 return at;
             }
         }
-        const id = canvas.atlas.glyphPage(false) orelse return null;
-        g.pages.append(g.gpa, .{ .id = id }) catch return null;
-        return g.reserve(canvas, w, h);
+        const id = canvas.atlas.glyphPage(colored) orelse return null;
+        list.append(g.gpa, .{ .id = id }) catch return null;
+        return g.reserve(canvas, w, h, colored);
     }
 
     fn flush(g: *Glyphs, scene: *zui.Scene, page: u32, color: zui.Color) void {
@@ -537,6 +617,21 @@ pub const Glyphs = struct {
         g.quads.clearRetainingCapacity();
     }
 };
+
+fn swizzleBgraToRgba(dst: []u8, src: [*]const u8, w: u16, h: u16, pitch: usize) void {
+    const rb: usize = @as(usize, w) * 4;
+    for (0..h) |row| {
+        const drow = dst[row * rb ..][0..rb];
+        const srow = src[row * pitch ..][0..rb];
+        var x: usize = 0;
+        while (x < rb) : (x += 4) {
+            drow[x] = srow[x + 2];
+            drow[x + 1] = srow[x + 1];
+            drow[x + 2] = srow[x];
+            drow[x + 3] = srow[x + 3];
+        }
+    }
+}
 
 test "a CJK font keeps a small size cache and correct sizes" {
     var t = try Text.init(std.testing.allocator);

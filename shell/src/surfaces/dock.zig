@@ -131,6 +131,10 @@ pub fn drawBody(ui: *Ui, r: Rect, cfg: *const config.Config.Dock) void {
     const rad = bodyRadius(cfg, @min(r.w, r.h));
     switch (cfg.style) {
         .glass, .pill => {
+            if (theme.is_liquid) {
+                ui.drawLiquidChrome(r, rad, bodyFill(cfg), .l2, true);
+                return;
+            }
             ui.blur(r, rad);
             const blur: f32 = if (cfg.style == .pill) 22 else 20;
             const dark = theme.alpha(theme.drop_shadow, theme.drop_shadow[3] * op);
@@ -144,6 +148,10 @@ pub fn drawBody(ui: *Ui, r: Rect, cfg: *const config.Config.Dock) void {
             });
         },
         .full => {
+            if (theme.is_liquid) {
+                ui.drawLiquidChrome(r, 0, bodyFill(cfg), .l1, false);
+                return;
+            }
             ui.blur(r, 0);
             ui.boxEdge(0, r, 0, bodyFill(cfg), theme.outline);
         },
@@ -359,7 +367,7 @@ pub const Dock = struct {
                 .property = .translation,
                 .from = from,
                 .to = to,
-                .duration_ms = if (hide) 180 else 160,
+                .duration_ms = ui_mod.motion.duration_ms,
                 .curve = theme.out,
             });
         } else if (hide and reopened) {
@@ -890,7 +898,10 @@ fn build(context: *anyopaque, ui: *Ui) void {
                 };
             },
             else => {
-                const name = if (it.app) |a| a.icon else it.class;
+                const name = if (it.app) |a|
+                    sh.launcher.store.effectiveIcon(a.id, a.icon)
+                else
+                    it.class;
                 const label = if (it.app) |a| a.name else it.class;
                 const max_logical = @floor(128.0 / @max(1.0, ui.scale));
                 const raster_w: f32 = @min(if (dock_cfg.magnify) d.g.icon_max else icon, max_logical);
@@ -949,9 +960,13 @@ fn build(context: *anyopaque, ui: *Ui) void {
             .h = 26,
         };
         const tr = theme.controlRadius(tip.h);
-        ui.blur(tip, tr);
-        ui.shadow(tip, tr, theme.drop_shadow, 10, 3);
-        ui.boxEdge(0, tip, tr, theme.glass_l3, theme.outline);
+        if (theme.is_liquid) {
+            ui.drawLiquidGlass(tip, .l3, tr);
+        } else {
+            ui.blur(tip, tr);
+            ui.shadow(tip, tr, theme.drop_shadow, 10, 3);
+            ui.boxEdge(0, tip, tr, theme.glass_l3, theme.outline);
+        }
         ui.fitted(ui_mod.insetXY(tip, 10, 0), label, theme.footnote, theme.text_primary, .medium, .center);
     };
 }

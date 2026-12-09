@@ -91,6 +91,7 @@ pub const ClipboardUi = struct {
     }
 
     fn destroySurface(cu: *ClipboardUi) void {
+        cu.timer.cancel();
         cu.grab.release();
         cu.imeStop();
         if (cu.surface) |s| s.destroy();
@@ -151,10 +152,7 @@ pub const ClipboardUi = struct {
         cu.surface = s;
         cu.output = o;
         s.setInput(&.{cu.panelRect()});
-        s.animateAfterBuild(tag_root, .{ .property = .opacity, .from = .{ 0, 0 },
-            .to = .{ 1, 1 }, .duration_ms = 120, .curve = theme.out });
-        s.animateAfterBuild(tag_root, .{ .property = .scale, .from = .{ 0.96, 0.96 },
-            .to = .{ 1, 1 }, .duration_ms = 180, .curve = theme.snappy });
+        ui_mod.motion.popIn(s, tag_root, 0.96);
         if (sh.keyboard_surface == s) {
             cu.focused = true;
             cu.imeStart();
@@ -179,13 +177,12 @@ pub const ClipboardUi = struct {
             memory.trimHeap();
             return;
         }
-        s.animate(tag_root, .{ .property = .opacity, .to = .{ 0, 0 }, .duration_ms = 110, .curve = theme.in });
-        s.animate(tag_root, .{ .property = .scale, .to = .{ 0.98, 0.98 }, .duration_ms = 110, .curve = theme.in });
+        ui_mod.motion.popOut(s, tag_root, 0.98);
         s.setInput(&.{});
         var cfg = s.config;
         cfg.keyboard = .none;
         s.reconfigure(cfg);
-        cu.timer.after(140);
+        cu.timer.after(ui_mod.motion.close_delay_ms);
     }
 
     pub fn forgetOutput(cu: *ClipboardUi, o: *Output) void {

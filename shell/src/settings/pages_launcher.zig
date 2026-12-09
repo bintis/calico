@@ -226,10 +226,11 @@ pub fn draw(a: *App, f: *Form) void {
         i18n.t("settings.common.reset_default"),
     );
     _ = f.card(@as(f32, @floatFromInt(list.n + 1)) * widgets.row_h);
-    for (list.slice(), 0..) |*p, i| {
-        const r = f.rowH("", "", widgets.row_h);
-        if (!widgets.visible(ui, r.y, r.h)) continue;
-        drawRow(a, ui, &list, p, i, r);
+    const vr = f.virtualRows(list.n, widgets.row_h, 1);
+    const items = list.slice();
+    for (vr.first..vr.end) |i| {
+        const r = vr.rowRect(ui, i);
+        drawRow(a, ui, &list, &items[i], i, r);
     }
     const ar = f.rowR(i18n.t("settings.launcher.pages_hint"), "", 160);
     if (list.n < lp.max_pages)

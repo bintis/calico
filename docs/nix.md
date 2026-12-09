@@ -44,3 +44,5 @@ Beyond installing `calico-shell` standalone, the repository's Nix Flake provides
 nix build .#calico-shell
 nix build .#calico-suite
 ```
+
+> **Opt-In User Flake Template (Default Off)**: See [Manual Hyprland Setup & User NixOS Flake Guide](hyprland-manual-setup.md#3-standalone-user-nixos-flakenix-template-disabled-by-default) ([中文版](hyprland-manual-setup.zh-CN.md#三nixos-flakenix-完整模板默认关闭开关即用)) for a ready-to-copy `/etc/nixos/flake.nix` + `calico-option.nix` module where `programs.calicoDesktop.enable` defaults to `false`.

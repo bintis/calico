@@ -48,6 +48,8 @@ pub const settle_factor: f64 = 8.5;
 pub const default_settle_ms: u32 = 180;
 pub const start_kick: f64 = 0.518;
 pub const drop_delay_ms: u64 = 2000;
+/// Delay of the blur behind the panel after the open animation starts.
+const blur_in_delay_ms: u64 = 80;
 
 const margin: f32 = theme.shadow_margin;
 const edge_pad: f32 = 8;
@@ -117,7 +119,7 @@ pub const Spring2D = struct {
     active: bool = false,
 
     pub fn omega(settle_ms: u32) f64 {
-        if (config_mod.reduce_motion or settle_ms == 0) return 0;
+        if (!config_mod.animOn() or settle_ms == 0) return 0;
         return settle_factor / (@as(f64, @floatFromInt(settle_ms)) / 1000.0);
     }
 
@@ -458,6 +460,8 @@ pub const Ime = struct {
     surface: ?*Surface = null,
     output: ?*Output = null,
     drop_timer: timer_mod.Timer = .{},
+    /// Turns the blur on a moment after the open animation starts.
+    blur_timer: timer_mod.Timer = .{},
 
     shown: bool = false,
     hidden: bool = true,
@@ -492,6 +496,7 @@ pub const Ime = struct {
     pub fn init(ime: *Ime, s: *Shell) !void {
         ime.* = .{ .shell = s };
         try ime.drop_timer.init(&s.loop, ime, onDrop);
+        try ime.blur_timer.init(&s.loop, ime, onBlurIn);
         s.kimpanel.action_ctx = ime;
         s.kimpanel.action_cb = onAction;
     }
@@ -502,6 +507,7 @@ pub const Ime = struct {
         if (ime.surface) |sf| sf.destroy();
         ime.surface = null;
         ime.drop_timer.deinit(&ime.shell.loop);
+        ime.blur_timer.deinit(&ime.shell.loop);
     }
 
     pub fn forgetOutput(ime: *Ime, o: *Output) void {
@@ -631,10 +637,13 @@ pub const Ime = struct {
         ime.last_input_i32 = .{ 0, 0, 0, 0 };
         if (ime.surface) |s| {
             s.setInput(&.{});
-            if (s.canvas != null) {
-                s.animate(tag_root, .{ .property = .opacity, .to = .{ 0, 0 }, .duration_ms = 110, .curve = theme.in });
+            if (!ui_mod.animOn()) {
+                ime.drop_timer.cancel();
+                onDrop(ime);
+            } else {
+                if (s.canvas != null) ui_mod.motion.popOut(s, tag_root, 0.97);
+                ime.drop_timer.after(drop_delay_ms);
             }
-            ime.drop_timer.after(drop_delay_ms);
         } else {
             ime.shown = false;
             ime.pos_spring = .{};
@@ -916,33 +925,23 @@ pub const Ime = struct {
             animateOpen(s, warp_pos);
         } else if (mode_toggled) {
             ime.syncInputRegion(s, cur_glass);
-            s.animateAfterBuild(tag_content, .{
-                .property = .opacity,
-                .from = .{ 0.45, 0.45 },
-                .to = .{ 1, 1 },
-                .duration_ms = 90,
-                .curve = theme.out,
-            });
+            ui_mod.motion.fadeIn(s, tag_content, 0.45);
         }
         s.invalidate();
+        // The blur region would show at full strength on the first frame,
+        // while the panel is still transparent: a hard blurred box before the
+        // fade. Hold the blur until the panel is mostly in.
+        if (was_hidden and ui_mod.animOn()) {
+            s.blur_muted = true;
+            ime.blur_timer.after(blur_in_delay_ms);
+        }
     }
 
     fn animateOpen(s: *Surface, with_scale: bool) void {
-        s.animateAfterBuild(tag_root, .{
-            .property = .opacity,
-            .from = .{ 0, 0 },
-            .to = .{ 1, 1 },
-            .duration_ms = 110,
-            .curve = theme.out,
-        });
         if (with_scale) {
-            s.animateAfterBuild(tag_root, .{
-                .property = .scale,
-                .from = .{ 0.97, 0.97 },
-                .to = .{ 1, 1 },
-                .duration_ms = 180,
-                .curve = theme.snappy,
-            });
+            ui_mod.motion.popIn(s, tag_root, 0.97);
+        } else {
+            ui_mod.motion.fadeIn(s, tag_root, 0);
         }
     }
 
@@ -1198,6 +1197,13 @@ fn imeOf(context: *anyopaque) *Ime {
 
 fn onAction(context: *anyopaque, action: []const u8) bool {
     return imeOf(context).handleAction(action);
+}
+
+fn onBlurIn(context: *anyopaque) void {
+    const ime = imeOf(context);
+    if (ime.hidden) return;
+    const s = ime.surface orelse return;
+    s.invalidate();
 }
 
 fn onDrop(context: *anyopaque) void {

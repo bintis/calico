@@ -317,19 +317,34 @@ fn topEdge(style: Style, r: Rect) [2][2]f32 {
 
 /// A glass shape: a fill with a soft top sheen, a 1 px rim and a light top edge.
 pub fn draw(ui: *Ui, r: Rect, style: Style, fill: zui.Color) void {
-    ui.blur(hitRect(style, r), radius(style, r.h));
     if (!isPolygon(style)) {
         const rad = radius(style, r.h);
-        ui.boxEdge(0, r, rad, fill, theme.rim_l1);
-        ui.ring(r, rad, 1, &.{
+        if (theme.is_liquid) {
+            ui.drawLiquidChrome(r, rad, fill, .l1, false);
+            return;
+        }
+        ui.blur(hitRect(style, r), rad);
+        // The ring is the edge: a box edge under it drew a doubled corner.
+        ui.box(0, r, rad, fill);
+        if (theme.rim_k > 0.004) ui.ring(r, rad, 1, &.{
             .{ .color = theme.rim_top, .position = 0 },
             .{ .color = theme.rim_bottom, .position = 1 },
         });
         return;
     }
+    ui.blur(hitRect(style, r), radius(style, r.h));
     // A flat fill: the same color as the Rounded and Pill islands (boxEdge
     // has no sheen, so a gradient here made the polygon styles lighter).
     bands(ui, r, style, .{ .color = fill }, true);
+    if (theme.is_liquid) {
+        const stops = [_]zui.Stop{
+            .{ .color = theme.sheen, .position = 0 },
+            .{ .color = theme.rgb(0xFFFFFF, 0), .position = 0.52 },
+        };
+        bands(ui, r, style, .{ .gradient = .{ .linear = .{
+            .angle_degrees = 180, .stops = &stops,
+        } } }, false);
+    }
     // The top edge is horizontal, so a 1 px box draws it at any width.
     const e = topEdge(style, r);
     ui.box(0, .{ .x = e[0][0], .y = r.y, .w = e[1][0] - e[0][0], .h = 1 }, 0, theme.rim_top);

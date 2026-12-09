@@ -93,8 +93,9 @@ pub const act_sub_pick_page: u16 = 44;
 /// Manage button in the header row. A click opens the manage menu.
 pub fn drawManage(l: *Launcher, ui: *Ui, r: Rect) void {
     l.manage_rect = r;
-    // A round icon button, as high as the search field.
-    const rad = r.h / 2;
+    // An icon button as high as the search field, in the shape style
+    // (round for Pill, square for Rect).
+    const rad = theme.controlRadius(r.h);
     const on = l.menu_kind == .manage;
     if (on) {
         const mf = theme.alpha(theme.accent, if (theme.is_light) 0.16 else 0.24);
@@ -829,6 +830,9 @@ pub fn handleMenuClick(l: *Launcher, item_idx: usize) void {
     }
 }
 
+pub const tag_menu = ui_mod.tag("launcher.menu", 0);
+pub const tag_prompt = ui_mod.tag("launcher.prompt", 0);
+
 pub fn drawContextMenu(l: *Launcher, ui: *Ui, panel: Rect) void {
     if (l.menu_kind == .none) return;
     var rows: [20]MenuRow = undefined;
@@ -848,6 +852,8 @@ pub fn drawContextMenu(l: *Launcher, ui: *Ui, panel: Rect) void {
     const my = std.math.clamp(l.menu_at[1], panel.y + 8, max_y);
     const mr: Rect = .{ .x = @round(mx), .y = @round(my), .w = mw, .h = mh };
 
+    ui.push(tag_menu, .{});
+    defer ui.pop();
     ui.shadow(mr, theme.r_m, theme.rgb(0, 0.28), 24, 8);
     ui.glass(mr, .l2, theme.r_m);
     ui.boxEdge(0, mr, theme.r_m, theme.clear, theme.outline);
@@ -861,10 +867,11 @@ pub fn drawContextMenu(l: *Launcher, ui: *Ui, panel: Rect) void {
         const rr: Rect = .{ .x = mr.x + pad_m, .y = y, .w = mw - 2 * pad_m, .h = rh };
         const id = id_menu_item + @as(u32, @intCast(i));
         if (row.enabled) {
-            if (ui.hover == id) {
-                const hv = if (row.danger) theme.alpha(theme.destructive, 0.14) else theme.hover;
-                ui.box(0, rr, theme.r_s, hv);
-            }
+            const hv = if (ui.hover == id)
+                (if (row.danger) theme.alpha(theme.destructive, 0.14) else theme.hover)
+            else
+                theme.clear;
+            ui.box(id | 0x4000_0000, rr, theme.r_s, hv);
             ui.hit(rr, id);
         }
         const col = if (!row.enabled)
@@ -891,6 +898,8 @@ pub fn drawContextMenu(l: *Launcher, ui: *Ui, panel: Rect) void {
 
 pub fn drawPrompt(l: *Launcher, ui: *Ui, panel: Rect) void {
     if (l.prompt == .none) return;
+    ui.push(tag_prompt, .{});
+    defer ui.pop();
     ui.box(0, panel, theme.r_xl, theme.rgb(0, if (theme.is_light) 0.16 else 0.42));
     ui.hit(panel, id_menu_bg);
     const is_tag = l.prompt == .edit_tag;

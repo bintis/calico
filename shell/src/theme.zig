@@ -109,18 +109,24 @@ test "scrimAlpha gives the smallest alpha that reaches the ratio" {
     try std.testing.expect(contrastRatio(0x18171A, mixHex(0x000000, 0xF6F3F1, b)) >= 7.0);
 }
 
-pub const ThemeMode = enum(u8) { dark, light, auto, glass, custom };
+pub const ThemeMode = enum(u8) { dark, light, auto, glass, liquid, custom };
 pub const ShapeStyle = enum(u8) { rect, rounded, pill };
 pub const mascot_svg = @embedFile("assets/calico-shell.svg");
 
-/// 5.2 glass tints (runtime-switched across Glass / Dark / Light / Custom).
+/// 5.2 glass tints (runtime-switched across Glass / Liquid / Dark / Light / Custom).
 pub var is_light: bool = false;
+pub var is_liquid: bool = false;
 pub var glass_l1 = rgb(0x1C1C1E, 0.48);
 pub var glass_l2 = rgb(0x1C1C1E, 0.62);
 pub var glass_l3 = rgb(0x1C1C1E, 0.70);
 pub var window_bg = rgb(0x1C1C1E, 0.80);
 /// The opacity slider of the appearance settings (glass_opacity), 0.20 to 1.00.
 pub var glass_raw: f32 = 0.72;
+/// The edge rim slider (glass_rim / 100). Liquid Glass rings and the shader rim scale with it.
+pub var rim_k: f32 = 1.0;
+/// Second ambient hue for Liquid Glass backdrops: the wallpaper accent when a
+/// palette exists, else the theme accent.
+pub var ambient_hex: u24 = 0x6CB4EE;
 pub var rim_l1 = rgb(0xFFFFFF, 0.10);
 pub var rim_top = rgb(0xFFFFFF, 0.28);
 pub var rim_bottom = rgb(0xFFFFFF, 0.06);
@@ -144,15 +150,17 @@ pub var pressed = rgb(0xFFFFFF, 0.14);
 pub const AccentPreset = enum(u8) { sand, blue, indigo, purple, cyan, emerald, amber, rose };
 
 pub fn accentHex(preset: AccentPreset) u24 {
+    // Clear, saturated system-like hues that hold up on dark and light glass
+    // (the old pastels went gray and dull over translucent surfaces).
     return switch (preset) {
-        .sand => 0xCABAB4,
-        .blue => 0x6CB4EE,
-        .indigo => 0x8B8DF8,
-        .purple => 0xBD93F9,
-        .cyan => 0x8BE9FD,
-        .emerald => 0x6CCB8B,
-        .amber => 0xF0B45A,
-        .rose => 0xEA7A8A,
+        .sand => 0xE2C394,
+        .blue => 0x4DA3FF,
+        .indigo => 0x7D7AFF,
+        .purple => 0xBF7AF0,
+        .cyan => 0x5AC8FA,
+        .emerald => 0x34C77B,
+        .amber => 0xFFB340,
+        .rose => 0xFF5C7A,
     };
 }
 
@@ -294,7 +302,11 @@ pub fn applyAppearance(ap: anytype, pal: ?palette.Palette) void {
         1.0;
     const has_pal = pal != null and pal.?.valid;
     const use_dyn = has_pal and ap.theme != .custom and
-        (ap.theme == .auto or ap.wallpaper_colors);
+        (ap.theme == .auto or ap.theme == .liquid or ap.wallpaper_colors);
+    // Liquid Glass always picks up the wallpaper tint, but its accent follows
+    // the wallpaper only when the wallpaper colors switch is on.
+    const dyn_accent = use_dyn and (ap.theme != .liquid or ap.wallpaper_colors);
+    is_liquid = ap.theme == .liquid;
 
     var base_hex: u24 = 0x1C1C1E;
     switch (ap.theme) {
@@ -349,6 +361,49 @@ pub fn applyAppearance(ap: anytype, pal: ?palette.Palette) void {
             window_bg = rgb(base_hex, @max(0.86, @min(0.97, op + 0.10)));
             applyDarkChrome(ensureContrast(0xF4F6FA, base_hex, 11.0), 0xFFFFFF, 0.060);
         },
+        .liquid => {
+            const want_light = if (has_pal) pal.?.is_light else false;
+            is_light = want_light;
+            if (want_light) {
+                const hue_l = mutedTint(if (has_pal) pal.?.tint_light else 0xF6F8FC);
+                base_hex = mixHex(0xF6F8FC, hue_l, tintW(0.30, tint_k));
+                glass_l1 = rgb(base_hex, @max(0.46, @min(0.84, 0.52 * k + 0.08)));
+                glass_l2 = rgb(base_hex, @max(0.56, @min(0.88, 0.62 * k + 0.08)));
+                glass_l3 = rgb(base_hex, @max(0.66, @min(0.92, 0.72 * k + 0.08)));
+                // Clear glass: the wallpaper shows through, only as much cover as dark ink
+                // over the darkest wallpaper parts needs.
+                const worst = grayHex(if (has_pal) @max(0.04, pal.?.avg_luma * 0.5) else 0.25);
+                const floor_a = scrimAlpha(0x0E1117, worst, base_hex, 3.4, 0.32, 0.92);
+                window_bg = rgb(base_hex, std.math.clamp(@max(floor_a, op * 0.66), 0.32, 0.96));
+                applyLightChrome(ensureContrast(0x0E1117, base_hex, 11.0), 0xFFFFFF, 0.24);
+                rim_top = rgb(0xFFFFFF, 0.92);
+                rim_l1 = rgb(0x000000, 0.11);
+                sheen = rgb(0xFFFFFF, 0.48);
+                outline = rgb(0x000000, 0.14);
+            } else {
+                // A cool graphite, only lightly hued by the wallpaper: a strong wallpaper
+                // tint under dark glass turns muddy (olive, brown).
+                const hue_d = mutedTint(if (has_pal) pal.?.tint else 0x171A21);
+                base_hex = mixHex(0x171A21, hue_d, tintW(0.30, tint_k));
+                glass_l1 = rgb(base_hex, @max(0.28, @min(0.76, 0.36 * k)));
+                glass_l2 = rgb(base_hex, @max(0.38, @min(0.84, 0.48 * k)));
+                glass_l3 = rgb(base_hex, @max(0.48, @min(0.90, 0.58 * k)));
+                // Clear glass: the wallpaper shows through, only as much cover as light ink
+                // over the brightest wallpaper parts needs.
+                const worst = grayHex(if (has_pal) pal.?.p85_luma else 0.80);
+                const floor_a = scrimAlpha(0xF5F7FA, worst, base_hex, 3.4, 0.28, 0.92);
+                window_bg = rgb(base_hex, std.math.clamp(@max(floor_a, op * 0.62), 0.28, 0.94));
+                applyDarkChrome(ensureContrast(0xF8FAFC, base_hex, 11.0), 0xFFFFFF, 0.09);
+                rim_top = rgb(0xFFFFFF, 0.52);
+                rim_l1 = rgb(0xFFFFFF, 0.20);
+                // A low sheen: a strong white wash turns tinted dark glass gray.
+                sheen = rgb(0xFFFFFF, 0.07);
+                outline = rgb(0xFFFFFF, 0.14);
+                // Hairline separators and a lighter bottom rim: gray lines read as dirt.
+                separator = rgb(0xFFFFFF, 0.08);
+                rim_bottom = rgb(0xFFFFFF, 0.04);
+            }
+        },
         .dark => {
             is_light = false;
             base_hex = if (use_dyn) mixHex(0x101116, pal.?.tint, tintW(0.22, tint_k)) else 0x101116;
@@ -397,22 +452,39 @@ pub fn applyAppearance(ap: anytype, pal: ?palette.Palette) void {
     }
 
     // Glass edge rim strength (glass_rim, percent of the theme default).
-    const rim_k: f32 = if (@hasField(@TypeOf(ap), "glass_rim"))
-        @as(f32, @floatFromInt(ap.glass_rim)) / 100.0
+    rim_k = if (@hasField(@TypeOf(ap), "glass_rim"))
+        std.math.clamp(@as(f32, @floatFromInt(ap.glass_rim)) / 100.0, 0.0, 2.0)
     else
         1.0;
     inline for (.{ &rim_l1, &rim_top, &rim_bottom }) |c| c[3] = @min(1.0, c[3] * rim_k);
+    // Liquid Glass draws its edge with the outline too: 0 % means no edge at all.
+    if (is_liquid) outline[3] = @min(1.0, outline[3] * rim_k);
 
     base_bg_hex = base_hex;
-    const raw_accent: u24 = if (use_dyn)
+    const raw_accent: u24 = if (dyn_accent)
         (if (is_light) pal.?.accent_light else pal.?.accent)
     else if (ap.theme == .custom)
         ap.custom_accent
     else
         accentHex(ap.accent);
     applyAccentHex(ensureContrast(raw_accent, base_hex, 4.6));
+    ambient_hex = if (has_pal)
+        (if (is_light) pal.?.accent_light else pal.?.accent)
+    else
+        accent_hex;
     if (@hasField(@TypeOf(ap), "shape")) applyShape(ap.shape);
     if (@hasField(@TypeOf(ap), "ime_skin")) applyImeShape(ap.ime_skin);
+}
+
+/// A wallpaper tint with half of its chroma: hue without mud.
+fn mutedTint(h: u24) u24 {
+    return mixHex(h, grayHex(luma(h)), 0.5);
+}
+
+/// The sRGB gray of a luma value (0..1).
+fn grayHex(l: f32) u24 {
+    const v: u24 = @intFromFloat(@round(std.math.clamp(l, 0, 1) * 255));
+    return (v << 16) | (v << 8) | v;
 }
 
 /// Scale a wallpaper tint weight by the tint strength (glass_tint / 100).
@@ -506,19 +578,22 @@ pub const title2: f32 = 17;
 pub const title1: f32 = 22;
 pub const display: f32 = 32;
 
-/// 5.8 motion tokens (strictly <= 200 ms).
+/// 5.8 motion tokens (unified 200 ms animations across surfaces and controls).
+pub const t_anim_ms: f32 = 200;
 pub const t_fast_ms: f32 = 120;
-pub const t_base_ms: f32 = 160;
+pub const t_base_ms: f32 = 200;
 pub const t_slow_ms: f32 = 200;
 pub const out: zui.Curve = .{ .cubic = .{ 0.22, 1, 0.36, 1 } };
 pub const in: zui.Curve = .{ .cubic = .{ 0.4, 0, 1, 1 } };
+/// Exits: soft at both ends. An ease-in exit stayed opaque, then snapped away.
+pub const exit: zui.Curve = .{ .cubic = .{ 0.3, 0, 0.3, 1 } };
 pub const inout: zui.Curve = .{ .cubic = .{ 0.65, 0, 0.35, 1 } };
 pub const window: zui.Curve = .{ .cubic = .{ 0.16, 1, 0.3, 1 } };
 pub const snappy: zui.Curve = .{ .cubic = .{ 0.16, 1, 0.3, 1 } };
 pub const smooth: zui.Curve = .{ .cubic = .{ 0.22, 1, 0.36, 1 } };
 pub const bounce: zui.Curve = .{ .cubic = .{ 0.34, 1.45, 0.64, 1 } };
-pub const fast: zui.Ease = .{ .duration_ms = t_fast_ms, .curve = out };
-pub const glide: zui.Ease = .{ .duration_ms = 180, .curve = smooth };
+pub const fast: zui.Ease = .{ .duration_ms = t_anim_ms, .curve = out };
+pub const glide: zui.Ease = .{ .duration_ms = t_anim_ms, .curve = smooth };
 
 /// Layer namespaces. Hyprland: blur, ignore_alpha, no_anim; plain blur
 /// (skip_layers "^calico-", D27).
@@ -602,6 +677,63 @@ test "custom #BD93F9 theme derives high-contrast COSMIC shades" {
         @as(u24, @intFromFloat(@round(card[2] * 255)));
     try std.testing.expect(contrastRatio(pr, mixHex(0xBD93F9, cd, 0.56)) >= 7.0);
     try std.testing.expect(contrastRatio(accent_hex, 0xBD93F9) >= 4.5);
+}
+
+test "liquid theme sets is_liquid and guarantees WCAG readability" {
+    const MockAp = struct {
+        theme: ThemeMode = .liquid,
+        accent: AccentPreset = .blue,
+        wallpaper_colors: bool = true,
+        glass_opacity: u8 = 55,
+        custom_bg: u24 = 0x1C1C1E,
+        custom_card: u24 = 0x28282C,
+        custom_text: u24 = 0xF2F2F4,
+        custom_accent: u24 = 0x6CB4EE,
+    };
+    applyAppearance(MockAp{}, null);
+    try std.testing.expect(is_liquid);
+    try std.testing.expect(!is_light);
+    try std.testing.expect(rim_top[3] >= 0.45);
+    try std.testing.expect(contrastRatio(accent_hex, base_bg_hex) >= 4.5);
+}
+
+test "liquid theme keeps the chosen accent unless wallpaper colors are on" {
+    const MockAp = struct {
+        theme: ThemeMode = .liquid,
+        accent: AccentPreset = .purple,
+        wallpaper_colors: bool = false,
+        glass_opacity: u8 = 21,
+        glass_rim: u8 = 0,
+        custom_bg: u24 = 0x1C1C1E,
+        custom_card: u24 = 0x28282C,
+        custom_text: u24 = 0xF2F2F4,
+        custom_accent: u24 = 0x6CB4EE,
+    };
+    const pal: palette.Palette = .{
+        .accent = 0x5B7BEA,
+        .accent_light = 0x2F4FB0,
+        .tint = 0x121830,
+        .tint_light = 0xF0F3FA,
+        .avg_luma = 0.12,
+        .top_luma = 0.10,
+        .p85_luma = 0.28,
+        .is_light = false,
+        .valid = true,
+    };
+    applyAppearance(MockAp{}, pal);
+    try std.testing.expectEqual(accentHex(.purple), accent_hex);
+    // The glass still takes the wallpaper hue, and the backdrop gets the wallpaper accent.
+    try std.testing.expect(base_bg_hex != 0x141822);
+    try std.testing.expectEqual(@as(u24, 0x5B7BEA), ambient_hex);
+    // Rim 0 %: no rim and no outline.
+    try std.testing.expectEqual(@as(f32, 0), rim_top[3]);
+    try std.testing.expectEqual(@as(f32, 0), outline[3]);
+    try std.testing.expectEqual(@as(f32, 0), rim_k);
+    // Clear glass: a dark wallpaper needs little cover, so the window stays see-through.
+    try std.testing.expect(window_bg[3] >= 0.28 and window_bg[3] < 0.6);
+    applyAppearance(MockAp{ .wallpaper_colors = true, .glass_rim = 100 }, pal);
+    try std.testing.expect(accent_hex != accentHex(.purple));
+    try std.testing.expect(contrastRatio(accent_hex, base_bg_hex) >= 4.5);
 }
 pub const notice_namespace = "calico-notifications";
 pub const osd_namespace = "calico-osd";

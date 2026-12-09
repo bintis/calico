@@ -8,46 +8,146 @@ const std = @import("std");
 const zui = @import("zui");
 const theme = @import("../theme.zig");
 const ui_mod = @import("../ui/ui.zig");
+const vlist = @import("../ui/vlist.zig");
 const Ui = ui_mod.Ui;
-const Rect = ui_mod.Rect;
+pub const Rect = ui_mod.Rect;
 
 pub const row_h: f32 = 56;
 pub const pad: f32 = 16;
+
+pub const VirtualRows = struct {
+    x: f32,
+    w: f32,
+    base_y: f32,
+    row_h: f32,
+    total: usize,
+    first: usize,
+    end: usize,
+
+    pub fn rowRect(vr: VirtualRows, ui: *Ui, idx: usize) Rect {
+        const y = vr.base_y + @as(f32, @floatFromInt(idx)) * vr.row_h;
+        if (idx > 0) ui.separator(.{ .x = vr.x + pad, .y = y, .w = vr.w - 2 * pad, .h = 1 });
+        return .{ .x = vr.x + pad, .y = y, .w = vr.w - 2 * pad, .h = vr.row_h };
+    }
+};
+
+pub const VirtualGrid = struct {
+    geom: vlist.Geometry,
+    origin_x: f32,
+    origin_y: f32,
+    first: usize,
+    end: usize,
+
+    pub fn itemRect(vg: VirtualGrid, idx: usize) Rect {
+        return vg.geom.itemRect(vg.origin_x, vg.origin_y, @intCast(idx));
+    }
+};
 
 pub const Form = struct {
     ui: *Ui,
     x: f32,
     w: f32,
     y: f32,
+    /// Virtual viewport bounds in form coordinates (default covers all rows).
+    view_top: f32 = -1e9,
+    view_bot: f32 = 1e9,
+    /// Optional variable-height Fenwick cache owned by the host window.
+    vheights: ?*vlist.HeightCache = null,
     /// Rows drawn in the open card (a separator goes above every row but the first).
     row_i: usize = 0,
+    /// Cards opened so far (a stable tag for the glass light of each card).
+    card_i: u32 = 0,
+
+    pub fn inView(f: *const Form, y: f32, h: f32) bool {
+        return y + h > f.view_top and y < f.view_bot;
+    }
+
+    pub fn virtualRows(f: *Form, total: usize, rh: f32, overscan: u64) VirtualRows {
+        const base_y = f.y;
+        const g = vlist.geometry(.{ .total = @intCast(total) }, .{ .main = rh });
+        const span = vlist.visibleOverscan(g, f.view_top - base_y, f.view_bot - base_y, overscan);
+        f.y += @as(f32, @floatFromInt(total)) * rh;
+        f.row_i += total;
+        return .{
+            .x = f.x,
+            .w = f.w,
+            .base_y = base_y,
+            .row_h = rh,
+            .total = total,
+            .first = span[0],
+            .end = span[1],
+        };
+    }
+
+    pub fn virtualGrid(
+        f: *const Form,
+        origin_x: f32,
+        origin_y: f32,
+        room_w: f32,
+        total: usize,
+        cell_w: f32,
+        cell_h: f32,
+        gap: f32,
+        per_row: u32,
+    ) VirtualGrid {
+        const g = vlist.geometry(
+            .{ .total = @intCast(total), .per_row = per_row },
+            .{
+                .gap = .{ gap, gap },
+                .main = cell_h,
+                .cross = cell_w,
+                .room = room_w,
+                .wrap = true,
+                .grow = true,
+            },
+        );
+        const span = vlist.visibleOverscan(g, f.view_top - origin_y, f.view_bot - origin_y, 1);
+        return .{
+            .geom = g,
+            .origin_x = origin_x,
+            .origin_y = origin_y,
+            .first = span[0],
+            .end = span[1],
+        };
+    }
 
     pub fn heading(f: *Form, value: []const u8) void {
-        f.ui.label(.{ .x = f.x, .y = f.y, .w = f.w, .h = 28 }, value, theme.title1, theme.text_primary, .bold, .start);
+        if (f.inView(f.y, 28)) {
+            const r: Rect = .{ .x = f.x, .y = f.y, .w = f.w, .h = 28 };
+            f.ui.label(r, value, theme.title1, theme.text_primary, .bold, .start);
+        }
         f.y += 28 + 20;
     }
 
     pub fn section(f: *Form, value: []const u8) void {
-        const cute = theme.isCute();
-        if (cute) f.ui.box(0, .{ .x = f.x + 4, .y = f.y + 2, .w = 4, .h = 12 }, 2, theme.accent);
-        const dx: f32 = if (cute) 13 else 4;
-        const lr: Rect = .{ .x = f.x + dx, .y = f.y, .w = f.w - dx - 4, .h = 16 };
-        f.ui.label(lr, value, theme.footnote, theme.text_secondary, .medium, .start);
+        if (f.inView(f.y, 24)) {
+            const cute = theme.isCute();
+            if (cute) {
+                const bar: Rect = .{ .x = f.x + 4, .y = f.y + 2, .w = 4, .h = 12 };
+                f.ui.box(0, bar, 2, theme.accent);
+            }
+            const dx: f32 = if (cute) 13 else 4;
+            const lr: Rect = .{ .x = f.x + dx, .y = f.y, .w = f.w - dx - 4, .h = 16 };
+            f.ui.label(lr, value, theme.footnote, theme.text_secondary, .medium, .start);
+        }
         f.y += 24;
     }
 
-    /// A section caption with a pill button at the right end. Returns true
-    /// when the button is hovered.
+    /// A section caption with a pill button at the right end.
     pub fn sectionButton(f: *Form, value: []const u8, id: u32, button_label: []const u8) void {
-        f.ui.label(.{ .x = f.x + 4, .y = f.y + 6, .w = f.w - 8, .h = 16 }, value, theme.footnote, theme.text_secondary, .medium, .start);
-        _ = pill(f.ui, id, .{ .x = f.x, .y = f.y, .w = f.w, .h = 28 }, button_label, false);
+        if (f.inView(f.y, 28)) {
+            const lr: Rect = .{ .x = f.x + 4, .y = f.y + 6, .w = f.w - 8, .h = 16 };
+            f.ui.label(lr, value, theme.footnote, theme.text_secondary, .medium, .start);
+            _ = pill(f.ui, id, .{ .x = f.x, .y = f.y, .w = f.w, .h = 28 }, button_label, false);
+        }
         f.y += 28 + 8;
     }
 
     /// Open a card of rows (heights in logical pixels).
     pub fn card(f: *Form, height: f32) Rect {
         const r: Rect = .{ .x = f.x, .y = f.y, .w = f.w, .h = height };
-        f.ui.boxEdge(0, r, theme.r_m, theme.card, theme.outline);
+        if (f.inView(r.y, r.h)) f.ui.settingsCard(r, theme.r_m, f.card_i);
+        f.card_i += 1;
         f.row_i = 0;
         return r;
     }
@@ -82,31 +182,26 @@ pub const Form = struct {
         if (visible(f.ui, r.y, r.h)) stepper(f.ui, minus_id, plus_id, r, value);
     }
 
-    fn rowFull(
+    pub fn rowFull(
         f: *Form, label: []const u8, sub: []const u8, h: f32, left_inset: f32, reserve: f32,
     ) Rect {
         const ui = f.ui;
         const y = f.y;
-        if (f.row_i > 0) ui.separator(.{ .x = f.x + pad, .y = y, .w = f.w - 2 * pad, .h = 1 });
+        const show = f.inView(y, h) and visible(ui, y, h);
+        if (f.row_i > 0 and show) {
+            ui.separator(.{ .x = f.x + pad, .y = y, .w = f.w - 2 * pad, .h = 1 });
+        }
         f.row_i += 1;
         f.y += h;
-        if (visible(ui, y, h)) {
-            const avail = f.w - 2 * pad - left_inset;
-            const title_w = if (reserve > 0) @max(@as(f32, 80), avail - reserve - 8) else avail * 0.52;
-            const sub_w = if (reserve > 0) @max(@as(f32, 80), avail - reserve - 8) else avail;
-            const tx = f.x + pad + left_inset;
-            if (sub.len > 0) {
-                ui.fitted(.{
-                    .x = tx, .y = y + h / 2 - 19, .w = title_w, .h = 18,
-                }, label, theme.body, theme.text_primary, .medium, .start);
-                ui.fitted(.{
-                    .x = tx, .y = y + h / 2 + 2, .w = sub_w, .h = 16,
-                }, sub, theme.footnote, theme.text_secondary, .regular, .start);
-            } else {
-                ui.fitted(.{
-                    .x = tx, .y = y, .w = title_w, .h = h,
-                }, label, theme.body, theme.text_primary, .medium, .start);
-            }
+        if (show) {
+            drawRowText(
+                ui,
+                .{ .x = f.x + pad, .y = y, .w = f.w - 2 * pad, .h = h },
+                label,
+                sub,
+                left_inset,
+                reserve,
+            );
         }
         return .{ .x = f.x + pad, .y = y, .w = f.w - 2 * pad, .h = h };
     }
@@ -116,12 +211,14 @@ pub const Form = struct {
     }
 
     pub fn toggleRow(f: *Form, id: u32, label: []const u8, sub: []const u8, on: bool) void {
-        toggle(f.ui, id, f.row(label, sub), on);
+        const r = f.row(label, sub);
+        if (f.inView(r.y, r.h)) toggle(f.ui, id, r, on);
     }
 
     pub fn segRow(f: *Form, b: u32, l: []const u8, s: []const u8, ls: []const []const u8,
         i: ?usize) void {
-        segmented(f.ui, b, f.row(l, s), ls, i);
+        const r = f.row(l, s);
+        if (f.inView(r.y, r.h)) segmented(f.ui, b, r, ls, i);
     }
 
     pub fn segRowR(
@@ -133,13 +230,43 @@ pub const Form = struct {
         ls: []const []const u8,
         i: ?usize,
     ) void {
-        segmented(f.ui, b, f.rowR(l, s, res), ls, i);
+        const r = f.rowR(l, s, res);
+        if (f.inView(r.y, r.h)) segmented(f.ui, b, r, ls, i);
     }
 
     pub fn sliderRow(f: *Form, id: u32, l: []const u8, s: []const u8, v: f32, t: []const u8) Rect {
-        return slider(f.ui, id, f.row(l, s), v, t);
+        const r = f.row(l, s);
+        return if (f.inView(r.y, r.h)) slider(f.ui, id, r, v, t) else .{};
     }
 };
+
+/// Shared row title + optional subtitle text drawer reused by Form rows
+/// and virtualized list rows.
+pub fn drawRowText(
+    ui: *Ui,
+    r: Rect,
+    label: []const u8,
+    sub: []const u8,
+    left_inset: f32,
+    reserve: f32,
+) void {
+    const avail = r.w - left_inset;
+    const title_w = if (reserve > 0) @max(@as(f32, 72), avail - reserve - 8) else avail * 0.52;
+    const sub_w = if (reserve > 0) @max(@as(f32, 72), avail - reserve - 8) else avail;
+    const tx = r.x + left_inset;
+    if (sub.len > 0) {
+        ui.fitted(.{
+            .x = tx, .y = r.y + r.h / 2 - 19, .w = title_w, .h = 18,
+        }, label, theme.body, theme.text_primary, .medium, .start);
+        ui.fitted(.{
+            .x = tx, .y = r.y + r.h / 2 + 2, .w = sub_w, .h = 16,
+        }, sub, theme.footnote, theme.text_secondary, .regular, .start);
+    } else {
+        ui.fitted(.{
+            .x = tx, .y = r.y, .w = title_w, .h = r.h,
+        }, label, theme.body, theme.text_primary, .medium, .start);
+    }
+}
 
 /// True when a band of the content is inside the window (rows outside are
 /// not drawn).
@@ -160,8 +287,19 @@ pub fn toggle(ui: *Ui, id: u32, r: Rect, on: bool) void {
 pub fn pill(ui: *Ui, id: u32, r: Rect, label: []const u8, primary: bool) Rect {
     const b = rightBox(r, ui.textWidth(label, theme.body, .medium) + 28, 28);
     const rad = theme.controlRadius(b.h);
-    if (primary) ui.box(0, b, rad, theme.primary_btn)
-    else ui.boxEdge(0, b, rad, theme.card_hover, theme.outline);
+    const bg_tag = id | 0x4000_0000;
+    if (primary) {
+        ui.box(bg_tag, b, rad, theme.primary_btn);
+    } else if (theme.is_liquid) {
+        const lbg = theme.alpha(theme.rim_top, if (theme.is_light) 0.44 else 0.10);
+        ui.boxEdge(bg_tag, b, rad, lbg, theme.outline);
+        ui.ring(b, rad, 1, &.{
+            .{ .color = theme.alpha(theme.rim_top, 0.55), .position = 0 },
+            .{ .color = theme.alpha(theme.rim_bottom, 0.15), .position = 1 },
+        });
+    } else {
+        ui.boxEdge(bg_tag, b, rad, theme.card_hover, theme.outline);
+    }
     _ = ui.button(id, b, rad);
     const ink = if (primary) theme.on_primary_btn else theme.text_primary;
     ui.label(b, label, theme.body, ink, .medium, .center);
@@ -172,10 +310,14 @@ pub fn pill(ui: *Ui, id: u32, r: Rect, label: []const u8, primary: bool) Rect {
 pub fn chip(ui: *Ui, id: u32, b: Rect, label: []const u8, selected: bool) void {
     const rad = theme.controlRadius(b.h);
     const a_bg: f32 = if (theme.is_light) 0.16 else 0.24;
-    const a_ed: f32 = if (theme.is_light) 0.72 else 0.80;
-    const bg = if (selected) theme.alpha(theme.accent, a_bg) else theme.card_hover;
+    const a_ed: f32 = if (theme.is_liquid) 0.55 else if (theme.is_light) 0.72 else 0.80;
+    const sel_bg = if (theme.is_liquid)
+        theme.rgb(0xFFFFFF, if (theme.is_light) 0.60 else 0.13)
+    else
+        theme.alpha(theme.accent, a_bg);
+    const bg = if (selected) sel_bg else theme.card_hover;
     const edge = if (selected) theme.alpha(theme.accent, a_ed) else theme.outline;
-    ui.boxEdge(0, b, rad, bg, edge);
+    ui.boxEdge(id | 0x4000_0000, b, rad, bg, edge);
     _ = ui.button(id, b, rad);
     const ink = if (selected) theme.text_primary else theme.text_secondary;
     const tr = ui_mod.insetXY(b, 8, 0);
@@ -241,8 +383,15 @@ fn segmentTrack(
     const ty = ui.snap(track.y);
     const tr = theme.trackRadius(track.h);
     const th_r = theme.controlRadius(track.h - 6);
-    const track_fill = if (theme.is_light) theme.track else theme.inner_shadow;
-    const thumb_fill = if (theme.is_light)
+    const track_fill = if (theme.is_liquid)
+        theme.alpha(if (theme.is_light) theme.rgb(0xFFFFFF, 1) else theme.rgb(0, 1), 0.22)
+    else if (theme.is_light)
+        theme.track
+    else
+        theme.inner_shadow;
+    const thumb_fill = if (theme.is_liquid)
+        (if (theme.is_light) theme.rgb(0xFFFFFF, 0.92) else theme.alpha(theme.rim_top, 0.28))
+    else if (theme.is_light)
         theme.rgb(0xFFFFFF, 0.94)
     else
         theme.alpha(theme.rim_top, 0.24);
@@ -257,9 +406,13 @@ fn segmentTrack(
             ui.push(0, .{ .transform = .{ 1, 0, 0, 1, tx, ty } });
             ui.glideShadow(base | 0x0200_0000, local, th_r, theme.inner_shadow, 4, 1);
             ui.glide(base | 0x0100_0000, local, th_r, thumb_fill);
+            if (theme.is_liquid) ui.ring(local, th_r, 1, &.{
+                .{ .color = theme.alpha(theme.rim_top, 0.65), .position = 0 },
+                .{ .color = theme.alpha(theme.rim_top, 0.10), .position = 1 },
+            });
             ui.pop();
-        } else if (ui.hover == id) {
-            ui.box(0, seg, th_r, theme.hover);
+        } else {
+            ui.box(id | 0x4000_0000, seg, th_r, if (ui.hover == id) theme.hover else theme.clear);
         }
         ui.hit(seg, id);
         const col = if (on) theme.text_primary else theme.text_secondary;
@@ -312,8 +465,22 @@ pub fn textField(
     masked: bool,
 ) Rect {
     const box = rightBox(r, @min(w, r.w * 0.58), 32);
+    return textFieldIn(ui, id, box, value, placeholder, focused, preedit, masked);
+}
+
+/// Editable single-line text field drawn directly inside `box`. Returns its window rect.
+pub fn textFieldIn(
+    ui: *Ui,
+    id: u32,
+    box: Rect,
+    value: []const u8,
+    placeholder: []const u8,
+    focused: bool,
+    preedit: []const u8,
+    masked: bool,
+) Rect {
     const rad = theme.controlRadius(box.h);
-    const fill = if (theme.is_light) theme.rim_top else theme.inner_shadow;
+    const fill = if (theme.is_light) theme.rgb(0xFFFFFF, 0.88) else theme.inner_shadow;
     const hov_edge = theme.alpha(theme.text_primary, 0.28);
     const edge = if (focused) theme.accent else if (ui.hover == id) hov_edge else theme.outline;
     ui.boxEdge(id | 0x8000_0000, box, rad, fill, edge);
@@ -356,9 +523,12 @@ pub fn swatches(ui: *Ui, base: u32, r: Rect, selected: usize) void {
         const id = base + @as(u32, @intCast(i));
         const x = start_x + @as(f32, @floatFromInt(i)) * step;
         const outer: Rect = .{ .x = x, .y = cy - 12, .w = 24, .h = 24 };
-        if (i == selected or ui.hover == id) {
-            const ec = if (i == selected) theme.text_primary else theme.text_secondary;
-            ui.boxEdge(0, outer, outer_r, theme.clear, ec);
+        if (i == selected) {
+            ui.glide(base | 0x0100_0000, outer, outer_r, theme.alpha(theme.text_primary, 0.22));
+            ui.boxEdge(base | 0x0200_0000, outer, outer_r, theme.clear, theme.text_primary);
+        } else {
+            const hov_e = if (ui.hover == id) theme.text_secondary else theme.clear;
+            ui.boxEdge(id | 0x4000_0000, outer, outer_r, theme.clear, hov_e);
         }
         const dot: Rect = .{ .x = x + 3, .y = cy - 9, .w = 18, .h = 18 };
         ui.box(0, dot, dot_r, theme.rgb(theme.accentHex(preset), 1));
@@ -384,12 +554,12 @@ pub fn stepper(ui: *Ui, minus_id: u32, plus_id: u32, r: Rect, text: []const u8) 
     const val_r: Rect = .{ .x = plus_r.x - val_w, .y = r.y, .w = val_w, .h = r.h };
     const minus_r: Rect = .{ .x = val_r.x - 28, .y = plus_r.y, .w = 28, .h = 28 };
     const rad = theme.controlRadius(28);
-    ui.boxEdge(0, minus_r, rad, theme.card_hover, theme.outline);
+    ui.boxEdge(minus_id | 0x4000_0000, minus_r, rad, theme.card_hover, theme.outline);
     _ = ui.button(minus_id, minus_r, rad);
     ui.icon(ui_mod.centered(minus_r, 14, 14), .minus, theme.text_primary);
     const vr: Rect = .{ .x = val_r.x + 6, .y = r.y, .w = @max(12, val_w - 12), .h = r.h };
     ui.fitted(vr, text, theme.body, theme.text_secondary, .medium, .center);
-    ui.boxEdge(0, plus_r, rad, theme.card_hover, theme.outline);
+    ui.boxEdge(plus_id | 0x4000_0000, plus_r, rad, theme.card_hover, theme.outline);
     _ = ui.button(plus_id, plus_r, rad);
     ui.icon(ui_mod.centered(plus_r, 14, 14), .plus, theme.text_primary);
 }

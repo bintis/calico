@@ -52,6 +52,8 @@ calicoctl plugins list           # 列出已加载插件
 | 文档 | 内容 |
 |---|---|
 | [`docs/install.zh-CN.md`](docs/install.zh-CN.md) | 详细安装指南、合成器自启与快捷键配置、Fcitx5 设置与排错（[EN](docs/install.md) · [日本語](docs/install.ja.md)） |
+| [`docs/hyprland-manual-setup.zh-CN.md`](docs/hyprland-manual-setup.zh-CN.md) | 完整 Calico Hyprland 组合手动配置（`hyprland.lua` / 分层 Acrylic / `hyprbars` / `hymission`）与 NixOS User Flake（默认关闭）模板（[EN](docs/hyprland-manual-setup.md)） |
+| [`docs/distros-arch-ubuntu.zh-CN.md`](docs/distros-arch-ubuntu.zh-CN.md) | Arch Linux 与 Ubuntu（当前稳定版）纯净系统完整示例配置（[EN](docs/distros-arch-ubuntu.md)） |
 | [`docs/compositor-support.md`](docs/compositor-support.md) | 各模块功能一览、Hyprland / niri / COSMIC / umbriel 详细能力矩阵与默认快捷键（英文） |
 | [`docs/plugins.md`](docs/plugins.md) | 脚本插件 API（`plugin.toml` 字段、选项、环境变量、`exec` 输出协议、示例与 `calicoctl` 命令） |
 | [`docs/compositor-sdk.md`](docs/compositor-sdk.md) | 合成器驱动 SDK（`driver.zig`、`sdk.Header`、`sdk.Verb` 与接入 5 步清单） |

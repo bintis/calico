@@ -52,6 +52,8 @@ Detailed guides, reference tables, and developer docs live in [`docs/`](docs/):
 | Document | Topic |
 |---|---|
 | [`docs/install.md`](docs/install.md) | Step-by-step installation, compositor autostart, Fcitx5 setup & troubleshooting ([中文](docs/install.zh-CN.md) · [日本語](docs/install.ja.md)) |
+| [`docs/hyprland-manual-setup.md`](docs/hyprland-manual-setup.md) | Manual full Calico Hyprland stack config (`hyprland.lua`, blur, `hyprbars`, `hymission`) + User NixOS Flake template (default off) ([中文](docs/hyprland-manual-setup.zh-CN.md)) |
+| [`docs/distros-arch-ubuntu.md`](docs/distros-arch-ubuntu.md) | Clean current-stable Arch Linux & Ubuntu 24.04/25.04 starter examples ([中文](docs/distros-arch-ubuntu.zh-CN.md)) |
 | [`docs/compositor-support.md`](docs/compositor-support.md) | Surface overview, full Hyprland / niri / COSMIC / umbriel capability matrix & default shortcuts |
 | [`docs/plugins.md`](docs/plugins.md) | Script & extension plugin API (`plugin.toml`, options, env vars, `exec` stdout protocol, quickstart, `calicoctl`) |
 | [`docs/compositor-sdk.md`](docs/compositor-sdk.md) | Compositor Driver Plugin SDK (`driver.zig`, `sdk.Header`, `sdk.Verb`, 5-step integration checklist) |

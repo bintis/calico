@@ -10,6 +10,8 @@ const theme = @import("../theme.zig");
 const text_mod = @import("../core/text.zig");
 const config = @import("../core/config.zig");
 pub const icons = @import("icons.zig");
+pub const liquid = @import("liquid.zig");
+pub const motion = @import("motion.zig");
 pub const Icon = icons.Icon;
 pub const Weight = text_mod.Weight;
 pub const Align = text_mod.Align;
@@ -183,6 +185,15 @@ pub const Ui = struct {
     blurs: *[32]Blur = undefined,
     blur_n: *usize = undefined,
     blur_on: bool = false,
+    /// True when the surface already rendered an opaque backdrop (wallpaper
+    /// or window gradient) beneath glass panels, enabling full Snell-lens
+    /// refraction in zui's GPU glass shader.
+    has_backdrop: bool = false,
+    /// The backdrop is the surface's own translucent window fill (Settings),
+    /// not an opaque wallpaper: glass keeps its tone and stays translucent.
+    self_backdrop: bool = false,
+    /// Pointer position in window coordinates, for glass that reacts to it.
+    pointer: ?[2]f32 = null,
 
     pub fn bounds(ui: *const Ui) Rect {
         return .{ .w = ui.width, .h = ui.height };
@@ -211,13 +222,16 @@ pub const Ui = struct {
     pub fn blur(ui: *Ui, r: Rect, radius: f32) void {
         if (!ui.blur_on or ui.blur_n.* >= ui.blurs.len) return;
         var wr = transformRect(ui.scope.world, r);
-        if (ui.scope.clip) |c| wr = wr.overlap(c);
-        const x0: i32 = @intFromFloat(@round(wr.x));
-        const y0: i32 = @intFromFloat(@round(wr.y));
-        const w: i32 = @as(i32, @intFromFloat(@round(wr.x + wr.w))) - x0;
-        const h: i32 = @as(i32, @intFromFloat(@round(wr.y + wr.h))) - y0;
+        if (ui.scope.clip) |clp| wr = wr.overlap(clp);
+        const pad_in: f32 = if (radius > 2 and wr.w > 4 and wr.h > 4) 1 else 0;
+        const br = inset(wr, pad_in);
+        const x0: i32 = @intFromFloat(@round(br.x));
+        const y0: i32 = @intFromFloat(@round(br.y));
+        const w: i32 = @as(i32, @intFromFloat(@round(br.x + br.w))) - x0;
+        const h: i32 = @as(i32, @intFromFloat(@round(br.y + br.h))) - y0;
         if (w <= 0 or h <= 0) return;
-        const rad: u16 = @intFromFloat(@round(std.math.clamp(radius, 0, @min(wr.w, wr.h) * 0.5)));
+        const r_eff = @max(@as(f32, 0), radius - pad_in);
+        const rad: u16 = @intFromFloat(@round(std.math.clamp(r_eff, 0, @min(br.w, br.h) * 0.5)));
         ui.blurs[ui.blur_n.*] = .{
             .x = @intCast(std.math.clamp(x0, -32768, 32767)),
             .y = @intCast(std.math.clamp(y0, -32768, 32767)),
@@ -241,7 +255,7 @@ pub const Ui = struct {
         ui.scene.pop();
     }
 
-    fn canEase(ui: *const Ui, t: zui.Tag) bool {
+    pub fn canEase(ui: *const Ui, t: zui.Tag) bool {
         return t != 0 and animOn() and !ui.scrolling;
     }
 
@@ -298,30 +312,45 @@ pub const Ui = struct {
 
     /// Glass panel (design 5.2): drop shadow, tint, outer stroke, top-lit
     /// rim (ring path with a vertical gradient), bottom inner shadow, and a
-    /// sheen on L3.
+    /// sheen on L3. In Liquid Glass theme, invokes zui's GPU Snell-lens shader.
     pub fn glass(ui: *Ui, r: Rect, level: Level, radius: f32) void {
         ui.blur(r, radius);
+        if (theme.is_liquid) {
+            ui.drawLiquidGlass(r, level, radius);
+            return;
+        }
+        // A transparent layer: the compositor blurs every pixel above its
+        // ignore_alpha (0.12), so a stronger shadow became a blurred dirty halo.
+        const sh_cap: f32 = if (ui.has_backdrop) 1.0 else 0.10;
         switch (level) {
             .l1 => {
                 ui.box(0, r, radius, theme.glass_l1);
                 return;
             },
-            .l2 => ui.shadow(r, radius, theme.drop_shadow, 24, 8),
-            .l3 => ui.shadow(r, radius, theme.rgb(0, 0.22), 40, 12),
+            .l2 => ui.shadow(r, radius, theme.alpha(
+                theme.drop_shadow,
+                @min(theme.drop_shadow[3], sh_cap),
+            ), 24, 8),
+            .l3 => ui.shadow(r, radius, theme.rgb(0, @min(0.22, sh_cap)), 40, 12),
         }
-        ui.boxEdge(0, r, radius, if (level == .l3) theme.glass_l3 else theme.glass_l2, theme.outline);
-        const top: f32 = if (level == .l3) 0.32 else 0.28;
-        ui.ring(r, radius, 1, &.{
-            .{ .color = theme.rgb(0xFFFFFF, top), .position = 0 },
-            .{ .color = theme.rgb(0xFFFFFF, 0.10), .position = 0.35 },
-            .{ .color = theme.rgb(0xFFFFFF, 0.06), .position = 1 },
+        // No box edge under the ring: the two strokes did not meet on the curve
+        // and drew a doubled, uneven corner.
+        ui.box(0, r, radius, if (level == .l3) theme.glass_l3 else theme.glass_l2);
+        const rk = theme.rim_k;
+        const top: f32 = (if (level == .l3) @as(f32, 0.32) else 0.28) * rk;
+        if (rk > 0.004) ui.ring(r, radius, 1, &.{
+            .{ .color = theme.rgb(0xFFFFFF, @min(1, top)), .position = 0 },
+            .{ .color = theme.rgb(0xFFFFFF, 0.10 * rk), .position = 0.35 },
+            .{ .color = theme.rgb(0xFFFFFF, 0.05 * rk), .position = 1 },
         });
         // The inner shadow covers the lowest (radius + 2) * 0.18 px. The band
         // is 2 * radius high: a lower band gets a smaller corner radius than
         // the glass, and its corners then show outside the glass corners.
         const band_h = @min(r.h, @max(radius + 2, radius * 2));
         const shade_at = if (band_h > 0) 1 - @min(1, (radius + 2) * 0.18 / band_h) else 0;
-        ui.gradient(.{ .x = r.x, .y = r.y + r.h - band_h, .w = r.w, .h = band_h }, radius, 180, &.{
+        // On dark glass the black shade only muddies the lower corners.
+        const band: Rect = .{ .x = r.x, .y = r.y + r.h - band_h, .w = r.w, .h = band_h };
+        if (theme.is_light) ui.gradient(band, radius, 180, &.{
             .{ .color = theme.rgb(0, 0), .position = 0 },
             .{ .color = theme.rgb(0, 0), .position = shade_at },
             .{ .color = theme.inner_shadow, .position = 1 },
@@ -330,6 +359,104 @@ pub const Ui = struct {
             .{ .color = theme.sheen, .position = 0 },
             .{ .color = theme.rgb(0xFFFFFF, 0), .position = 1 },
         });
+    }
+
+    /// Shared Liquid Glass surface renderer:
+    /// - With opaque backdrop (`ui.has_backdrop`): GPU Snell-lens refraction & blur.
+    /// - On transparent Wayland layers (`!ui.has_backdrop`): compositor blur + crystal
+    ///   translucent tint + diagonal specular sheen + multi-stop bevel rim.
+    pub fn drawLiquidChrome(
+        ui: *Ui,
+        r: Rect,
+        radius: f32,
+        fill: zui.Color,
+        level: Level,
+        with_shadow: bool,
+    ) void {
+        // On a transparent layer the compositor blurs every pixel above its
+        // ignore_alpha (0.12): a stronger shadow got blurred into a dirty halo
+        // around the corners. Keep the shadow under that threshold there.
+        const sh_cap: f32 = if (ui.has_backdrop) 1.0 else 0.10;
+        if (with_shadow) switch (level) {
+            .l1 => {},
+            .l2 => {
+                const sa = @min(theme.drop_shadow[3], sh_cap);
+                ui.shadow(r, radius, theme.alpha(theme.drop_shadow, sa), 24, 7);
+            },
+            .l3 => {
+                const sa: f32 = @min(if (theme.is_light) @as(f32, 0.16) else 0.26, sh_cap);
+                ui.shadow(r, radius, theme.rgb(0, sa), 38, 10);
+            },
+        };
+        if (ui.has_backdrop and ui.self_backdrop) {
+            // Over the window's own translucent fill: thin glass, the wallpaper shows through.
+            liquid.drawWindowPane(ui, r, radius, 0, fill);
+            return;
+        }
+        if (ui.has_backdrop) {
+            const tint_a: f32 = if (theme.is_light) 0.24 else 0.34;
+            liquid.drawPane(ui, r, .{
+                .style = if (level == .l1) .clear else .regular,
+                .clarity = if (level == .l3) 0.25 else 0.42,
+                .radius = radius,
+                .tint = theme.alpha(fill, tint_a),
+                .light_angle = std.math.pi * 0.38,
+            }, .{}, 1.0);
+        } else {
+            ui.blur(r, radius);
+            // No box edge: the lens ring below is the edge. Both together drew a
+            // doubled, uneven line on the corners.
+            ui.box(0, r, radius, fill);
+            // A specular wash from the top left; no accent tint (it showed as a
+            // colored smudge in the corners).
+            const hi_a: f32 = if (theme.is_light) 0.30 else 0.10;
+            ui.gradient(r, radius, 150, &.{
+                .{ .color = theme.rgb(0xFFFFFF, hi_a), .position = 0 },
+                .{ .color = theme.rgb(0xFFFFFF, 0), .position = 0.55 },
+                .{ .color = theme.rgb(0xFFFFFF, hi_a * 0.25), .position = 1 },
+            });
+        }
+        const rk = theme.rim_k;
+        const rim_hi = if (level == .l3) theme.rim_top[3] else theme.rim_top[3] * 0.85;
+        const mid_a: f32 = (if (theme.is_light) @as(f32, 0.18) else 0.06) * rk;
+        if (rim_hi > 0.004) ui.ring(r, radius, 1, &.{
+            .{ .color = theme.rgb(0xFFFFFF, @min(1.0, rim_hi)), .position = 0 },
+            .{ .color = theme.rgb(0xFFFFFF, @min(1.0, rim_hi * 0.35)), .position = 0.3 },
+            .{ .color = theme.rgb(0xFFFFFF, mid_a), .position = 0.7 },
+            .{ .color = theme.rgb(0xFFFFFF, @min(0.55, rim_hi * 0.22)), .position = 1 },
+        });
+        const sheen_h = @min(r.h, @max(radius * 2, r.h * 0.42));
+        if (sheen_h > 4) ui.gradient(row(r, 0, sheen_h), radius, 180, &.{
+            .{ .color = theme.sheen, .position = 0 },
+            .{ .color = theme.rgb(0xFFFFFF, 0), .position = 1 },
+        });
+    }
+
+    pub fn drawLiquidGlass(ui: *Ui, r: Rect, level: Level, radius: f32) void {
+        const base = switch (level) {
+            .l1 => theme.glass_l1,
+            .l2 => theme.glass_l2,
+            .l3 => theme.glass_l3,
+        };
+        ui.drawLiquidChrome(r, radius, base, level, true);
+    }
+
+    /// Settings form card container: uses zui GPU Liquid Glass refraction in
+    /// Liquid Glass theme, and crisp standard card fill otherwise.
+    pub fn settingsCard(ui: *Ui, r: Rect, radius: f32, index: u32) void {
+        if (!theme.is_liquid) {
+            ui.boxEdge(0, r, radius, theme.card, theme.outline);
+            return;
+        }
+        if (ui.has_backdrop and ui.self_backdrop) {
+            liquid.drawWindowPane(ui, r, radius, tag("settings.card.light", index), null);
+            return;
+        }
+        const tint_c = if (theme.is_light)
+            theme.rgb(0xFFFFFF, 0.34)
+        else
+            theme.alpha(theme.glass_l2, 0.38);
+        ui.drawLiquidChrome(r, radius, tint_c, .l2, true);
     }
 
     /// A line chart of values (0..1, oldest first) in r, made of boxes.
@@ -493,20 +620,33 @@ pub const Ui = struct {
     }
 
     pub fn scrollbar(ui: *Ui, view: Rect, content_h: f32, scroll_y: f32) void {
+        ui.scrollbarWithId(id_scrollbar, view, content_h, scroll_y);
+    }
+
+    pub fn scrollbarWithId(ui: *Ui, id: u32, view: Rect, content_h: f32, scroll_y: f32) void {
         if (content_h <= view.h + 1) return;
         const thumb_h = @max(24, view.h * (view.h / content_h));
         const frac = std.math.clamp(scroll_y / (content_h - view.h), 0, 1);
         const ty = view.y + frac * (view.h - thumb_h);
-        const act = ui.pressed == id_scrollbar;
-        const hot = act or ui.hover == id_scrollbar;
+        const act = ui.pressed == id;
+        const hot = act or ui.hover == id;
+        // Liquid Glass (the view passes the pointer): the bar shows only while the
+        // pointer is over the scrolled view or it scrolls, like overlay scrollbars.
+        if (ui.pointer) |p| {
+            if (!hot and !ui.scrolling and !contains(view, p)) {
+                ui.hit(.{ .x = view.x + view.w - 11, .y = view.y, .w = 13, .h = view.h }, id);
+                return;
+            }
+        }
         const bw: f32 = if (hot) 5 else 3.5;
         const bx = view.x + view.w - (if (hot) @as(f32, 5.5) else 4);
-        const dim = theme.alpha(theme.text_tertiary, 0.55);
+        const dim = theme.alpha(theme.text_tertiary, if (ui.pointer != null) 0.40 else 0.55);
         const fg = if (act) theme.accent else if (hot) theme.text_secondary else dim;
         const tr: Rect = .{ .x = bx, .y = view.y, .w = bw, .h = view.h };
-        if (hot) ui.box(0, tr, bw * 0.5, theme.alpha(theme.track, 0.45));
-        ui.box(0, .{ .x = bx, .y = ty, .w = bw, .h = thumb_h }, bw * 0.5, fg);
-        ui.hit(.{ .x = view.x + view.w - 11, .y = view.y, .w = 13, .h = view.h }, id_scrollbar);
+        const tr_bg = if (hot) theme.alpha(theme.track, 0.45) else theme.clear;
+        ui.box(id | 0x4000_0000, tr, bw * 0.5, tr_bg);
+        ui.box(id | 0x2000_0000, .{ .x = bx, .y = ty, .w = bw, .h = thumb_h }, bw * 0.5, fg);
+        ui.hit(.{ .x = view.x + view.w - 11, .y = view.y, .w = 13, .h = view.h }, id);
     }
 
     pub fn textWidth(ui: *Ui, value: []const u8, size: f32, weight: Weight) f32 {
@@ -636,7 +776,7 @@ pub fn sliderValue(r: Rect, x: f32) f32 {
     return std.math.clamp((x - (r.x + pad_x)) / @max(1, r.w - 2 * pad_x), 0, 1);
 }
 
-pub const id_scrollbar: u32 = 0x7FFF_F000;
+pub const id_scrollbar: u32 = 0x00FF_F000;
 
 pub const ScrollDrag = struct {
     active: bool = false,

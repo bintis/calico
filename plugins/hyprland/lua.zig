@@ -173,9 +173,15 @@ pub fn renderLuaWithExe(
     });
     try w.writeAll(
         \\if hl.get_config then
-        \\    local ok_ime, v_ime = pcall(hl.get_config, "animations.ime_popup_ms")
-        \\    if ok_ime and v_ime ~= nil then
-        \\        hl.config({{ animations = {{ ime_popup_ms = 180 }} }})
+        \\    local ok_skip, skip_val = pcall(hl.get_config, "decoration.blur.acrylic.skip_layers")
+        \\    if ok_skip and skip_val ~= nil then
+        \\        hl.config({ decoration = { blur = {
+        \\            acrylic = { skip_layers = "^calico-" },
+        \\        } } })
+        \\    end
+        \\    local ok_ime, ime_val = pcall(hl.get_config, "animations.ime_popup_ms")
+        \\    if ok_ime and ime_val ~= nil then
+        \\        hl.config({ animations = { ime_popup_ms = 180 } })
         \\    end
         \\end
         \\if hl.plugin and hl.plugin.load and not hl.plugin["hypr-ime-cursor"] and
@@ -243,24 +249,30 @@ pub fn renderLuaWithExe(
         \\
     , .{ is_float, is_float });
 
-    // Layer rules for Calico surfaces (blur threshold aligned above drop shadow alpha).
-    try w.writeAll(
-        \\for _, ns in ipairs({ "calico-bar", "calico-dock" }) do
-        \\    hl.layer_rule({ name = ns, match = { namespace = "^" .. ns .. "$" },
-        \\        blur = true, ignore_alpha = 0.12, no_anim = true })
+    // Layer rules for Calico surfaces. With native_blur Hyprland blurs them by
+    // alpha (threshold above the drop shadow alpha); else the shell sends blur
+    // regions and the rules only turn the layer animation off.
+    const lb: []const u8 = if (h.native_blur) "blur = true, ignore_alpha = 0.12, " else "";
+    const sb: []const u8 = if (h.native_blur) "blur = true, ignore_alpha = 0.50, " else "";
+    try w.print(
+        \\for _, ns in ipairs({{ "calico-bar", "calico-dock", "calico-popup", "calico-menu",
+        \\    "calico-notifications", "calico-osd", "calico-launcher", "calico-clipboard",
+        \\    "calico-guide" }}) do
+        \\    hl.layer_rule({{ name = ns, match = {{ namespace = "^" .. ns .. "$" }},
+        \\        {s}no_anim = true }})
         \\end
-        \\for _, ns in ipairs({ "calico-popup", "calico-menu", "calico-notifications", "calico-osd",
-        \\    "calico-launcher", "calico-clipboard", "calico-ime" }) do
-        \\    hl.layer_rule({ name = ns, match = { namespace = "^" .. ns .. "$" },
-        \\        blur = true, ignore_alpha = 0.25, no_anim = true })
-        \\end
-        \\hl.layer_rule({ name = "calico-switcher", match = { namespace = "^calico-switcher$" },
-        \\    blur = true, ignore_alpha = 0.50, no_anim = true })
-        \\for _, ns in ipairs({ "calico-genie", "calico-edit", "calico-power" }) do
-        \\    hl.layer_rule({ name = ns, match = { namespace = "^" .. ns .. "$" }, no_anim = true })
+        \\-- The IME blurs only through its own blur region, which it drops when it fades
+        \\-- out. An alpha rule kept the blur until the very end, then popped it away.
+        \\hl.layer_rule({{ name = "calico-ime", match = {{ namespace = "^calico-ime$" }},
+        \\    no_anim = true }})
+        \\hl.layer_rule({{ name = "calico-switcher", match = {{ namespace = "^calico-switcher$" }},
+        \\    {s}no_anim = true }})
+        \\for _, ns in ipairs({{ "calico-genie", "calico-edit", "calico-power" }}) do
+        \\    hl.layer_rule({{ name = ns, match = {{ namespace = "^" .. ns .. "$" }},
+        \\        no_anim = true }})
         \\end
         \\
-    );
+    , .{ lb, sb });
 
     // Win + V clipboard history binding (SUPER + G remains float toggle).
     try w.writeAll("pcall(hl.unbind, \"SUPER + V\")\nhl.bind(\"SUPER + V\", hl.dsp.exec_cmd(\"");
