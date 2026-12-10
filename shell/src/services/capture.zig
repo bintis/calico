@@ -24,6 +24,8 @@ const max_jobs = 2;
 const max_queue = 64;
 const max_thumbs = 64;
 const max_work = 8;
+/// The largest width and height of a window frame in pixels.
+const max_side: u32 = 16384;
 
 pub const Address = struct {
     bytes: [32]u8 = undefined,
@@ -671,15 +673,24 @@ const Frame = ?*c.struct_hyprland_toplevel_export_frame_v1;
 
 fn onBuffer(data: ?*anyopaque, _: Frame, format: u32, width: u32, height: u32, stride: u32) callconv(.c) void {
     const j = jobOf(data);
-    if (j.shm_ok or !supported(format) or stride < width * 4) return;
+    if (j.shm_ok or !supported(format) or bufferSize(width, height, stride) == null) return;
+    if (stride < width * 4) return;
     j.* = .{ .cap = j.cap, .used = true, .request = j.request, .frame = j.frame, .format = format, .width = width, .height = height, .stride = stride, .shm_ok = true };
+}
+
+/// The bytes of a frame. null: the size is not usable. Hyprland gives a size of
+/// almost 2^32 for a tiled window that is smaller than its borders.
+fn bufferSize(width: u32, height: u32, stride: u32) ?usize {
+    if (width == 0 or height == 0 or width > max_side or height > max_side) return null;
+    const size = @as(usize, stride) * height;
+    return if (size <= std.math.maxInt(i32)) size else null;
 }
 
 /// Make the shm buffer of a job: a memfd that stays mapped at j.map.
 fn makeBuffer(j: *Job) error{NoBuffer}!void {
     const shm = j.cap.shm orelse return error.NoBuffer;
-    if (!j.shm_ok or j.width == 0 or j.height == 0) return error.NoBuffer;
-    const size = @as(usize, j.stride) * j.height;
+    if (!j.shm_ok) return error.NoBuffer;
+    const size = bufferSize(j.width, j.height, j.stride) orelse return error.NoBuffer;
     const rc = linux.memfd_create("calico-capture", linux.MFD.CLOEXEC);
     if (linux.errno(rc) != .SUCCESS) return error.NoBuffer;
     const fd: i32 = @intCast(rc);
@@ -740,7 +751,7 @@ fn onExtSize(data: ?*anyopaque, _: Session, width: u32, height: u32) callconv(.c
     const j = jobOf(data);
     j.width = width;
     j.height = height;
-    j.stride = width * 4;
+    j.stride = width *| 4;
 }
 
 fn onExtShm(data: ?*anyopaque, _: Session, format: u32) callconv(.c) void {
@@ -811,6 +822,13 @@ test "window handle is the low 32 bits of the address" {
     try std.testing.expectEqual(@as(?u32, 0xd161e7b0), handleOf("0x55d161e7b0"));
     try std.testing.expectEqual(@as(?u32, 3512854448), handleOf("d161e7b0"));
     try std.testing.expectEqual(@as(?u32, null), handleOf("0xzz"));
+}
+
+test "a frame with an unusable size has no buffer" {
+    try std.testing.expectEqual(@as(?usize, 3840 * 4 * 2160), bufferSize(3840, 2160, 3840 * 4));
+    try std.testing.expectEqual(@as(?usize, null), bufferSize(0, 100, 0));
+    try std.testing.expectEqual(@as(?usize, null), bufferSize(0xFFFF_FFFB, 12, 0xFFFF_FFEC));
+    try std.testing.expectEqual(@as(?usize, null), bufferSize(16, 0xFFFF_FFFB, 64));
 }
 
 test "thumbnail size keeps the aspect ratio" {

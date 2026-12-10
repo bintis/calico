@@ -27,6 +27,7 @@ const Shell = shell_mod.Shell;
 const Bar = @import("../surfaces/bar.zig").Bar;
 const Dock = @import("../surfaces/dock.zig").Dock;
 const bar_dock = @import("../surfaces/bar_dock.zig");
+const bar_mod = @import("../surfaces/bar.zig");
 const desktop_mod = @import("../surfaces/desktop.zig");
 const wallpaper = @import("../services/wallpaper.zig");
 const fcitx_themes = @import("../services/fcitx_themes.zig");
@@ -375,12 +376,17 @@ pub const Live = struct {
                 pill_toggled;
             l.syncBars(recreate);
             s.popup.close();
+            // The content of the Dock follows the place of the bar.
+            s.invalidateDocks();
         } else if (!std.meta.eql(old.bar, new.bar) or
             old.resources.usage_bars != new.resources.usage_bars)
         {
+            // An applet can be new in the bar: read its values now.
+            bar_mod.readValues(s);
             s.invalidateBars();
         }
-        if (old.bar.hasSlotKind(.resources) != new.bar.hasSlotKind(.resources)) {
+        const old_res = old.bar.hasSlotKind(.resources, bar_dock.on(&old, docks));
+        if (old_res != new.bar.hasSlotKind(.resources, bar_dock.on(&new, docks))) {
             s.sysmon.syncActive();
         }
         if (old.resources.show_gpu != new.resources.show_gpu or
@@ -400,11 +406,17 @@ pub const Live = struct {
         }
         const od = old.dock;
         const nd = new.dock;
+        // The tips and the previews use the old place and the old switches.
+        if (!std.meta.eql(od, nd) or !std.meta.eql(old.bar, new.bar)) {
+            s.preview.close();
+            s.ws_hover.close();
+        }
         if (od.enabled != nd.enabled or od.icon_size != nd.icon_size or od.position != nd.position or od.margin != nd.margin) {
             l.syncDocks(od.icon_size != nd.icon_size or od.position != nd.position or od.margin != nd.margin);
         } else if (od.autohide != nd.autohide or od.magnify != nd.magnify or
             od.style != nd.style or od.radius != nd.radius or od.opacity != nd.opacity or
-            od.show_library != nd.show_library or !optEql(od.pins, nd.pins))
+            od.show_library != nd.show_library or
+            !optEql(od.pins, nd.pins))
         {
             s.invalidateDocks();
             // The panels of the bar beside the Dock have the look of the Dock body.
@@ -561,7 +573,8 @@ pub const Live = struct {
         }) catch {};
         const pins = cfg.pins();
         w.print("config dock.enabled={} dock.autohide={s} dock.magnify={} dock.icon_size={d} dock.pins={d} bar.clock_seconds={} desktop.icons={} desktop.icon_size={s} desktop.sort={s}\n", .{
-            cfg.dock.enabled,                                       @tagName(cfg.dock.autohide),                       cfg.dock.magnify, cfg.dock.icon_size, pins.n, cfg.bar.clock_seconds, cfg.desktop.icons,
+            cfg.dock.enabled, @tagName(cfg.dock.hideMode(bar_dock.active(l.shell))),
+            cfg.dock.magnify, cfg.dock.icon_size, pins.n, cfg.bar.clock_seconds, cfg.desktop.icons,
             if (cfg.desktop.icon_size) |v| @tagName(v) else "menu", if (cfg.desktop.sort) |v| @tagName(v) else "menu",
         }) catch {};
         w.print("config notifications.dnd={} notifications.timeout_ms={d} lock_after_ms={d} screen_off_after_ms={d} reduce_motion={} applied_realtime_ms={d} apply_delay_us={d}\n", .{
@@ -612,6 +625,16 @@ fn diffSection(
             if (!cv.eql(pv)) {
                 const val: ?[]const u8 = if (cv.len > 0)
                     (config.quote(a, cv.slice()) catch null)
+                else
+                    null;
+                txt.* = config.setValue(a, txt.*, sec, fname, val) catch txt.*;
+                dirty = true;
+            }
+        } else if (ti == .optional and @typeInfo(ti.optional.child) == .@"enum") {
+            if (cv != pv) {
+                var ebuf: [48]u8 = undefined;
+                const val: ?[]const u8 = if (cv) |tag|
+                    (std.fmt.bufPrint(&ebuf, "\"{s}\"", .{@tagName(tag)}) catch null)
                 else
                     null;
                 txt.* = config.setValue(a, txt.*, sec, fname, val) catch txt.*;

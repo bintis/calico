@@ -437,6 +437,7 @@ pub const Switcher = struct {
         if (sh.comp.stale and sh.comp.available) sh.comp.call(.refresh, .{});
         const o = sh.focusedOutput() orelse return;
         if (sh.popup.openPage() != .none) sh.popup.close();
+        sh.preview.destroyNow();
         sw.output = o;
         sw.style = style;
         sw.measure(o);

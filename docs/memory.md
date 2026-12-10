@@ -118,6 +118,11 @@ budget needs the zui lane.
 - The text cache keeps the shaped glyph runs (key: text, weight and size). A
   steady frame then does not call HarfBuzz and does not read the font file.
   The cache starts again when it holds more than 8 192 glyphs.
+- When no open font has a character, the shell asks fontconfig for one font
+  (font_fallback.zig). One search takes approximately 12 ms. At most 8 such
+  fonts stay open, with 2 FreeType sizes each (approximately 55 KB of heap for
+  each font). The shell keeps the last 256 characters without a font, so they
+  cost no second search.
 - With the zui lane, all surfaces on one shared atlas use one glyph cache. A
   new surface does not rasterize a glyph again. The cache has a bound of 6
   glyph pages and 2 048 glyphs. A font change clears the cache.

@@ -246,10 +246,19 @@ pub const Model = struct {
         m.set("dock", "pins", lit);
     }
 
+    /// Edit Mode also writes the counts of the layout. With an old custom_layout key and
+    /// no layout the bar has no applets, so these keys leave with the layout.
+    pub fn clearBarLayout(m: *Model) void {
+        for ([_][]const u8{ "layout", "custom_layout", "island_count", "slot_count" }) |k| {
+            m.set("bar", k, null);
+        }
+    }
+
     pub fn setBarLayout(m: *Model, b: *const config.Config.Bar) void {
-        if (!b.custom_layout) {
-            m.set("bar", "layout", null);
-            return;
+        if (!b.custom_layout) return m.clearBarLayout();
+        // A layout that starts beside the Dock needs the key to stay there.
+        if (b.beside_dock) |on| {
+            if (m.cfg.bar.beside_dock == null) m.setBool("bar", "beside_dock", on);
         }
         var buf: [1024]u8 = undefined;
         const dsl = config.Config.Bar.formatLayout(b, &buf);
@@ -310,7 +319,8 @@ pub const Model = struct {
 
     /// Saves one applet move: the zone of the applet and the applet order.
     pub fn setAppletMove(m: *Model, mv: AppletMove) void {
-        if (m.cfg.bar.zoneOf(mv.applet) != mv.zone) m.setAppletZone(mv.applet, mv.zone);
+        const zone = m.cfg.bar.zoneOf(mv.applet, m.cfg.barBeside());
+        if (zone != mv.zone) m.setAppletZone(mv.applet, mv.zone);
         var buf: [256]u8 = undefined;
         m.setString("bar", "item_order", config.formatOrder(config.BarApplet, &buf, &mv.order));
     }
@@ -548,13 +558,14 @@ pub const AppletMove = struct {
 };
 
 /// Makes the applet list: each zone header, then the applets of that zone in draw order.
-pub fn appletList(b: config.Config.Bar) AppletList {
+/// `beside`: the islands are beside the Dock (other default zones and order).
+pub fn appletList(b: *const config.Config.Bar, beside: bool) AppletList {
     var out: AppletList = undefined;
     var n: usize = 0;
     for (list_zones) |z| {
         out[n] = .{ .zone = z };
         n += 1;
-        for (b.item_order) |ap| if (b.zoneOf(ap) == z) {
+        for (b.order(beside)) |ap| if (b.zoneOf(ap, beside) == z) {
             out[n] = .{ .applet = ap };
             n += 1;
         };
@@ -597,12 +608,13 @@ pub fn moveAppletRow(list: AppletList, from: usize, to: usize) ?AppletMove {
 
 test "applet list: move inside a zone, across zones and to the off zone" {
     const eq = std.testing.expectEqual;
-    const list = appletList(.{});
+    const list = appletList(&.{}, false);
     try eq(AppletRow{ .zone = .left }, list[0]);
     try eq(AppletRow{ .applet = .launcher }, list[1]);
     try eq(AppletRow{ .zone = .center }, list[4]);
     try eq(AppletRow{ .applet = .clock }, list[5]);
-    try eq(AppletRow{ .zone = .off }, list[list.len - 1]);
+    // The weather and the battery are off in the usual bar.
+    try eq(AppletRow{ .zone = .off }, list[list.len - 3]);
     // Inside a zone: workspaces moves above launcher.
     const swap = moveAppletRow(list, 2, 1).?;
     try eq(config.BarZone.left, swap.zone);
@@ -618,7 +630,7 @@ test "applet list: move inside a zone, across zones and to the off zone" {
     const down = moveAppletRow(list, 1, 4).?;
     try eq(config.BarZone.center, down.zone);
     try eq(config.BarApplet.launcher, down.order[2]);
-    // The last row is the off header when no applet is off.
+    // A drop on the last row is the end of the off zone.
     const off = moveAppletRow(list, 1, list.len - 1).?;
     try eq(config.BarZone.off, off.zone);
     try eq(config.BarApplet.launcher, off.order[off.order.len - 1]);
@@ -633,10 +645,10 @@ test "applet list: move inside a zone, across zones and to the off zone" {
 test "applet moves write the zone and the order" {
     var m: Model = .{ .gpa = std.testing.allocator };
     defer m.deinit();
-    m.setAppletMove(moveAppletRow(appletList(m.cfg.bar), 5, 4).?);
+    m.setAppletMove(moveAppletRow(appletList(&m.cfg.bar, false), 5, 4).?);
     try std.testing.expectEqual(config.BarZone.left, m.cfg.bar.item_clock);
     try std.testing.expect(std.mem.indexOf(u8, m.text, "item_clock = \"left\"") != null);
-    m.setAppletMove(moveAppletRow(appletList(m.cfg.bar), 2, 1).?);
+    m.setAppletMove(moveAppletRow(appletList(&m.cfg.bar, false), 2, 1).?);
     try std.testing.expectEqual(config.BarApplet.workspaces, m.cfg.bar.item_order[0]);
     try std.testing.expect(std.mem.indexOf(u8, m.text, "item_order = \"workspaces,") != null);
 }
@@ -646,14 +658,31 @@ test "the off zone hides an applet and keeps its place in the order" {
     var m: Model = .{ .gpa = std.testing.allocator };
     defer m.deinit();
     m.setAppletZone(.clock, .off);
-    try eq(config.BarZone.off, m.cfg.bar.zoneOf(.clock));
+    try eq(config.BarZone.off, m.cfg.bar.zoneOf(.clock, false));
     try std.testing.expect(std.mem.indexOf(u8, m.text, "item_clock = \"off\"") != null);
-    const list = appletList(m.cfg.bar);
-    try eq(AppletRow{ .zone = .off }, list[list.len - 2]);
-    try eq(AppletRow{ .applet = .clock }, list[list.len - 1]);
+    const list = appletList(&m.cfg.bar, false);
+    try eq(AppletRow{ .zone = .off }, list[list.len - 4]);
+    try eq(AppletRow{ .applet = .clock }, list[list.len - 3]);
     try eq(config.default_applet_order, m.cfg.bar.item_order);
     m.setAppletZone(.clock, .center);
-    try eq(AppletRow{ .applet = .clock }, appletList(m.cfg.bar)[5]);
+    try eq(AppletRow{ .applet = .clock }, appletList(&m.cfg.bar, false)[5]);
+}
+
+test "a layout that starts beside the Dock writes the beside_dock key" {
+    var m: Model = .{ .gpa = std.testing.allocator };
+    defer m.deinit();
+    m.setBool("bar", "islands", true);
+    try std.testing.expect(m.cfg.barBeside());
+    var b = m.cfg.bar;
+    b.ensureCustom(m.cfg.barBeside());
+    m.setBarLayout(&b);
+    try std.testing.expect(m.err == null and m.cfg.bar.custom_layout and m.cfg.barBeside());
+    const key = "layout = \"L:weather | R:tray,ime,network,volume,battery,notifications,clock\"";
+    try std.testing.expect(std.mem.indexOf(u8, m.text, key) != null);
+    m.setBool("bar", "custom_layout", true);
+    b.resetLayout();
+    m.setBarLayout(&b);
+    try std.testing.expect(!m.cfg.bar.custom_layout and m.cfg.barBeside());
 }
 
 test "edits change the text and the values" {

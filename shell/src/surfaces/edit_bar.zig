@@ -49,6 +49,8 @@ fn kindName(k: config.AppletKind) []const u8 {
         .network => i18n.t("settings.bar.applet_network"),
         .notifications => i18n.t("settings.bar.applet_notifications"),
         .power => i18n.t("settings.bar.applet_power"),
+        .weather => i18n.t("settings.bar.applet_weather"),
+        .battery => i18n.t("settings.bar.applet_battery"),
         .show_desktop => i18n.t("settings.bar.applet_show_desktop"),
         .spacer => i18n.t("settings.bar.applet_spacer"),
         .separator => i18n.t("settings.bar.applet_separator"),
@@ -66,7 +68,7 @@ fn zoneTxt(z: config.BarZone) []const u8 {
 }
 
 pub fn contentHeight(em: *const EditMode, cfg: config.Config) f32 {
-    const lay = cfg.bar.resolvedLayout();
+    const lay = cfg.bar.resolvedLayout(cfg.barBeside());
     var h: f32 = 250; // header, pos, sd, mode, look/beside, add-island
     for (0..lay.island_count) |ii| {
         h += 34;
@@ -116,10 +118,10 @@ pub fn draw(em: *EditMode, ui: *Ui, ix: f32, start_y: f32, iw: f32) void {
             i18n.t("settings.bar.look_nested"),
         };
         const il_r: Rect = .{ .x = ix, .y = y, .w = iw, .h = 28 };
-        ed_mod.drawSeg(ui, ed_mod.id_isl_look, il_r, &il_l, @intFromEnum(b.island_look));
+        ed_mod.drawSeg(ui, ed_mod.id_isl_look, il_r, &il_l, @intFromEnum(b.look(cfg.barBeside())));
         y += 34;
         const bd_lbl = i18n.t("settings.bar.beside_dock");
-        ed_mod.popToggle(ui, ed_mod.id_isl_dock, ix, y, iw, bd_lbl, b.beside_dock);
+        ed_mod.popToggle(ui, ed_mod.id_isl_dock, ix, y, iw, bd_lbl, cfg.besideWanted());
         y += 32;
         const st_l = [_][]const u8{
             i18n.t("surfaces.edit.theme_auto"),
@@ -163,7 +165,7 @@ pub fn draw(em: *EditMode, ui: *Ui, ix: f32, start_y: f32, iw: f32) void {
     }
     y += 34;
 
-    const lay = b.resolvedLayout();
+    const lay = b.resolvedLayout(cfg.barBeside());
     const tgt = if (lay.island_count > 0) @min(em.bar_target_isl, lay.island_count - 1) else 0;
     const target_isl = tgt;
 
@@ -288,7 +290,7 @@ pub fn draw(em: *EditMode, ui: *Ui, ix: f32, start_y: f32, iw: f32) void {
         cx += cw + 5;
     }
     for (em.shell.plugins.slice(), 0..) |*pl, pi| {
-        if (!pl.isApplet() or pi >= 28) continue;
+        if (!pl.hasSlot() or pi >= 28) continue;
         const txt = ui.fmt("+ {s}", .{pl.name.slice()});
         const cw = @min(iw, ui.textWidth(txt, theme.caption, .medium) + 16);
         if (cx > ix and cx + cw > ix + iw) {
@@ -323,10 +325,6 @@ pub fn handleClick(em: *EditMode, id: u32, next: *config.Config) bool {
         bm.resetLayout();
         return true;
     }
-    if (id == id_mode_free) {
-        bm.ensureCustom();
-        return true;
-    }
     if (id >= id_sd_off and id < id_sd_off + 3) {
         bm.show_desktop = @enumFromInt(@as(u8, @intCast(id - id_sd_off)));
         return true;
@@ -342,6 +340,15 @@ pub fn handleClick(em: *EditMode, id: u32, next: *config.Config) bool {
         };
         return true;
     }
+    if (id >= id_isl_pick and id < id_isl_pick + max_isl) {
+        em.bar_target_isl = @intCast(id - id_isl_pick);
+        if (em.surface) |s| s.invalidate();
+        return false;
+    }
+    // Each other control edits a layout of the user.
+    if (id < base or id >= id_add_plug + 32) return false;
+    bm.ensureCustom(next.barBeside());
+    if (id == id_mode_free) return true;
     if (id >= id_isl_add_l and id <= id_isl_add_r) {
         const zs = [_]config.BarZone{ .left, .center, .right };
         if (bm.addIsland(zs[id - id_isl_add_l], false, "")) |ni| em.bar_target_isl = ni;
@@ -356,7 +363,6 @@ pub fn handleClick(em: *EditMode, id: u32, next: *config.Config) bool {
     }
     if (id >= id_isl_zone and id < id_isl_zone + max_isl) {
         const ii = id - id_isl_zone;
-        bm.ensureCustom();
         if (ii < bm.island_count) {
             const z = &bm.islands_def[ii].zone;
             z.* = switch (z.*) {
@@ -369,7 +375,6 @@ pub fn handleClick(em: *EditMode, id: u32, next: *config.Config) bool {
     }
     if (id >= id_isl_acc and id < id_isl_acc + max_isl) {
         const ii = id - id_isl_acc;
-        bm.ensureCustom();
         if (ii < bm.island_count) bm.islands_def[ii].accent = !bm.islands_def[ii].accent;
         return true;
     }
@@ -382,11 +387,6 @@ pub fn handleClick(em: *EditMode, id: u32, next: *config.Config) bool {
         const ii: u8 = @intCast(id - id_isl_dn);
         if (ii + 1 < bm.island_count) bm.moveIsland(ii, ii + 1);
         return true;
-    }
-    if (id >= id_isl_pick and id < id_isl_pick + max_isl) {
-        em.bar_target_isl = @intCast(id - id_isl_pick);
-        if (em.surface) |s| s.invalidate();
-        return false;
     }
     if (id >= id_sl_del and id < id_sl_del + max_sl) {
         bm.removeSlot(@intCast(id - id_sl_del));
@@ -404,7 +404,6 @@ pub fn handleClick(em: *EditMode, id: u32, next: *config.Config) bool {
         const ks = std.enums.values(config.AppletKind);
         const ki = id - id_add_kind;
         if (ki < ks.len) {
-            bm.ensureCustom();
             const isl = @min(em.bar_target_isl, bm.island_count -| 1);
             _ = bm.addSlot(isl, ks[ki], "");
         }
@@ -413,7 +412,6 @@ pub fn handleClick(em: *EditMode, id: u32, next: *config.Config) bool {
     if (id >= id_add_plug and id < id_add_plug + 32) {
         const pi = id - id_add_plug;
         if (pi < em.shell.plugins.n) {
-            bm.ensureCustom();
             const isl = @min(em.bar_target_isl, bm.island_count -| 1);
             _ = bm.addSlot(isl, .plugin, em.shell.plugins.items[pi].name.slice());
         }

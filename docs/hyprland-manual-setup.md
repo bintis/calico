@@ -13,7 +13,7 @@ This guide documents how to manually assemble the full **Calico + Hyprland** des
 | Layer | Component / Source | Role | Required |
 |---|---|---|---|
 | **1. Compositor** | Hyprland 0.57+ (`hyprland.lua`, optional `xwayland.enabled = false`) | Main Wayland compositor communicating with `calico-shell` | Yes |
-| **2. Optional Hyprland Patches** | `patches/hyprland/*.patch` | ① `hyprland-ime-popup-motion.patch` (`ime_popup_ms`)<br>② `hyprland-acrylic-skip-layers.patch` (`skip_layers = "^calico-"` prevents double blur/rim artifacts on shell surfaces)<br>③ `hyprland-ime-cursor-rect.patch` (pushes `imecursor>>` caret coordinates over Socket2) | Recommended (stock Hyprland works without them; disable `variant = "acrylic"` if unpatched) |
+| **2. Optional Hyprland Patches** | `patches/hyprland/*.patch` | ① `hyprland-ime-popup-motion.patch` (`ime_popup_ms`)<br>② `hyprland-acrylic-skip-layers.patch` (`skip_layers = "^calico-"` prevents double blur/rim artifacts on shell surfaces)<br>③ `hyprland-ime-cursor-rect.patch` (pushes `imecursor>>` caret coordinates over Socket2) | Recommended (stock Hyprland 0.57 works without them; if unpatched, delete the `skip_layers` and `ime_popup_ms` lines) |
 | **3. Floating Titlebars** | `hyprbars` + `patches/hyprbars/hyprbars-direct-actions.patch` | Left-aligned macOS traffic-light buttons (`calico:close` / `calico-shell minimize` / `calico:maximize`), automatically enabled in Floating mode and hidden in Tiling mode | Optional |
 | **4. Overview** | [`hymission`](https://github.com/gfhdhytghd/hymission) + `patches/hymission/*.patch` | Mission Control workspace/window overview (`Super+A` / `Super+Tab` / 3-finger swipe up) | Optional |
 | **5. IME Stack** | Headless Fcitx5 + Kimpanel + [`addons/fcitx5-calico-grid`](../addons/fcitx5-calico-grid) + [`addons/hypr-ime-cursor`](../addons/hypr-ime-cursor) | Disables `classicui`; routes candidates via `org.kde.impanel` with `Tab` 3×3 / 5×9 grid expansion & color Emoji support | Recommended for CJK |
@@ -40,8 +40,11 @@ hl.env("FCITX_NO_X11", "1")
 -- Load compositor plugins if built/installed (adjust paths to your distro)
 pcall(hl.plugin.load, "/usr/lib/hyprland/libhyprbars.so")
 pcall(hl.plugin.load, "/usr/lib/hyprland/libhymission.so")
--- Only needed on unpatched Hyprland if you built addons/hypr-ime-cursor as a plugin:
--- pcall(hl.plugin.load, "/usr/lib/hyprland/libhypr-ime-cursor.so")
+-- addons/hypr-ime-cursor (unpatched Hyprland only): the Calico-generated hyprland.lua
+-- included in Step 4 loads /usr/lib/libhypr-ime-cursor.so (Arch release package path),
+-- /usr/lib/hyprland/libhypr-ime-cursor.so, or /usr/local/lib/libhypr-ime-cursor.so.
+-- Load it here only if you installed it to another path:
+-- pcall(hl.plugin.load, "/path/to/libhypr-ime-cursor.so")
 ```
 
 ### Step 2: Layout, Borders, Acrylic Blur & ColorSync Render Pipeline
@@ -95,8 +98,9 @@ hl.config({
         },
         blur = {
             enabled                   = true,
-            -- "acrylic" + acrylic{} require patches/hyprland/hyprland-acrylic-skip-layers.patch.
-            -- On stock upstream Hyprland, remove `variant` and `acrylic` to use standard dual-kawase blur.
+            -- Stock Hyprland 0.57 supports `variant = "acrylic"` and acrylic{}.
+            -- Only `skip_layers` needs patches/hyprland/hyprland-acrylic-skip-layers.patch.
+            -- On stock Hyprland, delete the `skip_layers` line.
             variant                   = "acrylic",
             size                      = 6,
             passes                    = 3,
@@ -472,7 +476,7 @@ in
           waylandFrontend = true;
           addons = with pkgs; [
             fcitx5-rime
-            fcitx5-chinese-addons
+            qt6Packages.fcitx5-chinese-addons
             fcitx5-calico-grid
           ];
         };
@@ -481,6 +485,7 @@ in
       services.displayManager.sessionPackages = [ session.calicoSuite ];
       xdg.portal = {
         enable = true;
+        config.common.default = [ "gtk" ];
         extraPortals = [
           pkgs.xdg-desktop-portal-hyprland
           pkgs.xdg-desktop-portal-gtk

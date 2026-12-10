@@ -9,6 +9,8 @@ const zui = @import("zui");
 const memory = @import("memory.zig");
 const i18n = @import("i18n.zig");
 const config_mod = @import("config.zig");
+const loop = @import("loop.zig");
+const fallback = @import("font_fallback.zig");
 
 pub const Weight = enum(u8) { regular, medium, bold, light };
 pub const Align = enum(u8) { start, center, end };
@@ -25,6 +27,13 @@ const SharedMap = struct {
 
 const Font = struct {
     map_idx: u8,
+    /// The face index in the file (FreeType form, with the named instance).
+    index: c_int,
+    /// The font was read since the last park().
+    used: bool = true,
+    /// The auto hinter keeps approximately 0.15 MB for a face that loaded a
+    /// glyph. park() makes the face new when no glyph loaded since its last call.
+    glyphs: enum { none, new, old } = .none,
     face: c.FT_Face,
     hb: *c.hb_font_t,
     sizes: [24]c.FT_Size = @splat(null),
@@ -96,13 +105,26 @@ const Font = struct {
 };
 
 const Placed = struct { font: u8, glyph: u32, x: i32, y: i32 };
-/// One cached shaped run: t.placed[start..][0..len] and its advance.
-const Run = struct { start: u32, len: u32, pen: i32 };
+/// One cached shaped run: t.placed[start..][0..len] and its advance. `seen`:
+/// a text used it since the last park().
+const Run = struct { start: u32, size: RunSize, pen: i32 };
+const RunSize = packed struct(u32) { len: u31, seen: bool = true };
+/// A font that park() closed. Its file stays mapped, so it opens again without
+/// a font search.
+const Parked = struct { map_idx: u8, index: c_int, max_sizes: u8 };
 const Shaped = struct { pen: i32, glyphs: []const Placed };
 /// The run cache starts again when t.placed has more glyphs than this.
 const max_placed = 8192;
 /// The size cache bound of the CJK fonts (odd slots). See Font.max_sizes.
 const cjk_sizes = 2;
+/// The number of fonts that a search for a missing glyph can open. They use
+/// the slots after `patterns`.
+const extra_max = 8;
+/// All extra fonts close when a new one finds no free slot, at most once in
+/// this time.
+const extra_reset_ns = 60 * std.time.ns_per_s;
+/// The number of code points that one text can search for.
+const batch_max = 16;
 pub const Request = struct {
     rect: [4]f32, value: []const u8, size: f32,
     weight: Weight = .regular, alignment: Align = .start, color: zui.Color,
@@ -116,15 +138,26 @@ const patterns = [_][:0]const u8{
     "Inter:weight=bold",     "sans-serif:charset=4e2d:weight=bold",
     // The lock clock (design 5.6 lock.clock: 96 px, weight 300).
     "Inter Display:weight=light", "sans-serif:charset=4e2d:weight=light",
-    "emoji,Noto Color Emoji,sans-serif",
+    "emoji:charset=1f600:color=true",
 };
+
+const slot_n = patterns.len + extra_max;
 
 pub const Text = struct {
     gpa: std.mem.Allocator,
     library: c.FT_Library = null,
-    maps: [patterns.len]SharedMap = @splat(.{}),
-    fonts: [patterns.len]?Font = @splat(null),
+    maps: [slot_n]SharedMap = @splat(.{}),
+    fonts: [slot_n]?Font = @splat(null),
+    parked: [slot_n]?Parked = @splat(null),
     tried: [patterns.len]bool = @splat(false),
+    /// Incremented when the extra fonts close. It makes the old glyphs of
+    /// their slots invalid in each glyph cache (Key.epoch).
+    epoch: u16 = 0,
+    extra_reset_at: u64 = 0,
+    /// Code points that no font has, the newest at missing_i - 1. They cost
+    /// no second search.
+    missing: [256]u21 = @splat(0),
+    missing_i: u8 = 0,
     /// The family name as the config gives it (setFont). familyName trims it.
     family: config_mod.SmallText = .{},
     font_scale: f32 = 1.0,
@@ -157,6 +190,88 @@ pub const Text = struct {
         };
     }
 
+    /// Close the fonts and forget the runs that nothing used since the last
+    /// call. A closed font opens again for its next new text. Drawn glyphs and
+    /// kept runs do not need it. A Han font holds approximately 0.3 MB of heap.
+    /// Optional: only a program that calls this has parked fonts.
+    pub fn park(t: *Text) void {
+        for (&t.fonts, &t.parked) |*slot, *parked| if (slot.*) |*f| {
+            if (f.used) {
+                f.used = false;
+                if (f.glyphs == .old) t.renewFace(f);
+                if (f.glyphs == .new) f.glyphs = .old;
+                continue;
+            }
+            parked.* = .{ .map_idx = f.map_idx, .index = f.index, .max_sizes = f.max_sizes };
+            c.hb_font_destroy(f.hb);
+            _ = c.FT_Done_Face(f.face);
+            slot.* = null;
+        };
+        t.dropOldRuns() catch t.forgetRuns();
+    }
+
+    /// Open the face again without its glyph data and its sizes.
+    fn renewFace(t: *Text, f: *Font) void {
+        const map = t.maps[f.map_idx].bytes;
+        var face: c.FT_Face = null;
+        const size: c_long = @intCast(map.len);
+        if (c.FT_New_Memory_Face(t.library, map.ptr, size, f.index, &face) != 0) return;
+        _ = c.FT_Done_Face(f.face);
+        f.face = face;
+        f.glyphs = .none;
+        f.size_n = 0;
+        f.evict = 0;
+        f.active_px = 0;
+    }
+
+    fn dropOldRuns(t: *Text) !void {
+        var placed: std.ArrayList(Placed) = .empty;
+        errdefer placed.deinit(t.gpa);
+        var runs: std.AutoHashMapUnmanaged(u64, Run) = .empty;
+        errdefer runs.deinit(t.gpa);
+        var glyphs: usize = 0;
+        var count: u32 = 0;
+        var sizes = t.runs.valueIterator();
+        while (sizes.next()) |r| if (r.size.seen) {
+            glyphs += r.size.len;
+            count += 1;
+        };
+        try placed.ensureTotalCapacityPrecise(t.gpa, glyphs);
+        try runs.ensureTotalCapacity(t.gpa, count);
+        var it = t.runs.iterator();
+        while (it.next()) |e| {
+            const r = e.value_ptr;
+            if (!r.size.seen) continue;
+            const start: u32 = @intCast(placed.items.len);
+            for (t.placed.items[r.start..][0..r.size.len]) |p| placed.appendAssumeCapacity(p);
+            runs.putAssumeCapacity(e.key_ptr.*, .{
+                .start = start,
+                .size = .{ .len = r.size.len, .seen = false },
+                .pen = r.pen,
+            });
+        }
+        t.placed.deinit(t.gpa);
+        t.runs.deinit(t.gpa);
+        t.placed = placed;
+        t.runs = runs;
+    }
+
+    /// The font of a slot. A parked font opens again.
+    fn open(t: *Text, slot: usize) ?*Font {
+        if (t.parked[slot]) |p| {
+            t.parked[slot] = null;
+            t.fonts[slot] = t.openFace(p.map_idx, p.index);
+            if (t.fonts[slot]) |*f| f.max_sizes = p.max_sizes;
+        }
+        const f = &(t.fonts[slot] orelse return null);
+        f.used = true;
+        return f;
+    }
+
+    fn has(t: *const Text, slot: usize) bool {
+        return t.fonts[slot] != null or t.parked[slot] != null;
+    }
+
     pub fn trimIdle(t: *Text) void {
         // The run cache stays: it has a fixed bound (max_placed).
         if (t.placed.items.len == 0 and t.placed.capacity > 256) t.placed.clearAndFree(t.gpa);
@@ -179,6 +294,10 @@ pub const Text = struct {
 
     fn releaseFont(t: *Text, slot: usize) void {
         t.forgetRuns();
+        if (t.parked[slot]) |p| {
+            t.dropMap(p.map_idx);
+            t.parked[slot] = null;
+        }
         if (t.fonts[slot]) |*f| {
             c.hb_font_destroy(f.hb);
             _ = c.FT_Done_Face(f.face);
@@ -200,10 +319,11 @@ pub const Text = struct {
         if (lang_changed) {
             t.lang = i18n.lang;
             t.family = family;
-            for (0..t.fonts.len) |slot| {
+            for (0..patterns.len) |slot| {
                 t.releaseFont(slot);
                 t.tried[slot] = false;
             }
+            t.closeExtras();
             t.openSlots(&.{ 0, 1, 2, 3, 4, 5, 6, 7 });
             return true;
         }
@@ -258,45 +378,85 @@ pub const Text = struct {
     }
 
     fn openSlots(t: *Text, wanted: []const u8) void {
-        const Match = struct { slot: u8, index: c_int, len: u16, path: [512]u8 };
-        var matches: [patterns.len]Match = undefined;
+        var matches: [patterns.len]fallback.Match = undefined;
         var match_n: usize = 0;
-        var config: ?*c.FcConfig = null;
+        var search: ?fallback.Search = null;
         var pat_buf: [96]u8 = undefined;
         for (wanted) |slot| {
             if (t.tried[slot]) continue;
             t.tried[slot] = true;
-            if (config == null) config = c.FcInitLoadConfigAndFonts();
+            if (search == null) search = .init();
             const p = c.FcNameParse(t.patternFor(slot, &pat_buf).ptr) orelse continue;
             defer c.FcPatternDestroy(p);
-            _ = c.FcConfigSubstitute(config, p, c.FcMatchPattern);
-            c.FcDefaultSubstitute(p);
-            var res: c.FcResult = undefined;
-            const m = c.FcFontMatch(config, p, &res) orelse continue;
-            defer c.FcPatternDestroy(m);
-            var file: [*c]c.FcChar8 = null;
-            var index: c_int = 0;
-            if (c.FcPatternGetString(m, "file", 0, &file) != c.FcResultMatch) continue;
-            _ = c.FcPatternGetInteger(m, "index", 0, &index);
-            if (match_n >= matches.len) continue;
-            const span = std.mem.span(@as([*:0]const u8, @ptrCast(file)));
-            const mt = &matches[match_n];
-            const z = std.fmt.bufPrintSentinel(&mt.path, "{s}", .{span}, 0) catch continue;
-            mt.slot = slot; mt.index = index; mt.len = @intCast(z.len);
+            // Without an emoji font, fontconfig gives the default text font.
+            const need: ?u21 = if (slot == slot_emoji) 0x1f600 else null;
+            if (!search.?.match(p, need, &matches[match_n])) continue;
+            matches[match_n].tag = slot;
             match_n += 1;
         }
-        if (config) |cfg| {
-            c.FcConfigDestroy(cfg);
-            // FcDefaultSubstitute loads the default configuration. FcFini frees it.
-            c.FcFini();
-            memory.trimHeap();
-        }
+        if (search) |s| s.deinit();
         for (matches[0..match_n]) |*mt| {
-            t.fonts[mt.slot] = t.openPath(mt.path[0..mt.len :0], mt.index);
-            if (mt.slot % 2 == 1) if (t.fonts[mt.slot]) |*f| {
+            t.fonts[mt.tag] = t.openPath(mt.file(), mt.index);
+            if (mt.tag % 2 == 1) if (t.fonts[mt.tag]) |*f| {
                 f.max_sizes = cjk_sizes;
             };
         }
+    }
+
+    fn closeExtras(t: *Text) void {
+        for (patterns.len..slot_n) |slot| t.releaseFont(slot);
+        t.epoch +%= 1;
+        t.missing = @splat(0);
+        t.extra_reset_at = loop.nowNs();
+    }
+
+    /// Search for a font for each code point of `value` that no open font
+    /// has. One fontconfig session finds all of them. This runs before the
+    /// first glyph of the text is placed, because it can close extra fonts.
+    fn openMissing(t: *Text, value: []const u8, primary: u8, cjk: u8) void {
+        var cps: [batch_max]u21 = undefined;
+        var n: usize = 0;
+        var it: fallback.Iterator = .{ .bytes = value };
+        while (it.next()) |item| {
+            if (item.class != .base and item.class != .mark) continue;
+            if (n == cps.len) break;
+            if (item.emoji and t.emojiCovers(item.cp)) continue;
+            if (t.textSlot(item.cp, primary, cjk) != null) continue;
+            if (std.mem.findScalar(u21, &t.missing, item.cp) != null) continue;
+            if (std.mem.findScalar(u21, cps[0..n], item.cp) != null) continue;
+            cps[n] = item.cp;
+            n += 1;
+        }
+        if (n == 0) return;
+        if (t.freeExtra() == null) {
+            if (loop.nowNs() -| t.extra_reset_at < extra_reset_ns) return;
+            t.closeExtras();
+        }
+        var buf: [batch_max]fallback.Match = undefined;
+        for (fallback.find(cps[0..n], &buf)) |*m| {
+            // The emoji font is the last choice of slotOf: no second face.
+            if (t.emojiCovers(m.tag) and t.sameFile(slot_emoji, m.file())) continue;
+            const slot = t.freeExtra() orelse return;
+            t.fonts[slot] = t.openPath(m.file(), m.index);
+            if (t.fonts[slot]) |*f| f.max_sizes = cjk_sizes;
+        }
+        for (cps[0..n]) |cp| if (t.textSlot(cp, primary, cjk) == null) {
+            t.missing[t.missing_i] = cp;
+            t.missing_i +%= 1;
+        };
+    }
+
+    fn freeExtra(t: *const Text) ?u8 {
+        for (patterns.len..slot_n) |slot| if (!t.has(slot)) return @intCast(slot);
+        return null;
+    }
+
+    fn sameFile(t: *const Text, slot: u8, path: []const u8) bool {
+        const map_idx = if (t.parked[slot]) |p|
+            p.map_idx
+        else
+            (t.fonts[slot] orelse return false).map_idx;
+        return t.maps[map_idx].hash == std.hash.Wyhash.hash(0, path);
     }
 
     fn openPath(t: *Text, path: [:0]const u8, index: c_int) ?Font {
@@ -311,7 +471,11 @@ pub const Text = struct {
             m.* = .{ .hash = h, .len = plen, .refs = 1, .bytes = bytes };
             midx = @intCast(i); break;
         };
-        const idx = midx orelse return null;
+        return t.openFace(midx orelse return null, index);
+    }
+
+    /// Open one face of a mapped file. Without a font the file loses its user.
+    fn openFace(t: *Text, idx: u8, index: c_int) ?Font {
         const map = t.maps[idx].bytes;
         var face: c.FT_Face = null;
         if (c.FT_New_Memory_Face(t.library, map.ptr, @intCast(map.len), index, &face) != 0) {
@@ -327,7 +491,7 @@ pub const Text = struct {
         };
         const inst = index >> 16;
         if (inst > 0) c.hb_font_set_var_named_instance(hb_font, @intCast(inst - 1));
-        return .{ .map_idx = idx, .face = face, .hb = hb_font };
+        return .{ .map_idx = idx, .index = index, .face = face, .hb = hb_font };
     }
 
     fn slotFor(weight: Weight, cjk: bool) u8 {
@@ -337,26 +501,50 @@ pub const Text = struct {
     fn font(t: *Text, weight: Weight, cjk: bool) ?u8 {
         const want = slotFor(weight, cjk);
         t.openSlots(&.{want});
-        if (t.fonts[want] != null) return want;
+        if (t.has(want)) return want;
         const plain = slotFor(weight, false);
         t.openSlots(&.{plain});
-        if (t.fonts[plain] != null) return plain;
+        if (t.has(plain)) return plain;
         t.openSlots(&.{0});
-        return if (t.fonts[0] != null) 0 else null;
+        return if (t.has(0)) 0 else null;
     }
 
     fn fontEmoji(t: *Text) ?u8 {
         t.openSlots(&.{slot_emoji});
-        return if (t.fonts[slot_emoji] != null) slot_emoji else null;
+        return if (t.has(slot_emoji)) slot_emoji else null;
+    }
+
+    fn emojiCovers(t: *Text, cp: u21) bool {
+        const slot = t.fontEmoji() orelse return false;
+        const f = t.open(slot) orelse return false;
+        return c.FT_Get_Char_Index(f.face, cp) != 0;
+    }
+
+    /// The open text font that has `cp`: primary, CJK, then the extra fonts.
+    fn textSlot(t: *Text, cp: u21, primary: u8, cjk: u8) ?u8 {
+        if (t.covered(primary, cp)) return primary;
+        if (t.covered(cjk, cp)) return cjk;
+        for (patterns.len..slot_n) |slot| {
+            if (t.has(slot) and t.covered(@intCast(slot), cp)) return @intCast(slot);
+        }
+        return null;
+    }
+
+    /// The font of one code point. Null: no font has it, it draws nothing.
+    fn slotOf(t: *Text, cp: u21, emoji: bool, primary: u8, cjk: u8) ?u8 {
+        if (emoji and t.emojiCovers(cp)) return slot_emoji;
+        if (t.textSlot(cp, primary, cjk)) |slot| return slot;
+        return if (t.emojiCovers(cp)) slot_emoji else null;
     }
 
     fn covered(t: *Text, slot: u8, codepoint: u21) bool {
         if (codepoint < 0x80) return true;
-        return c.FT_Get_Char_Index(t.fonts[slot].?.face, codepoint) != 0;
+        const f = t.open(slot) orelse return false;
+        return c.FT_Get_Char_Index(f.face, codepoint) != 0;
     }
 
     fn shape(t: *Text, slot: u8, bytes: []const u8, px: u16, pen: *i32) !void {
-        const f = t.fonts[slot].?;
+        const f = t.open(slot) orelse return error.NoFont;
         const b = t.buffer.?;
         c.hb_buffer_clear_contents(b);
         c.hb_buffer_add_utf8(b, bytes.ptr, @intCast(bytes.len), 0, @intCast(bytes.len));
@@ -368,6 +556,8 @@ pub const Text = struct {
         const infos = c.hb_buffer_get_glyph_infos(b, &n);
         const positions = c.hb_buffer_get_glyph_positions(b, &n);
         for (0..n) |i| {
+            // Glyph 0 is the box of a missing character.
+            if (infos[i].codepoint == 0) continue;
             const p = positions[i];
             try t.placed.append(t.gpa, .{ .font = slot, .glyph = infos[i].codepoint, .x = pen.* + p.x_offset, .y = -p.y_offset });
             pen.* += p.x_advance;
@@ -381,16 +571,21 @@ pub const Text = struct {
         hash.update(value);
         hash.update(&.{@intFromEnum(weight)});
         const key = hash.final();
-        if (t.runs.get(key)) |r| {
-            return .{ .pen = r.pen, .glyphs = t.placed.items[r.start..][0..r.len] };
+        if (t.runs.getPtr(key)) |r| {
+            r.size.seen = true;
+            return .{ .pen = r.pen, .glyphs = t.placed.items[r.start..][0..r.size.len] };
         }
         if (t.placed.items.len > max_placed) t.forgetRuns();
+        const primary = t.font(weight, false) orelse return error.NoFont;
+        const cjk = t.font(weight, true) orelse primary;
+        t.openMissing(value, primary, cjk);
         const first = t.placed.items.len;
         errdefer t.placed.shrinkRetainingCapacity(first);
-        const pen = try t.shapeAll(value, weight, px);
+        const pen = try t.shapeAll(value, primary, cjk, px);
         t.touched = true;
         const glyphs = t.placed.items[first..];
-        const run: Run = .{ .start = @intCast(first), .len = @intCast(glyphs.len), .pen = pen };
+        const size: RunSize = .{ .len = @intCast(glyphs.len) };
+        const run: Run = .{ .start = @intCast(first), .size = size, .pen = pen };
         t.runs.put(t.gpa, key, run) catch {};
         return .{ .pen = pen, .glyphs = glyphs };
     }
@@ -400,35 +595,42 @@ pub const Text = struct {
         t.runs.clearRetainingCapacity();
     }
 
-    /// Shape value. The glyphs go to the end of t.placed. Returns the advance in 26.6 pixels.
-    fn shapeAll(t: *Text, value: []const u8, weight: Weight, px: u16) !i32 {
-        const primary = t.font(weight, false) orelse return error.NoFont;
-        const cjk = t.font(weight, true) orelse primary;
+    /// Shape value. The glyphs go to the end of t.placed. Returns the advance
+    /// in 26.6 pixels. `width`, `draw` and Ui.fit all use this font choice.
+    fn shapeAll(t: *Text, value: []const u8, primary: u8, cjk: u8, px: u16) !i32 {
         var pen: i32 = 0;
-        var view = std.unicode.Utf8View.init(value) catch return 0;
-        var it = view.iterator();
         var start: usize = 0;
         var current: ?u8 = null;
-        while (true) {
-            const at = it.i;
-            const cp = it.nextCodepoint() orelse break;
-            const keep_emoji = current == slot_emoji and
-                (cp == 0x200D or cp == 0xFE0F or (cp >= 0x1F3FB and cp <= 0x1F3FF));
-            const slot: u8 = if (keep_emoji)
-                slot_emoji
-            else if (t.covered(primary, cp))
-                primary
-            else if (t.covered(cjk, cp))
-                cjk
-            else if (cp >= 0x2000) blk: {
-                const em = t.fontEmoji() orelse break :blk cjk;
-                break :blk if (t.covered(em, cp)) em else cjk;
-            } else cjk;
-            if (current) |cur| if (cur != slot) {
-                try t.shape(cur, value[start..at], px, &pen);
-                start = at;
+        // The font of the last character. Null: the character has no glyph.
+        var last: ?u8 = primary;
+        var joined = false;
+        var it: fallback.Iterator = .{ .bytes = value };
+        while (it.next()) |item| {
+            const slot: ?u8 = switch (item.class) {
+                .drop, .space => null,
+                .hidden => last,
+                .mark => if (last == null)
+                    null
+                else if (t.covered(last.?, item.cp))
+                    last
+                else
+                    t.slotOf(item.cp, item.emoji, primary, cjk),
+                // After a joiner, a symbol is a part of the emoji before it.
+                .base => t.slotOf(
+                    item.cp,
+                    item.emoji or (joined and last == slot_emoji),
+                    primary,
+                    cjk,
+                ),
             };
-            current = slot;
+            joined = item.cp == fallback.zwj;
+            if (item.class == .base) last = slot;
+            if (slot != current) {
+                if (current) |cur| try t.shape(cur, value[start..item.at], px, &pen);
+                start = item.at;
+                current = slot;
+            }
+            if (item.class == .space) try t.shape(primary, " ", px, &pen);
         }
         if (current) |cur| try t.shape(cur, value[start..], px, &pen);
         return pen;
@@ -445,7 +647,7 @@ pub const Text = struct {
         const px: u16 = @max(1, @as(u16, @intFromFloat(@round(r.size * t.font_scale * scale))));
         const shaped = t.layout(r.value, r.weight, px) catch return;
         const pen = shaped.pen;
-        const pf = &(t.fonts[t.font(r.weight, false) orelse return].?);
+        const pf = t.open(t.font(r.weight, false) orelse return) orelse return;
         if (!pf.activate(px)) return;
         const metrics = pf.face.*.size.*.metrics;
         const ascent: f32 = @floatFromInt(metrics.ascender >> 6);
@@ -459,7 +661,12 @@ pub const Text = struct {
         var page: ?u32 = null;
         g.quads.clearRetainingCapacity();
         for (shaped.glyphs) |p| {
-            const s = g.slot(t, canvas, .{ .font = p.font, .glyph = p.glyph, .px = px }) orelse continue;
+            const s = g.slot(t, canvas, .{
+                .font = p.font,
+                .epoch = if (p.font < patterns.len) 0 else t.epoch,
+                .glyph = p.glyph,
+                .px = px,
+            }) orelse continue;
             if (s.w == 0) continue;
             if (page != null and page.? != s.page) g.flush(scene, page.?, r.color);
             page = s.page;
@@ -496,7 +703,7 @@ fn mapFileZ(path: [:0]const u8) ?[]align(std.heap.page_size_min) const u8 {
     return p[0..size];
 }
 
-const Key = struct { font: u8, glyph: u32, px: u16 };
+const Key = struct { font: u8, epoch: u16, glyph: u32, px: u16 };
 const Slot = struct {
     page: u32, x: u16, y: u16, w: u16, h: u16, left: i16, top: i16, qscale: f32 = 1,
 };
@@ -541,7 +748,8 @@ pub const Glyphs = struct {
     fn slot(g: *Glyphs, t: *Text, canvas: *zui.Canvas, key: Key) ?Slot {
         if (g.cache.get(key)) |s| return s;
         t.touched = true;
-        const f = &(t.fonts[key.font].?);
+        const f = t.open(key.font) orelse return null;
+        f.glyphs = .new;
         if (!f.activate(key.px)) return null;
         var fl = if (key.px >= 20) fl_hi else fl_lo;
         if ((f.face.*.face_flags & c.FT_FACE_FLAG_COLOR) != 0) fl |= c.FT_LOAD_COLOR;
@@ -676,4 +884,116 @@ test "Font.activate eviction preserves cached pixel sizes and deduplicates maps"
         try std.testing.expectEqual(w0, f.face.*.glyph.*.bitmap.width);
         try std.testing.expectEqual(h0, f.face.*.glyph.*.bitmap.rows);
     }
+}
+
+test "a parked font opens again for a new text and keeps its runs" {
+    var t = try Text.init(std.testing.allocator);
+    defer t.deinit();
+    const cjk = t.font(.regular, true) orelse return error.SkipZigTest;
+    if (cjk == 0 or !t.covered(cjk, 0x4e2d)) return error.SkipZigTest;
+    const before = t.width("\u{4e2d}1", 13, .regular, 1);
+    _ = t.width("old", 13, .regular, 1);
+    t.park();
+    // A kept run does not need the font. The unused run goes.
+    try std.testing.expectEqual(before, t.width("\u{4e2d}1", 13, .regular, 1));
+    t.park();
+    try std.testing.expect(t.fonts[cjk] == null and t.has(cjk));
+    try std.testing.expectEqual(@as(u32, 1), t.runs.count());
+    try std.testing.expectEqual(before, t.width("\u{4e2d}1", 13, .regular, 1));
+    try std.testing.expect(t.fonts[cjk] == null);
+    // A face without its glyph data has the same metrics.
+    const main = t.open(0).?;
+    try std.testing.expect(main.activate(26));
+    const ascender = main.face.*.size.*.metrics.ascender;
+    t.renewFace(main);
+    try std.testing.expect(main.size_n == 0 and main.activate(26));
+    try std.testing.expectEqual(ascender, main.face.*.size.*.metrics.ascender);
+    // A number in the main font does not open the Han font.
+    _ = t.width("42%", 13, .regular, 1);
+    try std.testing.expect(t.fonts[cjk] == null);
+    _ = t.width("\u{56fd}", 13, .regular, 1);
+    try std.testing.expect(t.fonts[cjk] != null);
+    try std.testing.expectEqual(cjk_sizes, t.fonts[cjk].?.max_sizes);
+}
+
+/// The fonts of the glyphs of one text, for the tests.
+fn testSlots(t: *Text, value: []const u8, out: []u8) ![]u8 {
+    const run = try t.layout(value, .regular, 26);
+    for (run.glyphs, out[0..run.glyphs.len]) |g, *o| {
+        try std.testing.expect(g.glyph != 0);
+        o.* = g.font;
+    }
+    return out[0..run.glyphs.len];
+}
+
+test "a symbol that the main fonts do not have gets its own font" {
+    var t = try Text.init(std.testing.allocator);
+    defer t.deinit();
+    var buf: [32]u8 = undefined;
+    const plain = t.width("Claude Code", 13, .regular, 1);
+    // The titles of a terminal: an eight spoked asterisk, a braille spinner.
+    for ([_]u21{ 0x2733, 0x2802, 0x2810, 0x280b }) |cp| {
+        var title: [32]u8 = undefined;
+        const value = try std.fmt.bufPrint(&title, "{u} Claude Code", .{cp});
+        const slots = try testSlots(&t, value, &buf);
+        const w = t.width(value, 13, .regular, 1);
+        if (t.slotOf(cp, false, 0, 1) == null) {
+            // No font of this system has it: only the text stays.
+            try std.testing.expectEqual(@as(usize, 12), slots.len);
+        } else {
+            try std.testing.expectEqual(@as(usize, 13), slots.len);
+            try std.testing.expect(w > plain + 4);
+        }
+    }
+}
+
+test "a missing character draws nothing and costs one search" {
+    var t = try Text.init(std.testing.allocator);
+    defer t.deinit();
+    var buf: [8]u8 = undefined;
+    const ab = t.width("ab", 13, .regular, 1);
+    // A noncharacter: no font has it.
+    try std.testing.expectEqual(ab, t.width("a\u{10fffe}b", 13, .regular, 1));
+    try std.testing.expectEqual(@as(usize, 2), (try testSlots(&t, "a\u{10fffe}b", &buf)).len);
+    try std.testing.expectEqual(@as(u8, 1), t.missing_i);
+    _ = t.width("b\u{10fffe}a", 13, .regular, 1);
+    try std.testing.expectEqual(@as(u8, 1), t.missing_i);
+}
+
+test "control and zero-width characters have no width" {
+    var t = try Text.init(std.testing.allocator);
+    defer t.deinit();
+    const ab = t.width("ab", 13, .regular, 1);
+    for ([_][]const u8{
+        "a\x07b", "\x1bab", "a\u{200b}b", "\u{feff}ab", "a\u{2060}b", "ab\u{200d}", "ab\xe4\xb8",
+    }) |v| try std.testing.expectEqual(ab, t.width(v, 13, .regular, 1));
+    const spaced = t.width("a b", 13, .regular, 1);
+    try std.testing.expectEqual(spaced, t.width("a\nb", 13, .regular, 1));
+    try std.testing.expectEqual(spaced, t.width("a\tb", 13, .regular, 1));
+}
+
+test "Han text and emoji keep their fonts" {
+    var t = try Text.init(std.testing.allocator);
+    defer t.deinit();
+    var buf: [16]u8 = undefined;
+    const cjk = t.font(.regular, true) orelse return error.SkipZigTest;
+    if (cjk == 0 or !t.covered(cjk, 0x4e2d)) return error.SkipZigTest;
+    // A letter, a Han character, a letter.
+    try std.testing.expectEqualSlices(u8, &.{ 0, cjk, 0 }, try testSlots(&t, "a\u{4e2d}b", &buf));
+    // Han text alone opens no other font.
+    try std.testing.expectEqual(null, t.fonts[patterns.len]);
+    if (!t.emojiCovers(0x1f600)) return error.SkipZigTest;
+    const want = [_]u8{ 0, slot_emoji };
+    try std.testing.expectEqualSlices(u8, &want, try testSlots(&t, "a\u{1f600}", &buf));
+}
+
+test "the extra fonts are bounded and close together" {
+    var t = try Text.init(std.testing.allocator);
+    defer t.deinit();
+    _ = t.width("\u{2733}", 13, .regular, 1);
+    const epoch = t.epoch;
+    t.closeExtras();
+    try std.testing.expectEqual(epoch +% 1, t.epoch);
+    try std.testing.expectEqual(@as(?u8, patterns.len), t.freeExtra());
+    try std.testing.expectEqual(@as(u32, 0), t.runs.count());
 }

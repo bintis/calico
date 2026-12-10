@@ -34,10 +34,12 @@ const timer_mod = @import("core/timer.zig");
 const surface_mod = @import("core/surface.zig");
 const Surface = surface_mod.Surface;
 const Bar = @import("surfaces/bar.zig").Bar;
+const bar_dock = @import("surfaces/bar_dock.zig");
 const Dock = @import("surfaces/dock.zig").Dock;
 const dock_mod = @import("surfaces/dock.zig");
 const popup_mod = @import("surfaces/popup.zig");
 const ws_hover_mod = @import("surfaces/ws_hover.zig");
+const Preview = @import("surfaces/preview.zig").Preview;
 const desktop_mod = @import("surfaces/desktop.zig");
 const Osd = @import("surfaces/osd.zig").Osd;
 const ImeSwitch = @import("services/ime_switch.zig").ImeSwitch;
@@ -228,6 +230,7 @@ pub const Shell = struct {
     repeat: keyrepeat.Repeat = .{},
     popup: popup_mod.Popup = undefined,
     ws_hover: ws_hover_mod.WsHover = .{},
+    preview: Preview = .{},
     osd: Osd = undefined,
     ime_switch: ImeSwitch = undefined,
     notices: Notices = undefined,
@@ -303,6 +306,7 @@ pub const Shell = struct {
         s.config.init(s);
         try s.popup.init(s);
         try s.ws_hover.init(s);
+        try s.preview.init(s);
         try s.sysmon.init(s);
         try s.plugins.init(s);
         try s.osd.init(s);
@@ -469,6 +473,7 @@ pub const Shell = struct {
     pub fn deinit(s: *Shell) void {
         s.lock.deinit(); s.plugins.deinit(); s.sysmon.deinit(); s.popup.deinit();
         s.ws_hover.deinit(); s.osd.deinit(); s.ime_switch.deinit(); s.notices.deinit();
+        s.preview.deinit();
         s.traymenu.deinit(); s.switcher.deinit(); s.launcher.deinit(); s.clipboard_ui.deinit();
         s.clipboard.deinit(); s.genie.deinit(); s.edit_mode.deinit(); s.guide.deinit();
         s.context_menu.deinit();
@@ -537,10 +542,17 @@ pub const Shell = struct {
             for (&s.outputs) |*o| if (o.used) if (o.dock) |d| d.compChanged();
             s.switcher.compChanged();
             s.ws_hover.compChanged();
+            s.preview.compChanged();
             @import("services/ws_reserve.zig").enforce(s);
         } else if (s.comp.title_changed) {
             s.comp.title_changed = false;
-            for (&s.outputs) |*o| if (o.used) if (o.dock) |d| if (d.hovered != null) d.surface.invalidate();
+            var it = s.bars();
+            while (it.next()) |b| @import("surfaces/bar_capsule.zig").titleChanged(b);
+            s.preview.compChanged();
+            for (&s.outputs) |*o| if (o.used) if (o.dock) |d| {
+                if (d.hovered != null) d.surface.invalidate();
+                @import("surfaces/dock_capsule.zig").titleChanged(d);
+            };
             s.switcher.compChanged();
         }
         if (s.comp.ime_cursor.changed) {
@@ -631,7 +643,10 @@ pub const Shell = struct {
     }
 
     pub fn invalidateBars(s: *Shell) void {
-        for (&s.outputs) |*o| if (o.used) if (o.bar) |b| b.surface.invalidate();
+        for (&s.outputs) |*o| if (o.used) {
+            if (o.bar) |b| b.surface.invalidate();
+            if (o.dock) |d| @import("surfaces/dock_capsule.zig").changed(d);
+        };
     }
 
     pub fn invalidateDocks(s: *Shell) void {
@@ -990,6 +1005,7 @@ pub const Shell = struct {
     pub fn barClosed(s: *Shell, b: *Bar) void {
         s.popup.forgetOutput(b.output);
         s.ws_hover.forgetOutput(b.output);
+        s.preview.forgetOutput(b.output);
         s.traymenu.forgetOutput(b.output);
         for (&s.outputs) |*o| if (o.bar == b) {
             o.bar = null;
@@ -1158,7 +1174,8 @@ pub const Shell = struct {
             if (eql(u8, sub, "state")) {
                 w.print("dock enabled={} position={s} autohide={s} style={s} icon_size={d} " ++
                     "pins={d}\n", .{
-                    cfg.dock.enabled, @tagName(cfg.dock.position), @tagName(cfg.dock.autohide),
+                    cfg.dock.enabled, @tagName(cfg.dock.position),
+                    @tagName(cfg.dock.hideMode(bar_dock.active(s))),
                     @tagName(cfg.dock.style), cfg.dock.icon_size, cfg.pins().n,
                 }) catch {};
             } else if (eql(u8, sub, "show") or eql(u8, sub, "hide") or eql(u8, sub, "toggle")) {
@@ -1385,6 +1402,8 @@ pub const Shell = struct {
             desktop_mod.command(s, verb, rest, &w);
         } else if (eql(u8, verb, "switcher")) {
             s.switcher.command(rest, &w);
+        } else if (eql(u8, verb, "preview")) {
+            s.preview.describe(&w);
         } else if (eql(u8, verb, "clipboard")) {
             s.clipboard_ui.command(rest, &w);
         } else if (eql(u8, verb, "edit")) {
@@ -1537,6 +1556,7 @@ fn onCaptureReady(context: *anyopaque) void {
     const s = shellOf(context);
     s.switcher.notifyCaptured();
     s.genie.notifyCaptured();
+    s.preview.notifyCaptured();
 }
 
 fn onPortalDone(ctx: *anyopaque, kind: portal_mod.Kind, path: ?[]const u8) void {
@@ -1668,6 +1688,7 @@ fn globalRemove(data: ?*anyopaque, _: ?*c.struct_wl_registry, name: u32) callcon
     for (&s.outputs) |*o| if (o.used and o.global == name) {
         surface_mod.FocusGrab.forgetOutput(s, o);
         s.popup.forgetOutput(o); s.ws_hover.forgetOutput(o); s.switcher.forgetOutput(o);
+        s.preview.forgetOutput(o);
         s.launcher.forgetOutput(o); s.clipboard_ui.forgetOutput(o); s.genie.forgetOutput(o);
         s.edit_mode.forgetOutput(o); s.guide.forgetOutput(o); s.context_menu.forgetOutput(o);
         s.ime.forgetOutput(o); s.power.forgetOutput(o);

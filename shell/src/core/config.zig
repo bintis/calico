@@ -58,6 +58,7 @@ pub const BarZone = bar_cfg.BarZone;
 pub const BarApplet = bar_cfg.BarApplet;
 pub const AppletOrder = bar_cfg.AppletOrder;
 pub const default_applet_order = bar_cfg.default_applet_order;
+pub const homeZone = bar_cfg.homeZone;
 pub const AppletKind = bar_cfg.AppletKind;
 pub const BarIsland = bar_cfg.BarIsland;
 pub const BarSlot = bar_cfg.BarSlot;
@@ -380,16 +381,26 @@ pub const Config = struct {
         enabled: bool = true,
         /// null: no "pins" key (default_pins).
         pins: ?Pins = null,
-        autohide: Autohide = .overlap,
+        /// null: never when the islands of the bar are beside the Dock, else
+        /// overlap (`hideMode`).
+        autohide: ?Autohide = null,
         magnify: bool = true,
         /// false: the dock has no app library button.
         show_library: bool = true,
+        /// Window previews on hover, for the Dock and the bar (preview.zig).
+        previews: bool = true,
         icon_size: u16 = 52,
         position: DockPosition = .bottom,
         style: DockStyle = .glass,
         radius: u16 = 22,
         margin: u16 = 8,
         opacity: u16 = 100,
+
+        /// `beside`: the islands of the bar are beside the Dock. The Dock then
+        /// stays in view, because it takes the clock and the status with it.
+        pub fn hideMode(d: *const Dock, beside: bool) Autohide {
+            return d.autohide orelse if (beside) .never else .overlap;
+        }
     };
     pub const Desktop = struct {
         icons: bool = true,
@@ -560,6 +571,25 @@ pub const Config = struct {
     /// True when the bar draws segmented floating islands.
     pub fn barIslands(cfg: *const Config) bool {
         return cfg.bar.islands orelse (cfg.appearance.shape == .pill);
+    }
+
+    /// True when the islands are beside the Dock: the default of the islands.
+    /// It needs a Dock at the bottom or the top with free sides. A layout of
+    /// the user and a vertical bar need the beside_dock key.
+    pub fn barBeside(cfg: *const Config) bool {
+        const b = &cfg.bar;
+        const d = &cfg.dock;
+        if (!b.enabled or !cfg.barIslands()) return false;
+        if (!d.enabled or d.style == .full) return false;
+        if (d.position == .left or d.position == .right) return false;
+        return cfg.besideWanted();
+    }
+
+    /// The choice of the user, with or without a Dock that has room.
+    pub fn besideWanted(cfg: *const Config) bool {
+        const b = &cfg.bar;
+        const vertical = b.position == .left or b.position == .right;
+        return b.beside_dock orelse (!b.custom_layout and !vertical);
     }
 
     /// The outline of each island. Only the islands use it: a continuous bar is flush.

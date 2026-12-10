@@ -111,6 +111,7 @@ The server quotes enum, text and color values. Write arrays as TOML literals (`[
 | `desktop` | `state`, `list`, `rescan`, `refresh`, `size SIZE`, `sort KEY`, `toggle-icons`, `select NAME`, `clear-selection`, `new-folder NAME`, `new-file NAME`, `rename OLD NEW`, `delete NAME`, `trash NAME`, `copy NAME`, `cut NAME`, `paste`, `duplicate NAME`, `clean-up`, `[state|rescan|size S|sort S|...]` | `desktop dir=..` state / item lines / `ok` | surfaces/desktop.zig |
 | `wallpaper` | `state`, `next`, `clear`, `set PATH`, `PATH` | the path / `ok` | surfaces/desktop.zig, services/wallpaper.zig |
 | `lock` | `status`, `--wait`, `[--wait]` | `ok locked` / `ok state=.. screens=N ...` (status) | surfaces/lock.zig, services/auth.zig |
+| `preview` *new* | `state` | `preview enabled=B open=B kind=K cards=N shown=N thumbs=N pages=N ...` | surfaces/preview.zig |
 | `minimize` | `state`, `[ADDRESS]` | Genie state / `ok` | surfaces/genie.zig |
 | `restore` | `ADDRESS` | `ok` | surfaces/genie.zig |
 | `tiling` | `state`, `tile`, `scroll`, `float` | `tiling mode=M gaps_in=N` / `ok` | shell.zig, core/hypr_lua.zig |
@@ -134,6 +135,7 @@ The server quotes enum, text and color values. Write arrays as TOML literals (`[
 | `sysmon` (`resources`) *new* | `state` | `sysmon cpu_pct=F mem_pct=F ... net_rx_bps=N net_tx_bps=N shell_pss_kib=N` | services/sysmon.zig |
 | `weather` *new* | `state`, `refresh` | `weather available=B pending=B unit=U code=N sky=S temperature=F ...` / `ok` | center/app.zig, center/weather.zig |
 | `calendar` *new* | `month [YYYY-MM]` | `calendar year=Y month=M days=N today=D` + a Monday-first month grid | core/calendar.zig |
+| `taskmgr` *new* | `state`, `open` | `taskmgr installed=B` / `ok` | services/taskmgr.zig |
 | `settings` *new* | `open [PAGE]`, `page PAGE`, `state`, `close`, `pages` | `settings open=B page=P` (from the settings program) / page names / `ok` | settings/app.zig |
 
 ### Notes

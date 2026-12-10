@@ -303,11 +303,31 @@ pub const Kimpanel = struct {
         }, k, onControlDone) catch {};
     }
 
+    /// Show `id` before fcitx5 answers. The label and the icon of the previous
+    /// input method go away; fcitx5 sends the new ones.
+    fn setPendingIm(k: *Kimpanel, id: []const u8) void {
+        if (!k.current_im.eqlStr(id)) {
+            k.im_label.set("");
+            k.im_icon.set("");
+            k.im_tip.set("");
+        }
+        k.current_im.set(id);
+        k.im_changed = true;
+    }
+
+    /// The icon name of the current input method. The group list has priority,
+    /// because its icon always belongs to the current id. "" when not known.
+    pub fn imIcon(k: *const Kimpanel) []const u8 {
+        for (k.ims[0..k.im_n]) |*ent| {
+            if (ent.id.eql(k.current_im) and ent.icon.len > 0) return ent.icon.slice();
+        }
+        return k.im_icon.slice();
+    }
+
     pub fn activateIm(k: *Kimpanel, id: []const u8) void {
         const bus = k.bus orelse return;
         if (!bus.connected() or id.len == 0) return;
-        k.current_im.set(id);
-        k.im_changed = true;
+        k.setPendingIm(id);
         bus.call(.{
             .destination = "org.fcitx.Fcitx5",
             .path = "/controller",
@@ -1100,6 +1120,29 @@ test "kimpanel parses /Fcitx/im property and computes shortBadge" {
     k.current_im.set("keyboard-us");
     try std.testing.expectEqualStrings("EN", k.shortBadge());
     try std.testing.expect(!k.isCjkActive());
+}
+
+test "imIcon follows the current input method without a stale icon" {
+    var k = Kimpanel.init(std.testing.allocator);
+    defer k.deinit();
+    for ([_][2][]const u8{ .{ "rime", "fcitx-rime" }, .{ "mozc", "fcitx_mozc" } }, 0..) |row, i| {
+        k.ims[i].id.set(row[0]);
+        k.ims[i].icon.set(row[1]);
+    }
+    k.im_n = 2;
+    k.current_im.set("rime");
+    k.im_label.set("中"); // i18n: data
+    k.im_icon.set("fcitx_rime_im");
+    try std.testing.expectEqualStrings("fcitx-rime", k.imIcon());
+    k.setPendingIm("mozc");
+    try std.testing.expectEqualStrings("fcitx_mozc", k.imIcon());
+    try std.testing.expectEqualStrings("あ", k.shortBadge()); // i18n: data
+    // An input method outside the group: only the icon that fcitx5 sends.
+    k.im_icon.set("fcitx_mozc_hiragana");
+    k.setPendingIm("hangul");
+    try std.testing.expectEqualStrings("", k.imIcon());
+    k.im_icon.set("fcitx-hangul");
+    try std.testing.expectEqualStrings("fcitx-hangul", k.imIcon());
 }
 
 test "parseImEntryRow extracts icon name alongside display name and badge" {

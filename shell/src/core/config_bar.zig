@@ -30,13 +30,49 @@ pub const BarZone = enum(u8) { off, left, center, right };
 
 pub const BarApplet = enum(u8) {
     launcher, workspaces, apps, clock, media, tray, resources,
-    ime, tiling, volume, network, notifications, power,
+    ime, tiling, volume, network, notifications, power, weather, battery,
 };
 pub const AppletOrder = [std.enums.values(BarApplet).len]BarApplet;
 pub const default_applet_order: AppletOrder = .{
     .launcher, .workspaces, .apps,   .clock,   .media,         .tray,  .resources,
     .ime,      .tiling,     .volume, .network, .notifications, .power,
+    .weather,  .battery,
 };
+/// The order of the applets beside the Dock when item_order has its default:
+/// the tray, the input method, the network, the sound, the battery, the notifications.
+/// The clock is in the center zone, and that zone is after the right zone there.
+pub const beside_applet_order: AppletOrder = .{
+    .weather,   .launcher, .workspaces, .apps,   .media,
+    .resources, .tiling,   .tray,       .ime,    .network,
+    .volume,    .battery,  .notifications, .clock, .power,
+};
+
+/// The zone of an applet with no item key. `beside`: the islands are beside
+/// the Dock. The Dock then has the launcher and the applications.
+pub fn defaultZone(a: BarApplet, beside: bool) BarZone {
+    if (beside) return switch (a) {
+        .weather => .left,
+        .tray, .ime, .network, .volume, .battery, .notifications => .right,
+        .clock => .center,
+        else => .off,
+    };
+    return switch (a) {
+        .launcher, .workspaces, .apps => .left,
+        .clock => .center,
+        .weather, .battery => .off,
+        else => .right,
+    };
+}
+
+/// The zone of an applet that the user shows again. It is never `off`.
+pub fn homeZone(a: BarApplet, beside: bool) BarZone {
+    const zone = defaultZone(a, beside);
+    if (zone != .off) return zone;
+    return switch (a) {
+        .launcher, .workspaces, .apps, .weather => .left,
+        else => .right,
+    };
+}
 
 pub const AppletKind = enum(u8) {
     launcher,
@@ -52,6 +88,8 @@ pub const AppletKind = enum(u8) {
     network,
     notifications,
     power,
+    weather,
+    battery,
     show_desktop,
     spacer,
     separator,
@@ -99,19 +137,22 @@ pub const Bar = struct {
     clock_seconds: bool = false,
     clock_date: bool = true,
     clock_24h: bool = true,
-    item_launcher: BarZone = .left,
-    item_workspaces: BarZone = .left,
-    item_apps: BarZone = .left,
-    item_clock: BarZone = .center,
-    item_media: BarZone = .right,
-    item_tray: BarZone = .right,
-    item_ime: BarZone = .right,
-    item_tiling: BarZone = .right,
-    item_volume: BarZone = .right,
-    item_network: BarZone = .right,
-    item_notifications: BarZone = .right,
-    item_power: BarZone = .right,
-    item_resources: BarZone = .right,
+    /// null: no key. The zone is then `defaultZone`.
+    item_launcher: ?BarZone = null,
+    item_workspaces: ?BarZone = null,
+    item_apps: ?BarZone = null,
+    item_clock: ?BarZone = null,
+    item_media: ?BarZone = null,
+    item_tray: ?BarZone = null,
+    item_ime: ?BarZone = null,
+    item_tiling: ?BarZone = null,
+    item_volume: ?BarZone = null,
+    item_network: ?BarZone = null,
+    item_notifications: ?BarZone = null,
+    item_power: ?BarZone = null,
+    item_weather: ?BarZone = null,
+    item_battery: ?BarZone = null,
+    item_resources: ?BarZone = null,
     item_order: AppletOrder = default_applet_order,
     show_desktop: EdgeSide = .right,
     capsule_mode: CapsuleMode = .smart,
@@ -121,8 +162,13 @@ pub const Bar = struct {
     capsule_weather: bool = false,
     capsule_clock: bool = true,
     islands: ?bool = null,
-    island_look: IslandLook = .separate,
-    beside_dock: bool = false,
+    /// null: nested beside the Dock, else separate.
+    island_look: ?IslandLook = null,
+    /// null: the islands are beside the Dock, unless the bar has its own
+    /// layout or a vertical position (Config.barBeside).
+    beside_dock: ?bool = null,
+    /// The hover tips of the workspace and application applets (ws_hover.zig).
+    hover_hud: bool = true,
     style: ?BarStyle = null,
     custom_shape: FixedText(96) = .{},
     custom_end: ShapeEnd = .mirror,
@@ -134,13 +180,50 @@ pub const Bar = struct {
     slots: [max_slots]BarSlot = @splat(.{}),
     slot_count: u8 = 0,
 
-    pub fn zoneOf(b: Bar, a: BarApplet) BarZone {
-        return switch (a) {
+    pub fn zoneOf(b: *const Bar, a: BarApplet, beside: bool) BarZone {
+        const own = switch (a) {
             inline else => |tag| @field(b, "item_" ++ @tagName(tag)),
         };
+        return own orelse defaultZone(a, beside);
     }
 
-    pub fn resolvedLayout(b: *const Bar) LayoutSpec {
+    /// The order of the applets. Beside the Dock the default order differs.
+    pub fn order(b: *const Bar, beside: bool) *const AppletOrder {
+        const own = !std.mem.eql(BarApplet, &b.item_order, &default_applet_order);
+        return if (beside and !own) &beside_applet_order else &b.item_order;
+    }
+
+    pub fn look(b: *const Bar, beside: bool) IslandLook {
+        return b.island_look orelse if (beside) .nested else .separate;
+    }
+
+    /// The applets of one side of the Dock. Left: the left zone. Right: the
+    /// right zone, then the center zone, then the power item.
+    pub fn sideApplets(b: *const Bar, right: bool, out: *AppletOrder) []const BarApplet {
+        const all = b.order(true);
+        var n: usize = 0;
+        if (!right) {
+            for (all) |a| if (b.zoneOf(a, true) == .left) {
+                out[n] = a;
+                n += 1;
+            };
+            return out[0..n];
+        }
+        for ([_]BarZone{ .right, .center }) |zone| {
+            for (all) |a| if (a != .power and b.zoneOf(a, true) == zone) {
+                out[n] = a;
+                n += 1;
+            };
+        }
+        const power = b.zoneOf(.power, true);
+        if (power == .right or power == .center) {
+            out[n] = .power;
+            n += 1;
+        }
+        return out[0..n];
+    }
+
+    pub fn resolvedLayout(b: *const Bar, beside: bool) LayoutSpec {
         var out: LayoutSpec = .{};
         if (b.custom_layout) {
             out.island_count = @min(b.island_count, max_islands);
@@ -149,13 +232,16 @@ pub const Bar = struct {
             for (0..out.slot_count) |i| out.slots[i] = b.slots[i];
             return out;
         }
-        buildLegacyLayout(b, &out);
+        if (beside) buildBesideLayout(b, &out) else buildLegacyLayout(b, &out);
         return out;
     }
 
-    pub fn ensureCustom(b: *Bar) void {
+    /// Start a layout of the user from the current one. `beside`: the islands
+    /// are beside the Dock now. They stay there (a key says so from now on).
+    pub fn ensureCustom(b: *Bar, beside: bool) void {
         if (b.custom_layout) return;
-        const r = b.resolvedLayout();
+        const r = b.resolvedLayout(beside);
+        if (beside) b.beside_dock = true;
         b.custom_layout = true;
         b.island_count = r.island_count;
         b.slot_count = r.slot_count;
@@ -169,25 +255,15 @@ pub const Bar = struct {
         b.slot_count = 0;
         b.islands_def = @splat(.{});
         b.slots = @splat(.{});
-        b.item_launcher = .left;
-        b.item_workspaces = .left;
-        b.item_apps = .left;
-        b.item_clock = .center;
-        b.item_media = .right;
-        b.item_tray = .right;
-        b.item_ime = .right;
-        b.item_tiling = .right;
-        b.item_volume = .right;
-        b.item_network = .right;
-        b.item_notifications = .right;
-        b.item_power = .right;
-        b.item_resources = .right;
+        inline for (comptime std.enums.values(BarApplet)) |a| {
+            @field(b, "item_" ++ @tagName(a)) = null;
+        }
         b.item_order = default_applet_order;
         b.show_desktop = .right;
     }
 
     pub fn addIsland(b: *Bar, zone: BarZone, accent: bool, label: []const u8) ?u8 {
-        b.ensureCustom();
+        b.ensureCustom(false);
         if (b.island_count >= max_islands or zone == .off) return null;
         const idx = b.island_count;
         b.islands_def[idx] = .{ .zone = zone, .accent = accent };
@@ -197,7 +273,7 @@ pub const Bar = struct {
     }
 
     pub fn removeIsland(b: *Bar, idx: u8) void {
-        b.ensureCustom();
+        b.ensureCustom(false);
         if (idx >= b.island_count) return;
         var dst: u8 = 0;
         for (0..b.slot_count) |si| {
@@ -220,7 +296,7 @@ pub const Bar = struct {
     }
 
     pub fn moveIsland(b: *Bar, from: u8, to: u8) void {
-        b.ensureCustom();
+        b.ensureCustom(false);
         if (from >= b.island_count or to >= b.island_count or from == to) return;
         const moved = b.islands_def[from];
         if (from < to) {
@@ -244,7 +320,7 @@ pub const Bar = struct {
     }
 
     pub fn addSlot(b: *Bar, island: u8, kind: AppletKind, arg: []const u8) ?u8 {
-        b.ensureCustom();
+        b.ensureCustom(false);
         if (island >= b.island_count or b.slot_count >= max_slots) return null;
         const idx = b.slot_count;
         b.slots[idx] = .{ .kind = kind, .island = island };
@@ -254,7 +330,7 @@ pub const Bar = struct {
     }
 
     pub fn removeSlot(b: *Bar, slot_idx: u8) void {
-        b.ensureCustom();
+        b.ensureCustom(false);
         if (slot_idx >= b.slot_count) return;
         var i: usize = slot_idx;
         while (i + 1 < b.slot_count) : (i += 1) b.slots[i] = b.slots[i + 1];
@@ -262,7 +338,7 @@ pub const Bar = struct {
     }
 
     pub fn moveSlotInIsland(b: *Bar, slot_idx: u8, delta: i8) void {
-        b.ensureCustom();
+        b.ensureCustom(false);
         if (slot_idx >= b.slot_count or delta == 0) return;
         const isl = b.slots[slot_idx].island;
         var peer: ?u8 = null;
@@ -302,8 +378,8 @@ pub const Bar = struct {
         return formatLayoutImpl(b, buf);
     }
 
-    pub fn hasSlotKind(b: *const Bar, kind: AppletKind) bool {
-        const lay = b.resolvedLayout();
+    pub fn hasSlotKind(b: *const Bar, kind: AppletKind, beside: bool) bool {
+        const lay = b.resolvedLayout(beside);
         for (0..lay.slot_count) |si| {
             if (lay.slots[si].kind == kind) return true;
         }
@@ -326,6 +402,8 @@ fn appletToKindFn(a: BarApplet) AppletKind {
         .network => .network,
         .notifications => .notifications,
         .power => .power,
+        .weather => .weather,
+        .battery => .battery,
     };
 }
 
@@ -340,6 +418,8 @@ pub fn legacyGroup(a: BarApplet) u8 {
         .resources => 6,
         .ime, .tiling, .volume, .network, .notifications => 8,
         .power => 10,
+        .weather => 11,
+        .battery => 12,
     };
 }
 
@@ -349,7 +429,7 @@ fn buildLegacyLayout(b: *const Bar, out: *LayoutSpec) void {
         var cur_grp: ?u8 = null;
         var cur_isl: u8 = 0;
         for (b.item_order) |ap| {
-            if (b.zoneOf(ap) != z) continue;
+            if (b.zoneOf(ap, false) != z) continue;
             if (out.slot_count >= max_slots) break;
             const grp = legacyGroup(ap);
             if (cur_grp == null or cur_grp.? != grp) {
@@ -360,6 +440,30 @@ fn buildLegacyLayout(b: *const Bar, out: *LayoutSpec) void {
                 cur_grp = grp;
             }
             out.slots[out.slot_count] = .{ .kind = appletToKindFn(ap), .island = cur_isl };
+            out.slot_count += 1;
+        }
+    }
+}
+
+/// The layout beside the Dock: one island for each side (the nested look), or
+/// one for each group of applets. The center zone is at the right side there.
+fn buildBesideLayout(b: *const Bar, out: *LayoutSpec) void {
+    const one = b.look(true) == .nested;
+    for ([_]bool{ false, true }) |right| {
+        var buf: AppletOrder = undefined;
+        var last: ?u8 = null;
+        for (b.sideApplets(right, &buf)) |ap| {
+            const grp: u8 = if (one) 0 else legacyGroup(ap);
+            if (last == null or last.? != grp) {
+                if (out.island_count >= max_islands) return;
+                out.islands[out.island_count] = .{ .zone = if (right) .right else .left };
+                out.island_count += 1;
+                last = grp;
+            }
+            out.slots[out.slot_count] = .{
+                .kind = appletToKindFn(ap),
+                .island = out.island_count - 1,
+            };
             out.slot_count += 1;
         }
     }
@@ -493,4 +597,45 @@ test "bar layout mutators add, reorder, and delete islands and slots" {
     const before = b.island_count;
     b.removeIsland(isl);
     try std.testing.expectEqual(before - 1, b.island_count);
+}
+
+test "beside the Dock the default is weather at the left and status at the right" {
+    var b: Bar = .{};
+    var buf: AppletOrder = undefined;
+    try std.testing.expectEqualSlices(BarApplet, &.{.weather}, b.sideApplets(false, &buf));
+    const status = [_]BarApplet{ .tray, .ime, .network, .volume, .battery, .notifications, .clock };
+    try std.testing.expectEqualSlices(BarApplet, &status, b.sideApplets(true, &buf));
+
+    // A key of the user stays: the zone, the order and the off zone.
+    b.item_workspaces = .left;
+    b.item_volume = .off;
+    b.item_power = .right;
+    const left = [_]BarApplet{ .weather, .workspaces };
+    try std.testing.expectEqualSlices(BarApplet, &left, b.sideApplets(false, &buf));
+    const right = [_]BarApplet{ .tray, .ime, .network, .battery, .notifications, .clock, .power };
+    try std.testing.expectEqualSlices(BarApplet, &right, b.sideApplets(true, &buf));
+
+    // The usual bar has no weather and no battery.
+    try std.testing.expectEqual(BarZone.left, b.zoneOf(.launcher, false));
+    try std.testing.expectEqual(BarZone.off, b.zoneOf(.weather, false));
+    try std.testing.expectEqual(BarZone.left, homeZone(.weather, false));
+    for (std.enums.values(BarApplet)) |a| {
+        try std.testing.expect(homeZone(a, true) != .off);
+        try std.testing.expect(homeZone(a, false) != .off);
+    }
+}
+
+test "a layout that starts beside the Dock stays beside the Dock" {
+    var b: Bar = .{};
+    b.ensureCustom(true);
+    var buf: [1024]u8 = undefined;
+    const want = "L:weather | R:tray,ime,network,volume,battery,notifications,clock";
+    try std.testing.expectEqualStrings(want, formatLayout(&b, &buf));
+    try std.testing.expectEqual(true, b.beside_dock.?);
+
+    var usual: Bar = .{};
+    usual.ensureCustom(false);
+    try std.testing.expect(usual.beside_dock == null);
+    usual.resetLayout();
+    try std.testing.expect(std.meta.eql(Bar{}, usual));
 }

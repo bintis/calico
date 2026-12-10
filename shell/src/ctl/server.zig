@@ -18,6 +18,7 @@ const loop_mod = @import("../core/loop.zig");
 const theme = @import("../theme.zig");
 const weather = @import("../center/weather.zig");
 pub const table = @import("table.zig");
+const taskmgr = @import("../services/taskmgr.zig");
 pub const reply = @import("reply.zig");
 
 const Shell = shell_mod.Shell;
@@ -76,6 +77,13 @@ pub fn after(s: *Shell, verb: []const u8, rest: []const u8, w: *Writer) bool {
         weatherCommand(s, sub, w);
     } else if (eql(u8, name, "calendar")) {
         month(if (eql(u8, sub, "state")) "" else arg, w);
+    } else if (eql(u8, name, "taskmgr")) {
+        if (eql(u8, sub, "state")) {
+            w.print("taskmgr installed={}\n", .{taskmgr.available()}) catch {};
+        } else w.writeAll(if (taskmgr.open(s, null))
+            "ok\n"
+        else
+            "error: cannot start calico-taskmgr\n") catch {};
     } else if (eql(u8, name, "settings")) {
         settingsOpen(sub, arg, w);
     } else return false;

@@ -213,17 +213,20 @@ pub const Hypr = struct {
     }
 
     /// The move of setMinimized for the genie effect. The compositor does not animate
-    /// this move. `animations` is the configured animation state. The request sets
-    /// this state after the move. Null: the request does not change the animations.
+    /// this move. `animations` is the configured animation state. Null or false: the
+    /// request does not change the animations. Hyprland does the new layout after the
+    /// request, so a timer turns the animations on again. Without the timer, the window
+    /// and its neighbors move and fade under the genie effect.
     pub fn moveInstant(h: *Hypr, address: []const u8, on: bool, ws: i64, animations: ?bool) void {
         var buf: [512]u8 = undefined;
         var w: std.Io.Writer = .fixed(&buf);
-        const set_animations = "hl.config({{ animations = {{ enabled = {} }} }})\n";
-        if (animations != null) w.print(set_animations, .{false}) catch return;
+        const still = animations orelse false;
+        if (still) w.writeAll("hl.config({ animations = { enabled = false } })\n") catch return;
         if (on) {
             w.print(lua_minimize, .{address}) catch return;
         } else w.print(lua_move ++ lua_focus, .{ ws, false, address, address }) catch return;
-        if (animations) |enabled| w.print(set_animations, .{enabled}) catch return;
+        if (still) w.writeAll("hl.timer(function() hl.config({ animations = { enabled = true } }) end, " ++
+            "{ timeout = 80, type = \"oneshot\" })\n") catch return;
         h.eval(w.buffered());
     }
 
@@ -385,8 +388,7 @@ pub const Hypr = struct {
         h.eval(lua);
         for (h.head.snapshot.clients) |cl| {
             if (cl.workspace.id != ws_id or cl.fullscreen != 0 or cl.floating == is_float) continue;
-            if (!is_float and std.mem.eql(u8, cl.class, "com.calico.Settings")) continue;
-            if (isDropWindow(cl.class) or isDropWindow(cl.initialClass)) continue;
+            if (isShellFloatWindow(cl.class) or isDropWindow(cl.initialClass)) continue;
             h.setWindowFloat(cl.address, is_float);
         }
     }
@@ -476,6 +478,15 @@ pub const Hypr = struct {
         return std.mem.startsWith(u8, class, "calico.drop.");
     }
 
+    /// True for the small windows of the shell itself: the settings window
+    /// and the task manager. Their own float rules apply in every layout
+    /// mode; the tile/float sweep of a mode change never touches them.
+    pub fn isShellFloatWindow(class: []const u8) bool {
+        return std.mem.eql(u8, class, "com.calico.Settings") or
+            std.mem.eql(u8, class, "com.calico.Taskmgr") or
+            isDropWindow(class);
+    }
+
     fn recordOpened(h: *Hypr, payload: []const u8) void {
         if (h.head.opened_n >= h.head.opened.len) return;
         var parts = std.mem.splitScalar(u8, payload, ',');
@@ -483,9 +494,13 @@ pub const Hypr = struct {
         const ws_name = parts.next() orelse return;
         const ws_id = std.fmt.parseInt(i64, ws_name, 10) catch return;
         if (ws_id < 1 or ws_id > 16 or raw_addr.len == 0) return;
-        // Plugin dropdown windows keep their own float rule. The layout
-        // mode of the workspace does not apply to them.
-        if (isDropWindow(parts.next() orelse "")) return;
+        // Plugin dropdown windows and the small windows of the shell keep
+        // their own float rule. The layout mode of the workspace does not
+        // apply to them.
+        {
+            const class = parts.next() orelse "";
+            if (isDropWindow(class) or std.mem.eql(u8, class, "com.calico.Taskmgr")) return;
+        }
         var slot: api.OpenedWindow = .{ .ws_id = ws_id };
         const formatted = if (std.ascii.startsWithIgnoreCase(raw_addr, "0x"))
             std.fmt.bufPrint(&slot.addr, "{s}", .{raw_addr}) catch return
@@ -526,8 +541,7 @@ pub const Hypr = struct {
         h.eval(lua);
         for (h.head.snapshot.clients) |cl| {
             if (cl.workspace.id <= 0 or cl.fullscreen != 0 or cl.floating == is_float) continue;
-            if (!is_float and std.mem.eql(u8, cl.class, "com.calico.Settings")) continue;
-            if (isDropWindow(cl.class) or isDropWindow(cl.initialClass)) continue;
+            if (isShellFloatWindow(cl.class) or isDropWindow(cl.initialClass)) continue;
             h.setWindowFloat(cl.address, is_float);
         }
     }

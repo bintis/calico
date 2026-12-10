@@ -14,9 +14,11 @@ test "defaults: an empty or missing file" {
     var err: Error = .{};
     const c = try parse("", &err);
     try std.testing.expect(c.dock.enabled);
-    try std.testing.expectEqual(cfg.Autohide.overlap, c.dock.autohide);
+    try std.testing.expect(!c.barBeside());
+    try std.testing.expectEqual(cfg.Autohide.overlap, c.dock.hideMode(c.barBeside()));
     try std.testing.expect(c.dock.magnify);
     try std.testing.expect(c.dock.show_library);
+    try std.testing.expect(c.dock.previews and c.bar.hover_hud);
     try std.testing.expectEqual(@as(u16, 52), c.dock.icon_size);
     try std.testing.expect(c.dock.pins == null);
     try std.testing.expectEqual(cfg.default_pins.len, c.pins().n);
@@ -47,9 +49,11 @@ test "parse every option" {
         \\autohide = "always"
         \\magnify = false
         \\show_library = false
+        \\previews = false
         \\icon_size = 64
         \\[bar]
         \\clock_seconds = true
+        \\hover_hud = false
         \\left = ["workspaces"]
         \\[desktop]
         \\icons = false
@@ -86,6 +90,7 @@ test "parse every option" {
     try std.testing.expectEqual(cfg.Autohide.always, c.dock.autohide);
     try std.testing.expect(!c.dock.magnify);
     try std.testing.expect(!c.dock.show_library);
+    try std.testing.expect(!c.dock.previews and !c.bar.hover_hud);
     try std.testing.expectEqual(@as(u16, 64), c.dock.icon_size);
     try std.testing.expect(c.bar.clock_seconds);
     try std.testing.expect(!c.desktop.icons);
@@ -245,4 +250,45 @@ test "calm motion" {
     });
     try std.testing.expectEqual(@as(u16, 1), m.repeat);
     try std.testing.expectEqual(@as(f32, 10), m.from.?[1]);
+}
+
+test "islands are beside the Dock by default, and a key of the user stays" {
+    const expect = std.testing.expect;
+    var err: Error = .{};
+    const on = try parse("[bar]\nislands = true\n", &err);
+    try expect(on.barBeside() and on.bar.look(true) == .nested);
+    try expect(on.dock.hideMode(true) == .never);
+    // The pill shape turns the islands on too.
+    try expect((try parse("[appearance]\nshape = \"pill\"\n", &err)).barBeside());
+
+    // The floating islands at the edge of the bar.
+    for ([_][]const u8{
+        "[bar]\nislands = false\n",
+        "[bar]\nislands = true\nbeside_dock = false\n",
+        "[bar]\nislands = true\nposition = \"left\"\n",
+        "[bar]\nislands = true\nlayout = \"L:launcher | C:clock\"\n",
+        "[bar]\nislands = true\nenabled = false\n",
+        "[bar]\nislands = true\n[dock]\nenabled = false\n",
+        "[bar]\nislands = true\n[dock]\nposition = \"left\"\n",
+        "[bar]\nislands = true\n[dock]\nstyle = \"full\"\n",
+    }) |text| {
+        const c = try parse(text, &err);
+        try expect(!c.barBeside());
+        try expect(c.bar.look(false) == .separate and c.dock.hideMode(false) == .overlap);
+    }
+
+    const own = try parse(
+        \\[bar]
+        \\islands = true
+        \\beside_dock = true
+        \\layout = "L:workspaces | R:clock"
+        \\island_look = "separate"
+        \\item_weather = "off"
+        \\[dock]
+        \\autohide = "always"
+        \\
+    , &err);
+    try expect(own.barBeside() and own.bar.look(true) == .separate);
+    try expect(own.bar.zoneOf(.weather, true) == .off);
+    try expect(own.dock.hideMode(true) == .always);
 }

@@ -8,6 +8,7 @@ const ui_mod = @import("../ui/ui.zig");
 const comp_mod = @import("../compositor/api.zig");
 const surface_mod = @import("../core/surface.zig");
 const bar_mod = @import("bar.zig");
+const weather_mod = @import("bar_weather.zig");
 const Shell = @import("../shell.zig").Shell;
 
 const Bar = bar_mod.Bar;
@@ -30,6 +31,8 @@ pub fn kindToApplet(k: config.AppletKind) ?Applet {
         .network => .network,
         .notifications => .notifications,
         .power => .power,
+        .weather => .weather,
+        .battery => .battery,
         .show_desktop, .spacer, .separator, .plugin => null,
     };
 }
@@ -37,7 +40,7 @@ pub fn kindToApplet(k: config.AppletKind) ?Applet {
 pub fn findPlugin(sh: *const Shell, name: []const u8) ?usize {
     if (name.len == 0) return null;
     for (sh.plugins.slice(), 0..) |*p, i| {
-        if (!p.isApplet()) continue;
+        if (!p.hasSlot()) continue;
         if (std.mem.eql(u8, p.name.slice(), name) or
             std.mem.eql(u8, p.id.slice(), name)) return i;
     }
@@ -218,6 +221,8 @@ pub fn triggerKind(
         .launcher => sh.launcher.toggle(b.output),
         .clock => sh.popup.toggle(.center, b),
         .resources => sh.popup.toggle(.resources, b),
+        .weather => weather_mod.open(b, sh.popup.anchor_override orelse b.anchor(.weather)),
+        .battery => sh.popup.toggle(.power, b),
         .ime => if (btn == .right) sh.kimpanel.toggle() else sh.popup.toggle(.ime, b),
         .volume => if (btn == .right) sh.audio.toggleMute() else sh.popup.toggle(.volume, b),
         .network => sh.popup.toggle(.network, b),

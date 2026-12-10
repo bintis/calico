@@ -70,6 +70,8 @@ pub fn islandGroup(a: Applet) u8 {
         .resources => 7,
         .ime, .tiling, .volume, .network, .notifications => 8,
         .power => 9,
+        .weather => 10,
+        .battery => 8,
     };
 }
 
@@ -154,7 +156,7 @@ fn collectCustomZoneSegments(
     out: *[16]Segment,
 ) usize {
     const bar_cfg = b.shell.config.current.bar;
-    const lay = bar_cfg.resolvedLayout();
+    const lay = bar_cfg.resolvedLayout(false);
     var n: usize = 0;
     for (0..lay.island_count) |ii| {
         const isl = &lay.islands[ii];
@@ -233,7 +235,7 @@ const tray_pad: f32 = 4;
 const tray_inset: f32 = 3;
 
 fn nested(b: *const Bar) bool {
-    return b.shell.config.current.bar.island_look == .nested;
+    return b.shell.config.current.bar.look(false) == .nested;
 }
 
 /// Width of the islands of one zone with their gaps. The nested look adds

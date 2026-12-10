@@ -18,6 +18,10 @@ const timer_mod = @import("../core/timer.zig");
 const config = @import("../core/config.zig");
 const menu_mod = @import("menu.zig");
 const bar_dock = @import("bar_dock.zig");
+const bar_shape = @import("bar_shape.zig");
+const dock_capsule = @import("dock_capsule.zig");
+const dock_layout = @import("dock_layout.zig");
+const bar_menu = @import("bar_menu.zig");
 const shell_mod = @import("../shell.zig");
 const Shell = shell_mod.Shell;
 const Output = shell_mod.Output;
@@ -30,7 +34,7 @@ pub const default_pins = config.default_pins;
 const default_list = config.Pins.fromList(&default_pins);
 
 pub const pad: f32 = 8;
-pub const gap: f32 = 6;
+const gap = dock_layout.gap;
 const max_items = 24;
 /// Thickness of the edge strip that reveals a hidden dock again.
 const handle: f32 = 4;
@@ -99,8 +103,34 @@ pub fn bandThickness(cfg: *const config.Config.Dock) u32 {
     return reach(cfg) + @as(u32, @intFromFloat(theme.shadow_margin));
 }
 
+/// The outline that [bar] style gives to the Dock body and to the panels beside it.
+/// Null: the Dock has its own look ([dock] style and radius, the appearance shape).
+fn bodyStyle(cfg: *const config.Config) ?bar_shape.Style {
+    if (!cfg.barBeside() or cfg.dock.style == .minimal) return null;
+    const style = cfg.bar.style orelse return null;
+    if (style == .custom) bar_shape.useCustom(cfg.bar.custom_shape.slice(), cfg.bar.custom_end);
+    return style;
+}
+
+fn polygon(cfg: *const config.Config) ?bar_shape.Style {
+    const style = bodyStyle(cfg) orelse return null;
+    return if (bar_shape.isPolygon(style)) style else null;
+}
+
+/// The room between the end of a body and its content. Slanted and pointed ends need more.
+pub fn endPad(cfg: *const config.Config) f32 {
+    const style = polygon(cfg) orelse return pad;
+    return pad + bar_shape.inset(style, bodyHeight(&cfg.dock), pad);
+}
+
 /// The corner radius of a Dock body of height `h`.
-pub fn bodyRadius(cfg: *const config.Config.Dock, h: f32) f32 {
+pub fn bodyRadius(all: *const config.Config, h: f32) f32 {
+    const cfg = &all.dock;
+    if (bodyStyle(all)) |style| return switch (style) {
+        .rounded => @min(h / 2, @as(f32, @floatFromInt(cfg.radius))),
+        .pill => h / 2,
+        else => 0,
+    };
     if (theme.shape == .rect) return 0;
     if (theme.shape == .pill) return h / 2;
     return switch (cfg.style) {
@@ -108,6 +138,19 @@ pub fn bodyRadius(cfg: *const config.Config.Dock, h: f32) f32 {
         .pill => h / 2,
         .glass, .minimal => @min(h / 2, @as(f32, @floatFromInt(cfg.radius))),
     };
+}
+
+/// The corner radius of a plate as high as an icon. The plate and the body have the
+/// same center of the corner, so the room between the two outlines is constant.
+pub fn plateRadius(cfg: *const config.Config) f32 {
+    if (polygon(cfg) != null) return 8;
+    const rad = bodyRadius(cfg, bodyHeight(&cfg.dock));
+    return if (rad <= 0) 0 else @max(4, rad - pad);
+}
+
+/// The room between the end of such a plate and its text. Round ends need more.
+pub fn plateInset(cfg: *const config.Config) f32 {
+    return @max(10, @round(0.54 * plateRadius(cfg)));
 }
 
 fn bodyOpacity(cfg: *const config.Config.Dock) f32 {
@@ -126,9 +169,11 @@ pub fn bodyFill(cfg: *const config.Config.Dock) zui.Color {
 /// Draw a Dock body in `r`: the shadow, the fill, the outline and the rim. The panels of
 /// the bar beside the Dock use the same body (bar_beside.zig). The minimal style has
 /// no body.
-pub fn drawBody(ui: *Ui, r: Rect, cfg: *const config.Config.Dock) void {
+pub fn drawBody(ui: *Ui, r: Rect, all: *const config.Config) void {
+    const cfg = &all.dock;
+    if (polygon(all)) |style| return bar_shape.draw(ui, r, style, bodyFill(cfg));
     const op = bodyOpacity(cfg);
-    const rad = bodyRadius(cfg, @min(r.w, r.h));
+    const rad = bodyRadius(all, @min(r.w, r.h));
     switch (cfg.style) {
         .glass, .pill => {
             if (theme.is_liquid) {
@@ -159,7 +204,20 @@ pub fn drawBody(ui: *Ui, r: Rect, cfg: *const config.Config.Dock) void {
     }
 }
 
-const Kind = enum { app, minimized, library };
+const Kind = dock_layout.Kind;
+
+/// The motion to the shown place and to the hidden place. A spring keeps the
+/// speed when the pointer comes back in the middle of a motion.
+pub const Springs = struct { show: zui.Curve, hide: zui.Curve };
+
+fn spring(stiffness: f32, damping: f32) zui.Curve {
+    return .{ .spring = .{ .stiffness = stiffness, .damping = damping, .mass = 1 } };
+}
+
+/// The Dock comes first and settles softly. The islands follow it. They leave
+/// first, and the Dock follows them. No hide motion goes past its end.
+const dock_springs: Springs = .{ .show = spring(320, 29), .hide = spring(170, 26.2) };
+pub const island_springs: Springs = .{ .show = spring(210, 24), .hide = spring(230, 30.4) };
 
 const Item = struct {
     kind: Kind,
@@ -203,6 +261,8 @@ pub const Dock = struct {
     genie_hold: bool = false,
     last_canvas: ?*zui.Canvas = null,
     surface_span: u32 = 0,
+    /// The main capsule, when the islands of the bar are beside the Dock.
+    capsule: dock_capsule.State = .{},
     g: Geo = Geo.of(52, 8),
     menu_entries: [12]menu_mod.Entry = undefined,
     menu_entry_n: usize = 0,
@@ -238,23 +298,45 @@ pub const Dock = struct {
         d.shell.gpa.destroy(d);
     }
 
+    /// The length of the body with no large icon. Before the first build: an estimate.
     fn baseLength(d: *const Dock) f32 {
-        if (d.item_n == 0) {
-            const dock_cfg = &d.shell.config.current.dock;
-            const pins = if (dock_cfg.pins) |*p| p else &default_list;
-            const count = pins.n + @intFromBool(dock_cfg.show_library);
-            const n: f32 = @floatFromInt(@max(1, count));
-            const seps: f32 = if (pins.n > 0 and dock_cfg.show_library) 1 else 0;
-            return n * d.g.icon + (n - 1) * gap + seps * (2 * gap + 1) + 2 * pad;
-        }
-        var separators: usize = 0;
-        var last_kind: Kind = .app;
-        for (d.items[0..d.item_n], 0..) |it, i| {
-            if (i > 0 and it.kind != last_kind) separators += 1;
-            last_kind = it.kind;
-        }
-        const n: f32 = @floatFromInt(@max(1, d.item_n));
-        return n * d.g.icon + (n - 1) * gap + @as(f32, @floatFromInt(separators)) * (2 * gap + 1) + 2 * pad;
+        if (d.item_n > 0) return d.itemsLength();
+        const dock_cfg = &d.shell.config.current.dock;
+        const pins = if (dock_cfg.pins) |*p| p else &default_list;
+        const count = pins.n + @intFromBool(dock_cfg.show_library);
+        const n: f32 = @floatFromInt(@max(1, count));
+        const seps: f32 = if (pins.n > 0 and dock_cfg.show_library) 1 else 0;
+        return n * d.g.icon + (n - 1) * gap + seps * (2 * gap + 1) + 2 * d.endRoom();
+    }
+
+    fn endRoom(d: *const Dock) f32 {
+        return endPad(&d.shell.config.current);
+    }
+
+    /// The length for the items of `collect`. A Dock with no items (no pins, no windows,
+    /// no launcher button) is one icon long.
+    fn itemsLength(d: *const Dock) f32 {
+        if (d.item_n == 0) return d.g.icon + 2 * d.endRoom();
+        const last = d.item_n - 1;
+        return d.itemStart(last) + d.itemLen(last) + d.endRoom();
+    }
+
+    /// The length of an item with no magnification.
+    fn itemLen(d: *const Dock, i: usize) f32 {
+        return if (d.items[i].kind == .capsule) d.capsule.len else d.g.icon;
+    }
+
+    /// The room of the separator before an item.
+    fn sepBefore(d: *const Dock, i: usize) f32 {
+        const prev: ?Kind = if (i > 0) d.items[i - 1].kind else null;
+        return dock_layout.sepRoom(prev, d.items[i].kind);
+    }
+
+    /// The distance from the start of the body to an item, with no magnification.
+    fn itemStart(d: *const Dock, i: usize) f32 {
+        var pos: f32 = d.endRoom() + d.sepBefore(0);
+        for (0..i) |k| pos += d.itemLen(k) + gap + d.sepBefore(k + 1);
+        return pos;
     }
 
     fn desiredSpan(d: *const Dock) u32 {
@@ -295,7 +377,7 @@ pub const Dock = struct {
                 .anchor = d.expectedAnchor(full),
                 .width = if (full) 0 else span,
                 .height = thickness,
-                .exclusive = 0,
+                .exclusive = d.exclusive(),
             },
             .left => .{
                 .namespace = theme.dock_namespace,
@@ -339,18 +421,31 @@ pub const Dock = struct {
         };
     }
 
+    fn hideMode(d: *const Dock) config.Autohide {
+        const sh = d.shell;
+        return sh.config.current.dock.hideMode(bar_dock.active(sh));
+    }
+
+    /// The bar beside the Dock holds the exclusive zone of both (bar_dock.zig). The Dock
+    /// must not move away from that zone.
+    fn exclusive(d: *const Dock) i32 {
+        return if (bar_dock.reserves(d.shell)) -1 else 0;
+    }
+
     pub fn shouldHide(d: *const Dock, base_glass: Rect, surface_w: f32, surface_h: f32) bool {
         if (d.genie_hold or d.inside or d.held or d.grace.armed) return false;
-        return switch (d.shell.config.current.dock.autohide) {
+        if (d.shell.preview.holdsDock(d.output)) return false;
+        return switch (d.hideMode()) {
             .overlap => d.overlapped(base_glass, surface_w, surface_h),
             .always => true,
             .never => false,
         };
     }
 
-    /// Move the group `tag` of the surface `s` to the hidden place or to the shown place.
-    /// `was`: the group is at the hidden place now. The Dock uses this motion, and the
-    /// islands of the bar beside the Dock use it too (bar_dock.zig).
+    /// Move the group `tag` of the surface `s` to the hidden place or to the
+    /// shown place, and fade it. `was`: the group is at the hidden place now.
+    /// The Dock uses this motion, and the islands of the bar beside the Dock use
+    /// it too (bar_dock.zig) with their own `springs`.
     pub fn slide(
         d: *const Dock,
         s: *Surface,
@@ -358,26 +453,36 @@ pub const Dock = struct {
         was: bool,
         hide: bool,
         reopened: bool,
+        springs: Springs,
     ) void {
         const off = d.hiddenOffset();
         if (hide != was) {
-            const to: [2]f32 = if (hide) off else .{ 0, 0 };
-            const from: ?[2]f32 = if (!hide and reopened) off else null;
+            const first = !hide and reopened;
             s.animateAfterBuild(tag, .{
                 .property = .translation,
-                .from = from,
-                .to = to,
-                .duration_ms = ui_mod.motion.duration_ms,
-                .curve = theme.out,
+                .from = if (first) off else null,
+                .to = if (hide) off else .{ 0, 0 },
+                .duration_ms = 0,
+                .curve = if (hide) springs.hide else springs.show,
+            });
+            s.animateAfterBuild(tag, .{
+                .property = .opacity,
+                .from = if (first) .{ 0, 0 } else null,
+                .to = if (hide) .{ 0, 0 } else .{ 1, 1 },
+                .duration_ms = if (hide) 260 else 160,
+                .curve = if (hide) theme.exit else theme.out,
             });
         } else if (hide and reopened) {
-            s.animateAfterBuild(tag, .{
-                .property = .translation,
-                .from = off,
-                .to = off,
-                .duration_ms = 1,
-                .curve = theme.out,
-            });
+            for ([_]zui.Property{ .translation, .opacity }) |property| {
+                const at: [2]f32 = if (property == .translation) off else .{ 0, 0 };
+                s.animateAfterBuild(tag, .{
+                    .property = property,
+                    .from = at,
+                    .to = at,
+                    .duration_ms = 1,
+                    .curve = theme.out,
+                });
+            }
         }
     }
 
@@ -395,10 +500,15 @@ pub const Dock = struct {
         d.surface.invalidate();
     }
 
+    /// The window preview no longer holds the Dock shown.
+    pub fn previewClosed(d: *Dock) void {
+        if (!d.inside and !d.grace.armed) d.grace.after(grace_ms);
+    }
+
     fn setHidden(d: *Dock, hide: bool, reopened: bool) void {
         const was = d.hidden;
         d.hidden = hide;
-        d.slide(d.surface, dock_tag, was, hide, reopened);
+        d.slide(d.surface, dock_tag, was, hide, reopened, dock_springs);
         if (d.hidden) {
             if (!d.hide_timer.armed) d.hide_timer.after(200);
         } else {
@@ -424,7 +534,7 @@ pub const Dock = struct {
     pub fn compChanged(d: *Dock) void {
         const idle = !d.inside and !d.held and !d.grace.armed and !d.genie_hold;
         if (d.surface.canvas == null and d.hidden and idle) {
-            const autohide = d.shell.config.current.dock.autohide;
+            const autohide = d.hideMode();
             if (autohide == .always) return;
             if (autohide == .overlap) {
                 d.collect();
@@ -453,7 +563,14 @@ pub const Dock = struct {
         const sh = d.shell;
         const snap = sh.comp.snapshot;
         d.item_n = 0;
-        const pins = if (sh.config.current.dock.pins) |*p| p else &default_list;
+        const dock_cfg = &sh.config.current.dock;
+        const beside = bar_dock.active(sh);
+        const capsule = beside and d.capsule.want > 0;
+        // The launcher button is optional ([dock] show_library). It is at the start when
+        // the islands of the bar are beside the Dock, else at the end.
+        if (dock_cfg.show_library and beside) d.add(.{ .kind = .library });
+        if (capsule) d.add(.{ .kind = .capsule });
+        const pins = if (dock_cfg.pins) |*p| p else &default_list;
         for (0..pins.n) |k| {
             const app = sh.apps.byId(pins.get(k)) orelse continue;
             d.add(.{ .kind = .app, .app = app, .pinned = true, .class = "" });
@@ -483,8 +600,13 @@ pub const Dock = struct {
             const class = if (cl.class.len > 0) cl.class else cl.initialClass;
             d.add(.{ .kind = .minimized, .app = sh.apps.forClass(class), .class = class, .title = cl.title, .address = cl.address });
         }
-        // The app library button is optional ([dock] show_library).
-        if (sh.config.current.dock.show_library) d.add(.{ .kind = .library });
+        if (dock_cfg.show_library and !beside) d.add(.{ .kind = .library });
+        d.capsule.len = 0;
+        if (capsule) {
+            const rest = d.itemsLength();
+            const axis = d.output.logicalSize(sh)[0];
+            d.capsule.len = dock_layout.capsuleLen(d.capsule.want, d.g.icon, rest, axis);
+        }
     }
 
     fn add(d: *Dock, item: Item) void {
@@ -553,24 +675,9 @@ pub const Dock = struct {
         }
         const target_i = match_i orelse lib_i orelse (d.item_n -| 1);
 
-        var separators: usize = 0;
-        var last_kind: Kind = .app;
-        for (d.items[0..d.item_n], 0..) |it, i| {
-            if (i > 0 and it.kind != last_kind) separators += 1;
-            last_kind = it.kind;
-        }
-        const n: f32 = @floatFromInt(@max(1, d.item_n));
-        const base_len = n * icon + (n - 1) * gap + @as(f32, @floatFromInt(separators)) * (2 * gap + 1) + 2 * pad;
         const vertical = (d.position == .left or d.position == .right);
         const axis_len = if (vertical) out_h else out_w;
-        var pos = (axis_len - base_len) / 2 + pad;
-        last_kind = .app;
-        for (d.items[0..d.item_n], 0..) |it, i| {
-            if (i > 0 and it.kind != last_kind) pos += 2 * gap + 1;
-            last_kind = it.kind;
-            if (i == target_i) break;
-            pos += icon + gap;
-        }
+        const pos = (axis_len - d.itemsLength()) / 2 + d.itemStart(target_i);
         const m: f32 = if (sh.config.current.dock.style == .full) 0 else d.g.margin;
         return switch (d.position) {
             .bottom => .{ .x = pos, .y = out_h - m - d.g.height + pad, .w = icon, .h = icon },
@@ -767,6 +874,7 @@ fn build(context: *anyopaque, ui: *Ui) void {
     const height = d.g.height;
     const edge_m = edgeMargin(dock_cfg.style == .full, d.g);
     sh.apps.load();
+    const capsule = dock_capsule.collect(ui, d);
     d.collect();
 
     const reopened = d.last_canvas != null and d.last_canvas != ui.canvas;
@@ -774,22 +882,14 @@ fn build(context: *anyopaque, ui: *Ui) void {
 
     const want_full = dock_cfg.style == .full;
     const want_span: u32 = if (want_full) 0 else d.desiredSpan();
-    if (want_span != d.surface_span or d.surface.config.anchor != d.expectedAnchor(want_full)) {
+    const same_place = d.surface.config.anchor == d.expectedAnchor(want_full) and
+        d.surface.config.exclusive == d.exclusive();
+    if (want_span != d.surface_span or !same_place) {
         d.surface_span = want_span;
         d.surface.reconfigure(d.surfaceConfig());
     }
 
-    var separators: usize = 0;
-    var last_kind: Kind = .app;
-    for (d.items[0..d.item_n], 0..) |it, i| {
-        if (i > 0 and it.kind != last_kind) separators += 1;
-        last_kind = it.kind;
-    }
-    const n: f32 = @floatFromInt(d.item_n);
-    // A dock with no items (no pins, no windows, no library button) is one icon long.
-    const slots = @max(1, n);
-    const sep_len = @as(f32, @floatFromInt(separators)) * (2 * gap + 1);
-    const base_len = slots * icon + (slots - 1) * gap + sep_len + 2 * pad;
+    const base_len = d.itemsLength();
     const axis_total = if (vertical) ui.height else ui.width;
     const axis0 = (axis_total - base_len) / 2;
 
@@ -799,20 +899,18 @@ fn build(context: *anyopaque, ui: *Ui) void {
     // Positions with magnification: first pass sizes, then center the row/column.
     var sizes: [max_items]f32 = undefined;
     var total: f32 = 0;
-    var cur = axis0 + pad;
-    var seps: [max_items]bool = @splat(false);
-    last_kind = .app;
+    var cur = axis0 + d.endRoom();
+    var plain: f32 = 0;
     for (d.items[0..d.item_n], 0..) |it, i| {
-        if (i > 0 and it.kind != last_kind) {
-            seps[i] = true;
-            cur += 2 * gap + 1;
-        }
-        last_kind = it.kind;
-        sizes[i] = d.sizeAt(cur + icon / 2);
+        cur += d.sepBefore(i);
+        const len = d.itemLen(i);
+        // The main capsule does not grow.
+        sizes[i] = if (it.kind == .capsule) len else d.sizeAt(cur + icon / 2);
         total += sizes[i];
-        cur += icon + gap;
+        plain += len;
+        cur += len + gap;
     }
-    const extra = total - n * icon;
+    const extra = total - plain;
     const content_len = base_len + extra;
     const glass_len = if (dock_cfg.style == .full) axis_total else content_len + grow;
     const glass_start = if (dock_cfg.style == .full) 0 else axis0 - extra / 2 - grow / 2;
@@ -824,6 +922,8 @@ fn build(context: *anyopaque, ui: *Ui) void {
     d.rect = glass;
 
     d.setHidden(d.shouldHide(base_glass, ui.width, ui.height), reopened);
+    // The commit of this frame applies the region. A still Dock has no later commit.
+    syncInput(d);
     if (d.hidden) ui.blur_on = false;
     // The panels of the bar beside the Dock follow the body.
     if (was_hidden != d.hidden or old_x != glass.x or old_w != glass.w) {
@@ -833,7 +933,7 @@ fn build(context: *anyopaque, ui: *Ui) void {
     ui.push(dock_tag, .{});
     defer ui.pop();
 
-    drawBody(ui, glass, &dock_cfg);
+    drawBody(ui, glass, &sh.config.current);
     ui.hit(glass, 0xff);
 
     // The length changes: the items are at their last places, and the body cuts them.
@@ -843,11 +943,11 @@ fn build(context: *anyopaque, ui: *Ui) void {
         .{ .x = glass.x - 200, .y = glass.y, .w = glass.w + 400, .h = glass.h }
     else
         .{ .x = glass.x, .y = glass.y - 200, .w = glass.w, .h = glass.h + 400 } } });
-    cur = (axis_total - content_len) / 2 + pad;
+    cur = (axis_total - content_len) / 2 + d.endRoom();
     d.hovered = null;
     var item_centers: [max_items]f32 = undefined;
     for (d.items[0..d.item_n], 0..) |it, i| {
-        if (seps[i]) {
+        if (d.sepBefore(i) > 0) {
             if (vertical) {
                 ui.box(0, .{ .x = glass.x + 14, .y = cur + gap - 1, .w = height - 28, .h = 1 }, 0, theme.separator);
             } else {
@@ -857,7 +957,13 @@ fn build(context: *anyopaque, ui: *Ui) void {
         }
         const s = sizes[i];
         item_centers[i] = cur + s / 2;
-        const r: Rect = switch (d.position) {
+        // The main capsule is only in a horizontal Dock.
+        const r: Rect = if (it.kind == .capsule) .{
+            .x = cur,
+            .y = glass.y + pad,
+            .w = s,
+            .h = icon,
+        } else switch (d.position) {
             .bottom => .{ .x = cur, .y = glass.y + height - pad - s, .w = s, .h = s },
             .top => .{ .x = cur, .y = glass.y + pad, .w = s, .h = s },
             .left => .{ .x = glass.x + pad, .y = cur, .w = s, .h = s },
@@ -888,6 +994,7 @@ fn build(context: *anyopaque, ui: *Ui) void {
         const t = ui_mod.tag("dock.item", @intCast(i));
         ui.push(t, .{});
         switch (it.kind) {
+            .capsule => dock_capsule.draw(ui, d, &capsule, r, id),
             .library => {
                 // Nine round boxes: a path icon needs a new atlas raster at each magnify size.
                 const g = s * 0.14;
@@ -941,10 +1048,10 @@ fn build(context: *anyopaque, ui: *Ui) void {
 
     // Tooltip of the hovered item (horizontal bottom only fits inside surface cleanly;
     // for left/right, skip or place compactly inside surface_h if room).
-    if (d.hovered) |i| if (!vertical) {
+    if (d.hovered) |i| if (!vertical and d.items[i].kind != .capsule and !sh.preview.covers(d, i)) {
         const it = d.items[i];
         const label = switch (it.kind) {
-            .library => i18n.t("surfaces.dock.library"),
+            .library, .capsule => i18n.t("surfaces.dock.library"),
             .minimized => it.title,
             .app => if (it.app) |a| a.name else it.class,
         };
@@ -998,17 +1105,29 @@ fn event(context: *anyopaque, s: *Surface, ev: surface_mod.Event) void {
             d.grace.after(grace_ms);
             s.invalidate();
         },
+        .hover => |hid| sh.preview.dockHover(d, hid),
+        .press => dock_capsule.press(d),
         .release => |r| {
-            if (r.id < 0x100) return;
+            sh.preview.close();
+            if (r.id < 0x100) {
+                // The input region is larger than the body.
+                const empty = s.hitAt(r.at) < 0x100 and ui_mod.contains(d.rect, r.at);
+                if (r.button == .right and empty and !d.hidden) bar_menu.openDock(d, r.at);
+                return;
+            }
             const i = r.id - 0x100;
             if (i >= d.item_n) return;
             const it = d.items[i];
             if (r.button == .right) {
-                d.openContextMenu(i);
+                switch (it.kind) {
+                    .app, .minimized => d.openContextMenu(i),
+                    .library, .capsule => bar_menu.openDock(d, r.at),
+                }
                 return;
             }
             switch (it.kind) {
                 .library => sh.openLibrary(d.output),
+                .capsule => dock_capsule.click(d, d.item_rects[i], r.at[0]),
                 .minimized => sh.restoreWindow(it.address, d.output),
                 .app => {
                     if (it.windows > 0 and r.button != .middle) {

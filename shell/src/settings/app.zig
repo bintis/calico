@@ -104,7 +104,7 @@ pub const Control = enum(u8) {
     sysmon_open_now, sysmon_usage_bars, res_show_gpu, res_show_vram,
     launcher_show_freq, launcher_cats_reset,
     bar_icon_override, pick_tray_icon_dir, tray_icon_dir_reset,
-    lock_sharp, dock_library,
+    lock_sharp, dock_library, dock_previews, bar_hover_hud,
     adv_log_enabled, adv_log_trace, adv_log_open, adv_log_clear,
     adv_guide_on_start, adv_guide_open, adv_cfg_reload,
 };

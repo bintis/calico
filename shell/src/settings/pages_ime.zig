@@ -291,7 +291,7 @@ pub fn draw(a: *App, f: *Form) void {
         i18n.t("system.ime.bar_item"),
         "",
         &zones,
-        @intFromEnum(a.model.cfg.bar.item_ime),
+        @intFromEnum(a.model.cfg.bar.zoneOf(.ime, a.model.cfg.barBeside())),
     );
     {
         const effective_on = st.prereq.overlayRunnable() and (a.model.cfg.ime.overlay orelse true);

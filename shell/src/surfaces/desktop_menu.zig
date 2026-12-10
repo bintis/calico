@@ -13,6 +13,7 @@ const user_cmds = @import("../core/user_cmds.zig");
 const Icon = @import("../ui/ui.zig").Icon;
 const std = @import("std");
 const plugins_mod = @import("../services/plugins.zig");
+const taskmgr = @import("../services/taskmgr.zig");
 
 /// Menu ids of the user commands: id_user + index in the list.
 pub const id_user: u32 = 60;
@@ -22,6 +23,9 @@ pub const id_user: u32 = 60;
 var shown_cmds: user_cmds.List = .{};
 /// True when the open menu is the file icon menu.
 var shown_on_files = false;
+
+/// The entry that opens the task manager.
+pub const id_taskmgr: u32 = 16;
 
 /// Open the menu with the user commands for this menu as a group before
 /// the last group of base.
@@ -321,6 +325,12 @@ pub fn openMenu(d: *Desktop, at: [2]f32, on_icon: bool) void {
                 .label = i18n.t("surfaces.desktop.open_folder"),
                 .icon = .folder,
                 .enabled = d.shared.dir != null,
+            },
+            .{
+                .id = id_taskmgr,
+                .label = i18n.t("surfaces.common.task_manager"),
+                .icon = .cpu,
+                .enabled = taskmgr.available(),
             },
             .{ .kind = .separator },
             .{ .id = 15, .label = i18n.t("surfaces.desktop.edit"), .icon = .sparkle },

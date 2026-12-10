@@ -139,6 +139,13 @@ hl.config({
         non_shader_cm         = 2,
         async_commit          = true,
         new_render_scheduling = true,
+        -- Scan out fullscreen opaque dmabuf clients (Mime games) on the
+        -- primary plane instead of compositing them. Value 1, not 2: not
+        -- every game declares content-type game. Clients that do (Mime
+        -- does) are also recognized by other compositors. Rejected
+        -- arrangements fall back to composition per frame; watch the
+        -- DS_BLOCK_* lines in the Hyprland log when it does not engage.
+        direct_scanout        = 1,
     },
 
     animations = {

@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <!-- Copyright (c) 2026 Calico contributors -->
+  <!-- SPDX-License-Identifier: LicenseRef-Calico -->
+  <!-- Calico cat monitor with usage bars: the icon of the task manager. -->
+  <path fill="#f8e6d9" d="M34 98L41 34Q43 18 57 27L103 58H153L199 27Q213 18 215 34L222 98V190Q222 228 184 228H72Q34 228 34 190Z"/>
+  <path fill="#e78733" d="M34 120V98L41 34Q43 18 57 27L103 58H122C120 92 84 118 34 120Z"/>
+  <path fill="#392f2d" d="M222 120V98L215 34Q213 18 199 27L153 58H146C148 92 178 118 222 120Z"/>
+  <rect x="60" y="90" width="136" height="110" rx="24" fill="#392f2d" stroke="#311001" stroke-width="8"/>
+  <g fill="none" stroke-width="18" stroke-linecap="round">
+    <path stroke="#f8e6d9" d="M88 174V154"/>
+    <path stroke="#e78733" d="M115 174V118"/>
+    <path stroke="#f8e6d9" d="M141 174V138"/>
+    <path stroke="#e0a79e" d="M168 174V126"/>
+  </g>
+  <path fill="none" stroke="#311001" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" d="M34 98L41 34Q43 18 57 27L103 58H153L199 27Q213 18 215 34L222 98V190Q222 228 184 228H72Q34 228 34 190Z"/>
+  <path fill="none" stroke="#311001" stroke-width="8" stroke-linecap="round" d="M34 148L12 142M34 172L12 178M222 148L244 142M222 172L244 178"/>
+</svg>

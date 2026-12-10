@@ -547,6 +547,7 @@ pub const Icons = struct {
 
     /// Draw an input method logo inside `r`, searching XDG themes first and
     /// falling back to tray-icon SVG overrides while recoloring monochrome art.
+    /// Without a logo: a globe for a keyboard layout, else a letter tile.
     pub fn drawIm(
         ic: *Icons,
         overrides: ?*const tray_mod.Overrides,
@@ -559,35 +560,33 @@ pub const Icons = struct {
         mono_ink: [4]f32,
     ) void {
         if (r.w <= 0 or r.h <= 0) return;
-        const is_kbd = std.mem.startsWith(u8, id, "keyboard") or
-            std.mem.eql(u8, icon_name, "input-keyboard");
-        var cands: [4][]const u8 = undefined;
-        var cn: usize = 0;
-        var pref_buf: [96]u8 = undefined;
-        if (icon_name.len > 0) {
-            cands[cn] = icon_name;
-            cn += 1;
-            const pfx = "org.fcitx.Fcitx5.";
-            if (!std.mem.startsWith(u8, icon_name, pfx)) {
-                if (std.fmt.bufPrint(&pref_buf, "{s}{s}", .{ pfx, icon_name })) |s| {
-                    cands[cn] = s;
-                    cn += 1;
-                } else |_| {}
-            }
-            if (std.mem.eql(u8, icon_name, "fcitx-rime")) {
-                cands[cn] = "fcitx_rime_im";
-                cn += 1;
-            }
-        }
-        if (is_kbd and cn < cands.len and !std.mem.eql(u8, icon_name, "input-keyboard")) {
-            cands[cn] = "input-keyboard";
-            cn += 1;
-        }
+        if (ic.drawImLogo(overrides, gpa, ui, icon_name, id, r, mono_ink)) return;
+        if (isKeyboardIm(icon_name, id)) return ui.icon(r, .globe, mono_ink);
+        ic.draw(ui, if (icon_name.len > 0) icon_name else id, r, label);
+    }
+
+    /// Draw the logo as drawIm does, but without its fallback. The decode is
+    /// synchronous, so the first frame has the logo. Return false when no
+    /// file is found or the file does not decode; nothing is drawn then.
+    pub fn drawImLogo(
+        ic: *Icons,
+        overrides: ?*const tray_mod.Overrides,
+        gpa: std.mem.Allocator,
+        ui: *Ui,
+        icon_name: []const u8,
+        id: []const u8,
+        r: Rect,
+        mono_ink: [4]f32,
+    ) bool {
+        if (r.w <= 0 or r.h <= 0) return false;
+        var name_buf: [96]u8 = undefined;
+        var cand_buf: [4][]const u8 = undefined;
+        const cands = imCandidates(&name_buf, &cand_buf, icon_name, id);
         const px: u32 = @max(1, @as(u32, @intFromFloat(@round(@min(r.w, r.h) * ui.scale))));
         var obuf: [512]u8 = undefined;
         var resolved: ?[]const u8 = null;
-        var tag: []const u8 = if (icon_name.len > 0) icon_name else id;
-        for (cands[0..cn]) |cand| {
+        var tag: []const u8 = "";
+        for (cands) |cand| {
             if (ic.resolvePath(cand, px)) |p| {
                 resolved = p;
                 tag = cand;
@@ -595,7 +594,7 @@ pub const Icons = struct {
             }
         }
         if (resolved == null) if (overrides) |ov| {
-            if (ov.lookup(&obuf, cands[0..cn])) |p| {
+            if (ov.lookup(&obuf, cands)) |p| {
                 resolved = p;
                 tag = std.fs.path.stem(p);
             }
@@ -609,9 +608,10 @@ pub const Icons = struct {
                 var tmp: std.heap.ArenaAllocator = .init(gpa);
                 defer tmp.deinit();
                 var loaded = false;
+            ic.decoded = true;
                 const a = tmp.allocator();
                 if (files.joinZ(a, &.{path})) |pz| if (files.read(a, pz, 4 << 20)) |bytes| {
-                    if (images.decode(gpa, bytes, @min(px, 64))) |img| {
+                    if (images.decode(gpa, bytes, @min(px, 96))) |img| {
                         defer img.deinit(gpa);
                         loaded = true;
                         const recol = if (images.needsTrayRecolor(img, theme.is_light))
@@ -634,11 +634,10 @@ pub const Icons = struct {
                 if (ui.canvas.pictureUse(key) != null) {
                     ui.picture(key, r, 0, 1);
                 } else ui.retry = true;
-                return;
+                return true;
             }
         }
-        if (is_kbd) return ui.icon(r, .globe, mono_ink);
-        ic.draw(ui, if (icon_name.len > 0) icon_name else id, r, label);
+        return false;
     }
 
     fn markFailed(ic: *Icons, key: []const u8) void {
@@ -724,8 +723,20 @@ pub const Icons = struct {
                     } else ic.markFailed(jk);
                     if (std.mem.eql(u8, jk, key)) return;
                 } else {
-                    ui.retry = true;
-                    return;
+                    // The canvas of the job can be closed, or it can show other
+                    // icons now. Keep the image and do not wait for that canvas.
+                    const jn = ic.job_name[0..ic.job_name_len];
+                    if (ic.job_img) |img| {
+                        if (jn.len > 0 and ic.cachePut(jn, ic.job_px, img)) ic.job_img = null;
+                    } else ic.markFailed(ic.job_key[0..ic.job_key_len]);
+                    ic.resetJob(false);
+                    if (ic.cacheGet(name, rpx)) |kept| {
+                        ui.canvas.atlas.picture(key, .{
+                            .format = .rgba8, .width = kept.width,
+                            .height = kept.height, .bytes = kept.pixels,
+                        }) catch {};
+                        return;
+                    }
                 }
             }
             if (ic.thread != null) {
@@ -778,6 +789,60 @@ fn onJobReady(ctx: *anyopaque, _: u32) void {
     ic.job_done = true;
     ic.decoded = true;
     if (ic.notify) |cb| if (ic.notify_ctx) |nc| cb(nc);
+}
+
+const fcitx_prefix = "org.fcitx.Fcitx5.";
+
+fn isKeyboardIm(icon_name: []const u8, id: []const u8) bool {
+    return std.mem.startsWith(u8, id, "keyboard") or std.mem.eql(u8, icon_name, "input-keyboard");
+}
+
+/// The icon names to try for an input method, best first. fcitx5 installs its
+/// icons with and without its application prefix, so both names are tried.
+fn imCandidates(
+    name_buf: *[96]u8,
+    out: *[4][]const u8,
+    icon_name: []const u8,
+    id: []const u8,
+) []const []const u8 {
+    var n: usize = 0;
+    if (icon_name.len > 0) {
+        out[n] = icon_name;
+        n += 1;
+        if (std.mem.startsWith(u8, icon_name, fcitx_prefix)) {
+            out[n] = icon_name[fcitx_prefix.len..];
+            n += 1;
+        } else if (std.fmt.bufPrint(name_buf, fcitx_prefix ++ "{s}", .{icon_name})) |s| {
+            out[n] = s;
+            n += 1;
+        } else |_| {}
+        if (std.mem.eql(u8, icon_name, "fcitx-rime")) {
+            out[n] = "fcitx_rime_im";
+            n += 1;
+        }
+    }
+    if (isKeyboardIm(icon_name, id) and !std.mem.eql(u8, icon_name, "input-keyboard")) {
+        out[n] = "input-keyboard";
+        n += 1;
+    }
+    return out[0..n];
+}
+
+test "imCandidates tries both fcitx5 names and the keyboard icon" {
+    var nb: [96]u8 = undefined;
+    var out: [4][]const u8 = undefined;
+    const rime = imCandidates(&nb, &out, "fcitx-rime", "rime");
+    try std.testing.expectEqual(@as(usize, 3), rime.len);
+    try std.testing.expectEqualStrings("fcitx-rime", rime[0]);
+    try std.testing.expectEqualStrings("org.fcitx.Fcitx5.fcitx-rime", rime[1]);
+    try std.testing.expectEqualStrings("fcitx_rime_im", rime[2]);
+    const mozc = imCandidates(&nb, &out, "org.fcitx.Fcitx5.fcitx_mozc", "mozc");
+    try std.testing.expectEqual(@as(usize, 2), mozc.len);
+    try std.testing.expectEqualStrings("fcitx_mozc", mozc[1]);
+    const kbd = imCandidates(&nb, &out, "", "keyboard-us");
+    try std.testing.expectEqual(@as(usize, 1), kbd.len);
+    try std.testing.expectEqualStrings("input-keyboard", kbd[0]);
+    try std.testing.expectEqual(@as(usize, 0), imCandidates(&nb, &out, "", "rime").len);
 }
 
 fn parseInherits(text: []const u8, out: *[8][48]u8, lens: *[8]u8, cnt: *usize) void {

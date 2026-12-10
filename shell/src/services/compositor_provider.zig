@@ -24,17 +24,15 @@ pub fn sync(sh: *@import("../shell.zig").Shell) void {
     sh.comp.changed = true;
     if (sh.bus.connected()) sh.syncImeOverlay();
     if (sh.comp.available and sh.options.exit_after_ms == 0) sh.config.syncHyprLua();
-    if (want != .none and !provisioned) {
-        provisioned = true;
-        // Fresh compositor install (no configuration file at all): write the
-        // canonical Calico keybindings once. An existing configuration of the
-        // user is never touched here; the guide only reads it.
+    if (want != .none and keyscan.startup == .unknown) {
+        // Fresh compositor install (no configuration file, or the stock file
+        // of the compositor): write the Calico keybindings once. A
+        // configuration with own content of the user is never touched here;
+        // the guide only reads it.
         var arena_st: std.heap.ArenaAllocator = .init(sh.gpa);
         defer arena_st.deinit();
         var exe_buf: [std.fs.max_path_bytes]u8 = undefined;
         const exe = @import("../core/proc.zig").selfExe(&exe_buf);
-        _ = keyscan.provisionIfFresh(arena_st.allocator(), want, exe);
+        keyscan.startup = keyscan.provisionIfFresh(arena_st.allocator(), want, exe);
     }
 }
-
-var provisioned: bool = false;

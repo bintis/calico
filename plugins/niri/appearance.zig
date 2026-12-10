@@ -181,6 +181,10 @@ pub fn render(w: *std.Io.Writer, cfg: config.Config) !void {
         \\    match app-id="^calico\\.drop\\."
         \\    open-floating true
         \\}
+        \\window-rule {
+        \\    match app-id="^com\\.calico\\.Taskmgr$"
+        \\    open-floating true
+        \\}
         \\
     );
     const xforms = [_][]const u8{

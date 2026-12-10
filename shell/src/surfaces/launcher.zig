@@ -242,6 +242,7 @@ pub const Launcher = struct {
         if (l.isOpen() and l.output == o) return;
         if (sh.popup.openPage() != .none) sh.popup.close();
         sh.context_menu.close();
+        sh.preview.destroyNow();
         if (sh.desk) |d| d.menu.close();
         l.view = sh.config.current.launcher.view;
         sh.apps.load();

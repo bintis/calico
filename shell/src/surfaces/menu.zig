@@ -37,7 +37,7 @@ pub const Entry = struct {
 
 pub const Select = *const fn (context: *anyopaque, id: u32) void;
 
-const width: f32 = 240;
+pub const width: f32 = 240;
 const row_h: f32 = 30;
 const sep_h: f32 = 9;
 const pad: f32 = 5;
@@ -60,6 +60,9 @@ pub const Menu = struct {
     sub: ?usize = null,
     left: bool = false,
     main: Rect = .{},
+    /// The top of the surface without its shadow, and the height of the output.
+    top: f32 = 0,
+    out_h: f32 = 0,
     focus: ?usize = null,
     sub_focus: ?usize = null,
     closing: bool = false,
@@ -99,6 +102,7 @@ pub const Menu = struct {
         context: *anyopaque,
         select: Select,
     ) void {
+        m.shell.preview.destroyNow();
         m.grab.release();
         if (m.surface) |s| s.destroy();
         m.surface = null;
@@ -113,20 +117,28 @@ pub const Menu = struct {
         m.focus = null;
         m.sub_focus = null;
         const mh = panelHeight(m.entries[0..m.n]);
-        var total_h = mh;
-        for (m.entries[0..m.n], 0..) |e, i| if (e.kind == .submenu) {
-            total_h = @max(total_h, rowTop(m.entries[0..m.n], i) - pad + panelHeight(e.children));
-        };
         const ms = theme.shadow_margin;
         var x = std.math.clamp(at[0], 4, @max(4, out[0] - width - 4));
-        const y = std.math.clamp(at[1], 4, @max(4, out[1] - total_h - 4));
+        const y = std.math.clamp(at[1], 4, @max(4, out[1] - mh - 4));
+        // The surface has room for each submenu. A submenu does not move the menu.
+        m.out_h = out[1];
+        m.top = y;
+        var end = y + mh;
+        for (m.entries[0..m.n], 0..) |e, i| if (e.kind == .submenu) {
+            const h = panelHeight(e.children);
+            const sy = subTop(y, mh, rowTop(m.entries[0..m.n], i) - pad, h, out[1]);
+            m.top = @min(m.top, sy);
+            end = @max(end, sy + h);
+        };
+        const total_h = end - m.top;
         m.left = x + 2 * width + gap > out[0] - 4;
         if (m.left and x - width - gap < 4) {
             m.left = false;
             x = @max(4, out[0] - 2 * width - gap - 4);
         }
         const surface_x = if (m.left) x - width - gap else x;
-        m.main = .{ .x = ms + (if (m.left) width + gap else 0), .y = ms, .w = width, .h = mh };
+        const main_x = ms + (if (m.left) width + gap else 0);
+        m.main = .{ .x = main_x, .y = ms + y - m.top, .w = width, .h = mh };
         const native = surface_mod.hasNativeFocusGrab(m.shell);
         const cfg: surface_mod.Config = .{
             .namespace = namespace,
@@ -135,7 +147,7 @@ pub const Menu = struct {
             .width = @intFromFloat(2 * width + gap + 2 * ms),
             .height = @intFromFloat(@ceil(total_h + 2 * ms)),
             .exclusive = -1,
-            .margin = .{ @intFromFloat(y - ms), 0, 0, @intFromFloat(surface_x - ms) },
+            .margin = .{ @intFromFloat(m.top - ms), 0, 0, @intFromFloat(surface_x - ms) },
             .keyboard = if (native) .on_demand else .exclusive,
         };
         const s = Surface.create(m.shell, output, cfg, .{ .context = m, .build = build, .event = event }) catch return;
@@ -182,9 +194,13 @@ pub const Menu = struct {
 
     fn subRect(m: *const Menu, i: usize) Rect {
         const e = m.entries[i];
-        const top = m.main.y + rowTop(m.entries[0..m.n], i) - pad;
+        const h = panelHeight(e.children);
+        const ms = theme.shadow_margin;
+        const y = m.main.y - ms + m.top;
+        const row = rowTop(m.entries[0..m.n], i) - pad;
+        const top = subTop(y, m.main.h, row, h, m.out_h) - m.top + ms;
         const x = if (m.left) m.main.x - gap - width else m.main.x + width + gap;
-        return .{ .x = x, .y = top, .w = width, .h = panelHeight(e.children) };
+        return .{ .x = x, .y = top, .w = width, .h = h };
     }
 
     fn syncInput(m: *Menu) void {
@@ -218,10 +234,18 @@ fn entryHeight(e: Entry) f32 {
     return if (e.kind == .separator) sep_h else row_h;
 }
 
-fn panelHeight(list: []const Entry) f32 {
+pub fn panelHeight(list: []const Entry) f32 {
     var h: f32 = 2 * pad;
     for (list) |e| h += entryHeight(e);
     return h;
+}
+
+/// The top of a submenu of height `h` on the output. It is at its row (`row`
+/// from the top `y` of the menu). With too little room below, the submenu and
+/// the menu end at the same line.
+fn subTop(y: f32, menu_h: f32, row: f32, h: f32, out_h: f32) f32 {
+    if (y + row + h <= out_h - 4) return y + row;
+    return std.math.clamp(y + menu_h - h, 4, @max(4, out_h - h - 4));
 }
 
 /// Top of row i inside its panel.
@@ -369,4 +393,11 @@ test "menu geometry" {
     try std.testing.expectEqual(pad + row_h + sep_h, rowTop(&list, 2));
     try std.testing.expectEqual(@as(?usize, 2), step(&list, 0, 1));
     try std.testing.expectEqual(@as(?usize, 0), step(&list, 2, 1));
+}
+
+test "a submenu near the screen edge moves up and the menu stays" {
+    const eq = std.testing.expectEqual;
+    try eq(@as(f32, 240), subTop(100, 200, 140, 250, 1080));
+    try eq(@as(f32, 740), subTop(790, 200, 140, 250, 1080));
+    try eq(@as(f32, 4), subTop(10, 200, 140, 250, 300));
 }

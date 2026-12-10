@@ -1,0 +1,17 @@
+[Desktop Entry]
+# Copyright (c) 2026 Calico contributors
+# SPDX-License-Identifier: LicenseRef-Calico
+Type=Application
+Name=Task Manager
+Name[zh]=任务管理器
+Name[zh_CN]=任务管理器
+Comment=Processes, performance and services
+Comment[zh]=进程、性能和服务
+Comment[zh_CN]=进程、性能和服务
+Exec=calico-taskmgr
+Icon=calico-taskmgr
+Terminal=false
+Categories=System;Monitor;
+Keywords=Calico;Task;Process;Monitor;CPU;Memory;任务;进程;性能;内存;
+StartupWMClass=com.calico.Taskmgr
+StartupNotify=false

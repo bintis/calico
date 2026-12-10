@@ -89,6 +89,10 @@ pub const Plugin = struct {
     /// Compositor contribution: the plugin.toml key "compositor.driver".
     driver: api.DriverId = .none,
     zone: config.BarZone = .right,
+    /// The default zone of an earlier release (see applyState).
+    zone_was: ?config.BarZone = null,
+    /// The format of the state file. 0: an earlier release wrote the file.
+    state_version: u8 = 0,
     enabled: bool = true,
     interval_ms: u32 = 5000,
     icon: Text(32) = .{},
@@ -136,7 +140,13 @@ pub const Plugin = struct {
     running: bool = false,
 
     pub fn isApplet(p: *const Plugin) bool {
-        return p.enabled and (p.kind == .applet or p.kind == .both) and p.zone != .off;
+        return p.hasSlot() and p.zone != .off;
+    }
+
+    /// True when a custom bar layout can show the plugin. The slot is the
+    /// choice of the user there, so the zone has no effect.
+    pub fn hasSlot(p: *const Plugin) bool {
+        return p.enabled and (p.kind == .applet or p.kind == .both);
     }
 
     pub fn isWidget(p: *const Plugin) bool {
@@ -549,7 +559,7 @@ fn scanDir(
         const at = slotFor(out[0..count.*], p.driver, api.detect(proc.env)) orelse continue;
         var sb: [512]u8 = undefined;
         if (statePath(&sb, id)) |sp| {
-            if (files.read(tmp.allocator(), sp, 16 << 10)) |state| parseManifest(&p, state);
+            if (files.read(tmp.allocator(), sp, 16 << 10)) |state| applyState(&p, state);
         }
         out[at] = p;
         count.* = at + 1;
@@ -614,6 +624,9 @@ pub fn parseManifest(p: *Plugin, text: []const u8) void {
         if (eql(u8, k, "compositor.driver"))
             p.driver = std.meta.stringToEnum(api.DriverId, v) orelse p.driver;
         if (eql(u8, k, "zone")) p.zone = std.meta.stringToEnum(config.BarZone, v) orelse p.zone;
+        if (eql(u8, k, "zone_was")) p.zone_was = std.meta.stringToEnum(config.BarZone, v);
+        if (eql(u8, k, "state_version"))
+            p.state_version = std.fmt.parseInt(u8, v, 10) catch 0;
         if (eql(u8, k, "enabled")) p.enabled = !eql(u8, v, "false");
         if (eql(u8, k, "icon_only")) p.icon_only = eql(u8, v, "true");
         if (eql(u8, k, "interval_ms"))
@@ -633,6 +646,37 @@ fn statePath(buf: []u8, id: []const u8) ?[:0]const u8 {
     return std.fmt.bufPrintSentinel(buf, "{s}/{s}.toml", .{ dir, id }, 0) catch null;
 }
 
+/// Put the saved state of the user over the manifest. Each save writes all
+/// keys, so a file of an earlier release can hold a zone that was only the
+/// default. Such a zone (`zone_was`) does not replace the new default.
+fn applyState(p: *Plugin, state: []const u8) void {
+    const default = p.zone;
+    p.state_version = 0;
+    parseManifest(p, state);
+    if (p.state_version == 0 and p.zone_was == p.zone) p.zone = default;
+}
+
+test "a saved default zone of an earlier release does not replace the new default" {
+    const manifest = "kind = \"applet\"\nzone = \"off\"\nzone_was = \"right\"\n";
+    const old = "enabled = true\nzone = \"right\"\n";
+    var p: Plugin = .{};
+    parseManifest(&p, manifest);
+    try std.testing.expect(p.hasSlot() and !p.isApplet());
+    applyState(&p, old);
+    try std.testing.expectEqual(config.BarZone.off, p.zone);
+    // The user selected a different zone.
+    applyState(&p, "zone = \"left\"\n");
+    try std.testing.expectEqual(config.BarZone.left, p.zone);
+    // The user turned the icon on in this release.
+    p.zone = .off;
+    applyState(&p, "state_version = 1\n" ++ old);
+    try std.testing.expect(p.isApplet() and p.zone == .right);
+    // A plugin that did not change its default keeps the saved zone.
+    var q: Plugin = .{ .zone = .off };
+    applyState(&q, old);
+    try std.testing.expectEqual(config.BarZone.right, q.zone);
+}
+
 /// True when the plugin directory is writable (not a package in the store).
 fn isWritable(p: *const Plugin) bool {
     var db: [400]u8 = undefined;
@@ -648,6 +692,7 @@ fn saveState(p: *const Plugin) bool {
     const path = statePath(&sb, p.id.slice()) orelse return false;
     var buf: [4096]u8 = undefined;
     var w: std.Io.Writer = .fixed(&buf);
+    w.writeAll("state_version = 1\n") catch return false;
     w.print("enabled = {}\nzone = \"{s}\"\nx = {d}\ny = {d}\nw = {d}\nh = {d}\n", .{
         p.enabled, @tagName(p.zone), p.x, p.y, p.w, p.h,
     }) catch return false;
@@ -694,6 +739,7 @@ pub fn saveManifest(p: *const Plugin) bool {
     }
     if (p.driver != .none) w.print("compositor.driver = \"{t}\"\n", .{p.driver}) catch return false;
     if (p.icon_only) w.writeAll("icon_only = true\n") catch return false;
+    if (p.zone_was) |z| w.print("zone_was = \"{t}\"\n", .{z}) catch return false;
     inline for (.{ "class", "name", "id" }) |name| {
         const t = &@field(p.workspace, name);
         if (t.len > 0) w.print("workspace." ++ name ++ " = \"{s}\"\n", .{t.slice()}) catch

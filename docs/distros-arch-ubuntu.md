@@ -30,9 +30,9 @@ sudo systemctl enable --now NetworkManager
 sudo pacman -S --needed fcitx5 fcitx5-rime fcitx5-chinese-addons
 ```
 
-*(Prefer **niri** instead of Hyprland? Swap `hyprland xdg-desktop-portal-hyprland` for `niri xdg-desktop-portal-wlr` and see the niri config snippet in the Ubuntu section below.)*
+*(Prefer **niri** instead of Hyprland? Swap `hyprland xdg-desktop-portal-hyprland` for `niri xdg-desktop-portal-gnome xwayland-satellite` and see the niri config snippet in the Ubuntu section below. The Arch `niri` package ships `/usr/share/xdg-desktop-portal/niri-portals.conf` with `default=gnome;gtk;`, so niri uses the GNOME portal for screencast, not `xdg-desktop-portal-wlr`. `xwayland-satellite` runs X11 apps.)*
 
-### Step 2: Install `calico-shell` (+ Optional `fcitx5-calico-grid`)
+### Step 2: Install `calico-shell` (+ Optional IME Addons)
 
 Download `calico-shell-*-x86_64.pkg.tar.zst` from [GitHub Releases](https://github.com/bintis/calico/releases):
 
@@ -41,7 +41,23 @@ cd ~/Downloads
 sudo pacman -U ./calico-shell-*-x86_64.pkg.tar.zst
 ```
 
-*(Optional)* Build `fcitx5-calico-grid` for `Tab`-expanded 3×3 / 5×9 candidate grids:
+*(Optional)* Install `calico-fcitx5-grid` for `Tab`-expanded 3×3 / 5×9 candidate grids. Download `calico-fcitx5-grid-*-x86_64.pkg.tar.zst` from the same release:
+
+```bash
+sudo pacman -U ./calico-fcitx5-grid-*-x86_64.pkg.tar.zst
+```
+
+The package installs `/usr/lib/fcitx5/libcalicogrid.so` and `/usr/share/fcitx5/addon/calicogrid.conf`. Restart Fcitx5 (`fcitx5 -r -d`) after you install it. The Fcitx5 log then shows `Loaded addon calicogrid`.
+
+*(Optional)* Install `calico-hypr-ime-cursor` to put the candidate bar at the text caret for native `text-input-v3` apps on stock Hyprland. Without it, the bar opens at the bottom-left corner of the active window:
+
+```bash
+sudo pacman -U ./calico-hypr-ime-cursor-*-x86_64.pkg.tar.zst
+```
+
+The package installs `/usr/lib/libhypr-ime-cursor.so`. The Calico-generated `~/.config/calico-shell/hyprland.lua` (included in Step 5) loads it automatically when Hyprland does not have the IME cursor patch. The v0.1.0 package is built against Arch `hyprland 0.57.2-4`. The plugin stops with `hypr-ime-cursor ABI mismatch` on a different Hyprland build, so use a matching package after a Hyprland update.
+
+To build the grid addon from source instead:
 
 ```bash
 sudo pacman -S --needed cmake ninja extra-cmake-modules base-devel fcitx5
@@ -201,7 +217,7 @@ pcall(dofile, cfgDir .. "/binds.lua")
 pcall(dofile, cfgDir .. "/window-rules.lua")
 ```
 
-> **Note**: `hl.config` **silently ignores** misspelled keys; there is no error. When a setting does not apply, compare the spelling with the stock example `/usr/share/hypr/hyprland.lua`.
+> **Note**: Hyprland reports each misspelled or unknown key as `unknown config key '…'`, with the file and line. Run `Hyprland --verify-config` before you log in to list these errors. Compare the spelling with the stock example `/usr/share/hypr/hyprland.lua`.
 
 ### Step 6: Clean Starter `~/.config/calico-shell/shell.toml`
 
@@ -220,17 +236,15 @@ glass_tint = 70
 wallpaper_colors = true
 
 [bar]
-position = "top"
-style = "pill"
+# Islands: weather at the left, the Dock at the center, status at the right.
+# "beside_dock = false" gives the floating islands at the bar edge.
 islands = true
-island_look = "separate"
-capsule_mode = "smart"
-height = 32
 
 [dock]
+# The Dock shows the application with the focus, or the song that plays.
+# With these islands the Dock stays in view. Set autohide to change this.
 enabled = true
 style = "glass"
-autohide = "auto"
 
 [switcher]
 style = "niri"
@@ -268,12 +282,33 @@ cd ~/Downloads
 sudo apt install ./calico-shell_*_amd64.deb
 ```
 
+*(Optional)* For `Tab`-expanded candidate grids, also install `calico-fcitx5-grid_*_amd64.deb` from the same release:
+
+```bash
+sudo apt install ./calico-fcitx5-grid_*_amd64.deb
+```
+
+The package installs `/usr/lib/x86_64-linux-gnu/fcitx5/libcalicogrid.so` and needs Fcitx5 5.1.19 or later (the Ubuntu 26.04 version). Restart Fcitx5 after you install it.
+
 Verify Vulkan works inside a graphical session with `vulkaninfo --summary`.
 
 ### Step 2: Wayland Compositor Options on Stable Ubuntu
 
-- **Option A (Recommended on Ubuntu): `niri` or `cosmic-comp`**
-  Example `~/.config/niri/config.kdl`:
+**Important (verified on Ubuntu 26.04 LTS)**: The stock Ubuntu 26.04 `apt` repositories do **not** carry `niri` or `cosmic-comp` at all, and they carry only **Hyprland 0.53**, which is too old for `calico-shell` (the driver needs Hyprland 0.57+). You cannot `apt install` a supported compositor on Ubuntu 26.04. Pick one of the two working paths below.
+
+- **Option A (Recommended on Ubuntu): `niri` from the niri official PPA**
+
+  The niri upstream documents the `duxlabs/dux-repo` PPA for Ubuntu 25.10 and newer (it publishes niri 26.04 for resolute):
+
+  ```bash
+  sudo add-apt-repository ppa:duxlabs/dux-repo
+  sudo apt update
+  sudo apt install -y niri xwayland-satellite xdg-desktop-portal-gnome
+  ```
+
+  Log out, choose **niri** in the display manager session list, and log back in. On a fresh niri install, the first run of `calico-shell` writes the canonical `~/.config/niri/config.kdl` automatically (the upstream default `spawn-at-startup "waybar"` line is replaced; install nothing extra). If you already have your own `config.kdl`, `calico-shell` only reads and analyzes it, and the onboarding guide shows the real binding and the conflicts of each key. It never modifies your file. If you want the canonical keys, click "Write recommended keys" in the guide. The write first backs the file up as `config.kdl.calico-backup`.
+
+  For reference, the canonical keys in `~/.config/niri/config.kdl` look like this:
 
   ```kdl
   spawn-at-startup "fcitx5" "-d"
@@ -307,7 +342,18 @@ Verify Vulkan works inside a graphical session with `vulkaninfo --summary`.
   `include` needs niri 25.11 or newer, `optional=true` needs niri 26.04 or newer.
 
 - **Option B (Hyprland on Ubuntu)**:
-  Ubuntu stock `apt` repos do not carry Hyprland 0.57+. Either install a current Hyprland PPA / build from source and reuse the Arch `hyprland.lua` above (replacing `/usr/lib/polkit-gnome/...` with `/usr/libexec/polkit-gnome-authentication-agent-1`), or install standalone Nix and run `nix run github:bintis/calico#hyprland-calico`.
+  Ubuntu stock `apt` repos carry only Hyprland 0.53, and upstream Hyprland publishes source archives only. For the full Hyprland 0.57+ experience on Ubuntu, either build Hyprland 0.57+ from source yourself and reuse the Arch `hyprland.lua` above, or install the standalone Nix package manager (it does not touch the Ubuntu system) and use the flake packages of this repository:
+
+  ```bash
+  # one-time: install Nix (https://nixos.org/download/) and enable flakes, then:
+  nix profile add github:bintis/calico#hyprland-calico
+  ```
+
+  `hyprland-calico` is Hyprland 0.57 built with the Calico patch set. Start it from a TTY or point your display manager at `~/.nix-profile/bin/Hyprland`.
+
+  Either way, two details differ from Arch:
+  - The polkit authentication agent on Ubuntu comes from the `policykit-1-gnome` package and lives at `/usr/lib/policykit-1-gnome/polkit-gnome-authentication-agent-1` (not `/usr/lib/polkit-gnome/...` and not `/usr/libexec/...`).
+  - Replace the terminal example `kitty` with the terminal you actually installed (`gnome-terminal`, `kitty`, or `foot` are all in the Ubuntu repos).
 
 ### Step 3: Set Fcitx5 as Default on Ubuntu
 

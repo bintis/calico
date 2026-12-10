@@ -130,7 +130,7 @@ pub const WsHover = struct {
         const sh = wh.shell;
         wh.hide_timer.cancel();
         if (wh.ws_id != 0) wh.destroyNow();
-        if (class.len == 0 or app_rect.w <= 0) {
+        if (class.len == 0 or app_rect.w <= 0 or !sh.config.current.bar.hover_hud) {
             wh.close();
             return;
         }
@@ -176,7 +176,7 @@ pub const WsHover = struct {
         wh.hide_timer.cancel();
         const busy = sh.popup.openPage() != .none or sh.context_menu.isOpen() or
             sh.launcher.isOpen();
-        if (item.w <= 0 or busy) {
+        if (item.w <= 0 or busy or !sh.config.current.bar.hover_hud) {
             wh.close();
             return;
         }

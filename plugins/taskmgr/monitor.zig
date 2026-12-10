@@ -11,9 +11,12 @@ const linux = std.os.linux;
 const c = @import("c");
 const files = shell.files;
 const stats = shell.stats;
+const windows = @import("windows.zig");
+const bulk_mod = @import("bulk.zig");
 const sysmon = shell.sysmon;
 
 pub const max_procs = 1024;
+pub const max_name = 48;
 pub const ticks_per_sec: u64 = 100;
 
 pub const ProcState = enum(u8) {
@@ -50,8 +53,10 @@ pub const Proc = struct {
     ppid: u32 = 0,
     uid: u32 = 0,
     state: ProcState = .other,
-    name: [32]u8 = @splat(0),
+    name: [max_name]u8 = @splat(0),
     name_len: u8 = 0,
+    /// A thread of the kernel: it has no memory and no program file.
+    kernel: bool = false,
     cpu_pct: f32 = 0,
     ticks: u64 = 0,
     mem_kib: u64 = 0,
@@ -70,6 +75,76 @@ pub const Proc = struct {
         return p.name[0..p.name_len];
     }
 };
+
+// ---- cpu detail: user and kernel time of the cpu lines ------------------------
+
+/// The split of one cpu line of /proc/stat: the busy total (user,
+/// kernel and the rest) plus the user (user + nice) and kernel (system) parts,
+/// for the kernel-time overlay of the performance graph.
+pub const CpuDetail = struct {
+    busy: u64 = 0,
+    total: u64 = 0,
+    user: u64 = 0,
+    system: u64 = 0,
+};
+
+pub fn parseCpuDetail(stat: []const u8) ?CpuDetail {
+    var lines = std.mem.splitScalar(u8, stat, '\n');
+    const line = lines.first();
+    var fields = std.mem.tokenizeScalar(u8, line, ' ');
+    const name = fields.next() orelse return null;
+    if (!std.mem.eql(u8, name, "cpu")) return null;
+    return parseDetailFields(&fields);
+}
+
+fn parseDetailFields(fields: *std.mem.TokenIterator(u8, .scalar)) ?CpuDetail {
+    var out: CpuDetail = .{};
+    var index: usize = 0;
+    while (fields.next()) |field| : (index += 1) {
+        if (index == 8) break;
+        const value = std.fmt.parseInt(u64, field, 10) catch return null;
+        out.total += value;
+        if (index != 3 and index != 4) out.busy += value;
+        if (index == 0 or index == 1) out.user += value;
+        if (index == 2) out.system += value;
+    }
+    if (index < 4) return null;
+    return out;
+}
+
+/// The lines of the logical processors ("cpu0", "cpu1", ...).
+pub const CoreDetail = struct {
+    cores: [stats.max_cores]CpuDetail = @splat(.{}),
+    n: u8 = 0,
+
+    pub fn parse(stat: []const u8) CoreDetail {
+        var out: CoreDetail = .{};
+        var lines = std.mem.splitScalar(u8, stat, '\n');
+        while (lines.next()) |line| {
+            if (out.n >= stats.max_cores) break;
+            if (!std.mem.startsWith(u8, line, "cpu")) continue;
+            if (line.len < 4 or !std.ascii.isDigit(line[3])) continue;
+            var fields = std.mem.tokenizeScalar(u8, line, ' ');
+            _ = fields.next();
+            out.cores[out.n] = parseDetailFields(&fields) orelse continue;
+            out.n += 1;
+        }
+        return out;
+    }
+};
+
+/// The delta percents between two detail snapshots: the total busy time
+/// and the kernel-only part of it, each 0..100.
+pub fn cpuDetailPercents(before: CpuDetail, after: CpuDetail) struct { total: f32, system: f32 } {
+    if (after.total <= before.total) return .{ .total = 0, .system = 0 };
+    const dt: f32 = @floatFromInt(after.total - before.total);
+    const busy: f32 = @floatFromInt(after.busy -| before.busy);
+    const sys: f32 = @floatFromInt(after.system -| before.system);
+    return .{
+        .total = std.math.clamp(busy / dt * 100, 0, 100),
+        .system = std.math.clamp(sys / dt * 100, 0, 100),
+    };
+}
 
 /// The full /proc/<pid>/stat record: state, parent, ticks, memory, threads,
 /// priority and start time in one parse (extends stats.parseProcStat).
@@ -192,13 +267,36 @@ const PidKey = struct {
 };
 
 /// Previous counters of one pid, keyed by pid and start time so a reused pid
-/// is not read as a delta of its predecessor.
+/// is not read as a delta of its predecessor. The values that do not change
+/// (owner, full name) stay here, so a later sample does not read them again.
 const Prev = struct {
     key: PidKey = .{ .pid = 0, .start_ticks = 0 },
     ticks: u64 = 0,
-    io_bytes: u64 = 0,
+    io: ProcIo = .{},
+    io_denied: bool = false,
+    uid: u32 = 0,
+    comm: u64 = 0,
+    name: [max_name]u8 = undefined,
+    name_len: u8 = 0,
+    /// The last DRM scan of the process: its time, counters and result.
+    gfx_at: u64 = 0,
     gfx_ns: u64 = 0,
+    vram_kib: u64 = 0,
+    gpu_pct: f32 = 0,
 };
+
+/// Which processes the DRM scan reads. It opens every file of a process, so
+/// most scans read only the processes that used the GPU before.
+pub const GpuScan = enum { none, known, all };
+
+/// The name of a process. The kernel cuts it at 15 bytes: the first word of
+/// the command line has the full name when it starts with the same bytes.
+pub fn fullName(comm: []const u8, arg0: []const u8) []const u8 {
+    const base = std.fs.path.basename(arg0);
+    const cutoff = comm.len >= 15 and std.mem.startsWith(u8, base, comm);
+    const wrapped = comm.len > 1 and comm[0] == '.' and base.len > 0;
+    return stats.cleanProcName(if (cutoff or wrapped) base else comm);
+}
 
 pub const GpuInfo = struct {
     card: [16]u8 = @splat(0),
@@ -226,7 +324,12 @@ pub const GpuInfo = struct {
 /// One full observation of the machine. The view renders this struct.
 pub const Sample = struct {
     cpu_pct: f32 = 0,
+    /// The kernel-time part of cpu_pct (the system columns of /proc/stat),
+    /// for the overlay of the performance graph.
+    cpu_sys_pct: f32 = 0,
     core_pct: [stats.max_cores]f32 = @splat(0),
+    /// The kernel-time part of core_pct.
+    core_sys_pct: [stats.max_cores]f32 = @splat(0),
     core_n: u8 = 0,
     mem: stats.Memory = .{},
     cpu_temp: ?f32 = null,
@@ -242,15 +345,39 @@ pub const Sample = struct {
     root: ?stats.MountStat = null,
     gpu: GpuInfo = .{},
     boot_epoch: u64 = 0,
-    procs: [max_procs]Proc = @splat(.{}),
+    /// Only procs[0..proc_n] has values.
+    procs: [max_procs]Proc = undefined,
     proc_n: usize = 0,
     proc_total: usize = 0,
+    has_procs: bool = false,
+    /// The processes that own a window.
+    wins: windows.List = .{},
     thread_total: u64 = 0,
     overflow: bool = false,
     at_ns: u64 = 0,
+    /// The command line and executable of the process the view selected
+    /// (the inspector), read here on the scan thread.
+    sel_pid: u32 = 0,
+    sel_cmdline: [512]u8 = @splat(0),
+    sel_cmdline_len: u16 = 0,
+    sel_exe: [256]u8 = @splat(0),
+    sel_exe_len: u16 = 0,
+
+    pub const bulk = [_][]const u8{"procs"};
+
+    pub fn copyFrom(s: *Sample, in: *const Sample) void {
+        bulk_mod.copyRest(Sample, s, in);
+        bulk_mod.copy(Proc, s.procs[0..in.proc_n], in.procs[0..in.proc_n]);
+    }
 
     pub fn cpuModelSlice(s: *const Sample) []const u8 {
         return s.cpu_model[0..s.cpu_model_len];
+    }
+    pub fn selCmdlineSlice(s: *const Sample) []const u8 {
+        return s.sel_cmdline[0..s.sel_cmdline_len];
+    }
+    pub fn selExeSlice(s: *const Sample) []const u8 {
+        return s.sel_exe[0..s.sel_exe_len];
     }
     pub fn loadAvgSlice(s: *const Sample) []const u8 {
         return s.load_avg[0..s.load_avg_len];
@@ -260,11 +387,15 @@ pub const Sample = struct {
 pub const Monitor = struct {
     users: UserNames = .{},
     cpu_prev: ?stats.Cpu = null,
-    cores_prev: ?stats.CoreCpu = null,
+    cpu_detail_prev: ?CpuDetail = null,
+    cores_prev: ?CoreDetail = null,
     net_prev: ?stats.NetTotals = null,
     disk_prev: ?stats.DiskTotals = null,
-    prev: [max_procs]Prev = @splat(.{}),
+    /// Two lists in the order of the pids: the last scan and the new one.
+    prev: [2][max_procs]Prev = undefined,
+    prev_at: u1 = 0,
     prev_n: usize = 0,
+    scan_ns: u64 = 0,
     prev_total_cpu: u64 = 0,
     prev_total_scan: u64 = 0,
     prev_ns: u64 = 0,
@@ -276,6 +407,8 @@ pub const Monitor = struct {
     gpu_label_len: u8 = 0,
     cpu_temp_path: [96]u8 = @splat(0),
     cpu_temp_len: u8 = 0,
+
+    pub const bulk = [_][]const u8{"prev"};
 
     pub fn init(m: *Monitor) void {
         m.users.load();
@@ -309,10 +442,23 @@ pub const Monitor = struct {
         }
     }
 
-    /// Take one full sample. `want_gpu_procs` scans /proc/<pid>/fd of every
-    /// process for DRM usage (costly; the app does it on alternating ticks).
-    pub fn sample(m: *Monitor, out: *Sample, now_ns: u64, want_gpu_procs: bool) void {
-        out.* = .{ .at_ns = now_ns, .boot_epoch = m.boot_epoch };
+    /// Take one full sample.
+    pub fn sample(m: *Monitor, out: *Sample, now_ns: u64, gpu: GpuScan) void {
+        m.totals(out, now_ns);
+        m.scanProcs(out, now_ns, gpu);
+        out.has_procs = true;
+        scanSelected(out);
+    }
+
+    /// Read the totals of the machine only. This is a few small files, so the
+    /// graphs stay complete while nobody sees the window.
+    pub fn totals(m: *Monitor, out: *Sample, now_ns: u64) void {
+        // sel_pid is a request of the caller (the inspector), keep it.
+        const sel_pid = out.sel_pid;
+        bulk_mod.reset(Sample, out);
+        out.at_ns = now_ns;
+        out.boot_epoch = m.boot_epoch;
+        out.sel_pid = sel_pid;
         var stat_buf: [4096]u8 = undefined;
         const stat_text = files.readStack("/proc/stat", &stat_buf) orelse "";
         var mem_buf: [4096]u8 = undefined;
@@ -323,12 +469,20 @@ pub const Monitor = struct {
             m.cpu_prev = now_cpu;
             m.prev_total_cpu = now_cpu.total;
         }
-        const cores_now = stats.CoreCpu.parse(stat_text);
+        if (parseCpuDetail(stat_text)) |detail| {
+            if (m.cpu_detail_prev) |prev| {
+                out.cpu_sys_pct = cpuDetailPercents(prev, detail).system;
+            }
+            m.cpu_detail_prev = detail;
+        }
+        const cores_now = CoreDetail.parse(stat_text);
         if (m.cores_prev) |prev| {
-            var buf: [stats.max_cores]f32 = undefined;
-            const got = stats.CoreCpu.percents(prev, cores_now, &buf);
-            out.core_n = @intCast(got.len);
-            for (got, 0..) |v, i| out.core_pct[i] = v;
+            out.core_n = @min(prev.n, cores_now.n);
+            for (0..out.core_n) |i| {
+                const v = cpuDetailPercents(prev.cores[i], cores_now.cores[i]);
+                out.core_pct[i] = v.total;
+                out.core_sys_pct[i] = v.system;
+            }
         }
         m.cores_prev = cores_now;
         if (stats.Memory.parse(mem_text)) |mem| out.mem = mem;
@@ -394,139 +548,188 @@ pub const Monitor = struct {
             out.gpu.label_len = m.gpu_label_len;
         }
 
-        m.scanProcs(out, now_ns, want_gpu_procs, dt_s, dt_ns);
         m.prev_ns = now_ns;
         m.tick += 1;
+    }
+
+    /// Read /proc/<pid>/cmdline and /proc/<pid>/exe of the process the view
+    /// selected (the pid is in out.sel_pid, copied from the atomic request).
+    /// The command line arrives NUL-separated; the display joins it with
+    /// spaces.
+    fn scanSelected(out: *Sample) void {
+        if (out.sel_pid == 0) return;
+        var alive = false;
+        for (out.procs[0..out.proc_n]) |*p| {
+            if (p.pid == out.sel_pid) {
+                alive = true;
+                break;
+            }
+        }
+        if (!alive) return;
+        var pbuf: [64]u8 = undefined;
+        if (std.fmt.bufPrintSentinel(&pbuf, "/proc/{d}/cmdline", .{out.sel_pid}, 0)) |cp| {
+            var cbuf: [512]u8 = undefined;
+            if (files.readStack(cp, &cbuf)) |raw| {
+                var n: usize = 0;
+                for (raw, 0..) |ch, i| {
+                    if (n >= out.sel_cmdline.len - 1) break;
+                    // Join the NUL-separated argv with spaces, trim the end.
+                    out.sel_cmdline[n] = if (ch == 0) ' ' else ch;
+                    n += 1;
+                    _ = i;
+                }
+                while (n > 0 and out.sel_cmdline[n - 1] == ' ') n -= 1;
+                out.sel_cmdline_len = @intCast(n);
+            }
+        } else |_| {}
+        if (std.fmt.bufPrintSentinel(&pbuf, "/proc/{d}/exe", .{out.sel_pid}, 0)) |ep| {
+            var lbuf: [256]u8 = undefined;
+            const rc = linux.readlink(ep, &lbuf, lbuf.len);
+            if (linux.errno(rc) == .SUCCESS) {
+                const n: usize = @intCast(rc);
+                const m = @min(n, out.sel_exe.len);
+                for (lbuf[0..m], 0..) |ch, i| out.sel_exe[i] = ch;
+                out.sel_exe_len = @intCast(m);
+            }
+        } else |_| {}
     }
 
     fn gpuCardName(m: *const Monitor) []const u8 {
         return m.gpu_card[0..m.gpu_card_len];
     }
 
-    fn scanProcs(m: *Monitor, out: *Sample, now_ns: u64, want_gpu: bool,
-        dt_s: f64, dt_ns: u64) void
-    {
+    /// Read every process. /proc lists the pids in order, so the last scan
+    /// and this one advance together and no process needs a search.
+    fn scanProcs(m: *Monitor, out: *Sample, now_ns: u64, gpu: GpuScan) void {
         const dir = c.opendir("/proc") orelse return;
         defer _ = c.closedir(dir);
         const page_kib: u64 = @max(1, std.heap.pageSize() / 1024);
-        const total_ticks = m.prev_total_cpu;
-        var dtotal: u64 = 0;
-        // The total-CPU delta comes from the previous scan bookkeeping: use
-        // the delta of the cpu aggregate stored in prev_total_scan.
-        if (m.prev_total_scan > 0 and total_ticks > m.prev_total_scan) {
-            dtotal = total_ticks - m.prev_total_scan;
-        }
-        defer m.prev_total_scan = total_ticks;
-
-        var next_prev: [max_procs]Prev = @splat(.{});
+        const dtotal = if (m.prev_total_scan > 0) m.prev_total_cpu -| m.prev_total_scan else 0;
+        m.prev_total_scan = m.prev_total_cpu;
+        const dt_ns = if (m.scan_ns > 0) now_ns -| m.scan_ns else 0;
+        m.scan_ns = now_ns;
+        const old = m.prev[m.prev_at][0..m.prev_n];
+        const next = &m.prev[m.prev_at ^ 1];
         var next_n: usize = 0;
+        var at: usize = 0;
+
         var pbuf: [64]u8 = undefined;
         var sbuf: [512]u8 = undefined;
-        var iobuf: [256]u8 = undefined;
-        var cmdbuf: [192]u8 = undefined;
-
         while (c.readdir(dir)) |ent| {
             const ep: *const c.struct_dirent = @ptrCast(ent);
             const dname = std.mem.sliceTo(@as([*:0]const u8, @ptrCast(&ep.d_name)), 0);
             if (dname.len == 0 or !std.ascii.isDigit(dname[0])) continue;
             const pid = std.fmt.parseInt(u32, dname, 10) catch continue;
             out.proc_total += 1;
-            const path = std.fmt.bufPrintSentinel(
-                &pbuf, "/proc/{d}/stat", .{pid}, 0,
-            ) catch continue;
+            const path = std.fmt.bufPrintSentinel(&pbuf, "/proc/{d}/stat", .{pid}, 0) catch
+                continue;
             const text = files.readStack(path, &sbuf) orelse continue;
             const ps = parseProcStatFull(text) orelse continue;
-
-            const key: PidKey = .{ .pid = pid, .start_ticks = ps.start_ticks };
-            var prev_opt: ?Prev = null;
-            for (m.prev[0..m.prev_n]) |e| {
-                if (e.key.pid == key.pid and e.key.start_ticks == key.start_ticks) {
-                    prev_opt = e;
-                    break;
-                }
-            }
-
-            var io: ProcIo = .{};
-            if (std.fmt.bufPrintSentinel(&pbuf, "/proc/{d}/io", .{pid}, 0)) |ip| {
-                if (files.readStack(ip, &iobuf)) |iot| io = parseProcIoFull(iot);
-            } else |_| {}
-            const io_total = io.read +| io.write;
-            const drm: stats.PidDrm = if (want_gpu) stats.samplePidDrm(pid) else blk: {
-                // Between DRM scans: keep the rates from the key match.
-                break :blk if (prev_opt) |pv| .{ .vram_kib = 0, .gfx_ns = pv.gfx_ns } else .{};
-            };
-
-            if (next_n < max_procs) {
-                next_prev[next_n] = .{
-                    .key = key,
-                    .ticks = ps.ticks(),
-                    .io_bytes = io_total,
-                    .gfx_ns = drm.gfx_ns,
-                };
-                next_n += 1;
-            }
-
-            if (out.proc_n >= max_procs) {
+            out.thread_total += ps.threads;
+            if (next_n >= next.len or out.proc_n >= out.procs.len) {
                 out.overflow = true;
                 continue;
             }
+
+            while (at < old.len and old[at].key.pid < pid) at += 1;
+            const seen = at < old.len and old[at].key.pid == pid and
+                old[at].key.start_ticks == ps.start_ticks;
+            const rec = &next[next_n];
+            next_n += 1;
+            rec.* = if (seen) old[at] else .{
+                .key = .{ .pid = pid, .start_ticks = ps.start_ticks },
+            };
+            const comm = std.hash.Wyhash.hash(0, ps.name);
+            // A new process, or a process that started another program.
+            if (!seen or rec.comm != comm) {
+                rec.comm = comm;
+                rec.uid = procUid(pid);
+                rec.io_denied = false;
+                readName(rec, ps.name);
+            }
+
             var p: Proc = .{
                 .pid = pid,
                 .ppid = ps.ppid,
+                .uid = rec.uid,
                 .state = ProcState.of(ps.state),
                 .ticks = ps.ticks(),
                 .mem_kib = @as(u64, @intCast(@max(0, ps.rss_pages))) *| page_kib,
                 .vmem_bytes = ps.vsize,
                 .threads = ps.threads,
                 .nice = ps.nice,
-                .io_total_bytes = io_total,
-                .io_read_bytes = io.read,
-                .io_write_bytes = io.write,
-                .vram_kib = drm.vram_kib,
+                .kernel = ps.vsize == 0 and (pid == 2 or ps.ppid == 2),
+                .name = rec.name,
+                .name_len = rec.name_len,
             };
-            out.thread_total += ps.threads;
             if (m.boot_epoch > 0) p.start_epoch = m.boot_epoch + ps.start_ticks / ticks_per_sec;
-            p.uid = procUid(pid);
-            if (prev_opt) |pv| {
-                if (dtotal > 0) {
-                    const dt = ps.ticks() -| pv.ticks;
-                    p.cpu_pct = std.math.clamp(
-                        @as(f32, @floatFromInt(dt)) / @as(f32, @floatFromInt(dtotal)) * 100.0,
-                        0, 400,
-                    );
-                }
-                if (dt_s > 0) {
-                    const dio = io_total -| pv.io_bytes;
-                    p.disk_bps = @intFromFloat(@as(f64, @floatFromInt(dio)) / dt_s);
-                }
-                if (dt_ns > 0 and drm.gfx_ns > 0) {
-                    const dg = drm.gfx_ns -| pv.gfx_ns;
-                    p.gpu_pct = std.math.clamp(
-                        @as(f32, @floatFromInt(dg)) / @as(f32, @floatFromInt(dt_ns)) * 100.0,
-                        0, 100,
-                    );
-                }
+            if (seen and dtotal > 0) {
+                const dt: f32 = @floatFromInt(p.ticks -| rec.ticks);
+                p.cpu_pct = std.math.clamp(dt / @as(f32, @floatFromInt(dtotal)) * 100, 0, 100);
             }
-            var pname = stats.cleanProcName(ps.name);
-            if (ps.name.len > 1 and ps.name[0] == '.') {
-                if (std.fmt.bufPrintSentinel(&pbuf, "/proc/{d}/cmdline", .{pid}, 0)) |cp| {
-                    if (files.readStack(cp, &cmdbuf)) |raw_cmd| {
-                        const arg0 = std.mem.sliceTo(raw_cmd, 0);
-                        const base = std.fs.path.basename(arg0);
-                        if (base.len > 0) pname = stats.cleanProcName(base);
-                    }
-                } else |_| {}
-            }
-            const nlen = @min(pname.len, p.name.len);
-            for (0..nlen) |k| p.name[k] = pname[k];
-            p.name_len = @intCast(nlen);
+            rec.ticks = p.ticks;
+
+            if (!rec.io_denied and !p.kernel) readIo(rec, &p, seen, dt_ns);
+            const want_gpu = switch (gpu) {
+                .none => false,
+                .known => rec.gfx_ns > 0 or rec.vram_kib > 0,
+                .all => !p.kernel and !rec.io_denied,
+            };
+            if (want_gpu) readGpu(rec, now_ns);
+            p.gpu_pct = rec.gpu_pct;
+            p.vram_kib = rec.vram_kib;
             out.procs[out.proc_n] = p;
             out.proc_n += 1;
         }
-        const n_copy = @min(next_n, max_procs);
-        for (0..n_copy) |i| m.prev[i] = next_prev[i];
-        m.prev_n = n_copy;
-        _ = now_ns;
+        m.prev_at ^= 1;
+        m.prev_n = next_n;
+    }
+
+    fn readName(rec: *Prev, comm: []const u8) void {
+        var pbuf: [64]u8 = undefined;
+        var cbuf: [256]u8 = undefined;
+        var arg0: []const u8 = "";
+        if (comm.len >= 15 or (comm.len > 0 and comm[0] == '.')) {
+            if (std.fmt.bufPrintSentinel(&pbuf, "/proc/{d}/cmdline", .{rec.key.pid}, 0)) |path| {
+                arg0 = std.mem.sliceTo(files.readStack(path, &cbuf) orelse "", 0);
+            } else |_| {}
+        }
+        putText(&rec.name, &rec.name_len, fullName(comm, arg0));
+    }
+
+    /// The kernel shows the I/O counters only to the owner. A refused read is
+    /// not tried again.
+    fn readIo(rec: *Prev, p: *Proc, seen: bool, dt_ns: u64) void {
+        var pbuf: [64]u8 = undefined;
+        var buf: [256]u8 = undefined;
+        const path = std.fmt.bufPrintSentinel(&pbuf, "/proc/{d}/io", .{p.pid}, 0) catch return;
+        const text = files.readStack(path, &buf) orelse {
+            rec.io_denied = true;
+            return;
+        };
+        const io = parseProcIoFull(text);
+        if (seen and dt_ns > 0) {
+            const bytes = (io.read -| rec.io.read) +| (io.write -| rec.io.write);
+            const secs = @as(f64, @floatFromInt(dt_ns)) / 1e9;
+            p.disk_bps = @intFromFloat(@as(f64, @floatFromInt(bytes)) / @max(0.1, secs));
+        }
+        rec.io = io;
+        p.io_read_bytes = io.read;
+        p.io_write_bytes = io.write;
+        p.io_total_bytes = io.read +| io.write;
+    }
+
+    fn readGpu(rec: *Prev, now_ns: u64) void {
+        const drm = stats.samplePidDrm(rec.key.pid);
+        rec.gpu_pct = 0;
+        if (rec.gfx_at > 0 and now_ns > rec.gfx_at and rec.gfx_ns > 0) {
+            const busy: f32 = @floatFromInt(drm.gfx_ns -| rec.gfx_ns);
+            const dt: f32 = @floatFromInt(now_ns - rec.gfx_at);
+            rec.gpu_pct = std.math.clamp(busy / dt * 100, 0, 100);
+        }
+        rec.gfx_at = now_ns;
+        rec.gfx_ns = drm.gfx_ns;
+        rec.vram_kib = drm.vram_kib;
     }
 
     /// End the process (SIGTERM). The caller checks endable() first.
@@ -608,6 +811,330 @@ pub fn forEachDirEntry(
             if (!visit(ctx, name)) return;
         }
     }
+}
+
+// ---- connections: the TCP and UDP socket tables of /proc/net --------------------
+
+pub const max_conns = 1024;
+
+pub const ConnProto = enum(u8) { tcp4, tcp6, udp4, udp6 };
+
+pub const TcpState = enum(u8) {
+    established,
+    listen,
+    syn_sent,
+    syn_recv,
+    fin_wait,
+    time_wait,
+    close_wait,
+    last_ack,
+    closing,
+    unconnected,
+    other,
+
+    pub fn ofHex(x: u8) TcpState {
+        return switch (x) {
+            1 => .established,
+            2 => .syn_sent,
+            3 => .syn_recv,
+            4 => .fin_wait,
+            6 => .time_wait,
+            7 => .close_wait,
+            8 => .close_wait,
+            9 => .last_ack,
+            10 => .listen,
+            11 => .closing,
+            else => .other,
+        };
+    }
+};
+
+pub const Conn = struct {
+    proto: ConnProto = .tcp4,
+    state: TcpState = .other,
+    local: [48]u8 = @splat(0),
+    local_len: u8 = 0,
+    remote: [48]u8 = @splat(0),
+    remote_len: u8 = 0,
+    inode: u64 = 0,
+    pid: u32 = 0,
+    name: [32]u8 = @splat(0),
+    name_len: u8 = 0,
+
+    pub fn localSlice(cn: *const Conn) []const u8 {
+        return cn.local[0..cn.local_len];
+    }
+    pub fn remoteSlice(cn: *const Conn) []const u8 {
+        return cn.remote[0..cn.remote_len];
+    }
+    pub fn nameSlice(cn: *const Conn) []const u8 {
+        return cn.name[0..cn.name_len];
+    }
+};
+
+fn hexVal(ch: u8) u8 {
+    return switch (ch) {
+        '0'...'9' => ch - '0',
+        'a'...'f' => ch - 'a' + 10,
+        'A'...'F' => ch - 'A' + 10,
+        else => 0,
+    };
+}
+
+fn hexByte(text: []const u8) u8 {
+    if (text.len < 2) return 0;
+    return hexVal(text[0]) * 16 + hexVal(text[1]);
+}
+
+/// The dotted-quad text of the little-endian hex word of /proc/net.
+fn ipv4Text(hex: []const u8, buf: []u8) usize {
+    if (hex.len < 8 or buf.len < 15) return 0;
+    const b = [4]u8{
+        hexByte(hex[6..8]),
+        hexByte(hex[4..6]),
+        hexByte(hex[2..4]),
+        hexByte(hex[0..2]),
+    };
+    const s = std.fmt.bufPrint(buf, "{d}.{d}.{d}.{d}", .{ b[0], b[1], b[2], b[3] }) catch return 0;
+    return s.len;
+}
+
+/// The compressed hex-group text of the little-endian hex of /proc/net/tcp6.
+/// The full expansion keeps this simple and correct for every address.
+fn ipv6Text(hex: []const u8, buf: []u8) usize {
+    if (hex.len < 32 or buf.len < 39) return 0;
+    // /proc/net/tcp6 stores the address as four little-endian u32 words.
+    var w: [4]u32 = undefined;
+    for (0..4) |wi| {
+        var v: u32 = 0;
+        const off = wi * 8;
+        // Word bytes in memory order: least significant byte first.
+        const b0 = hexByte(hex[off + 6 .. off + 8]);
+        const b1 = hexByte(hex[off + 4 .. off + 6]);
+        const b2 = hexByte(hex[off + 2 .. off + 4]);
+        const b3 = hexByte(hex[off + 0 .. off + 2]);
+        v = @as(u32, b3) | @as(u32, b2) << 8 | @as(u32, b1) << 16 | @as(u32, b0) << 24;
+        w[wi] = v;
+    }
+    const s = std.fmt.bufPrint(buf, "{x}:{x}:{x}:{x}:{x}:{x}:{x}:{x}", .{
+        (w[0] >> 16) & 0xffff, w[0] & 0xffff,
+        (w[1] >> 16) & 0xffff, w[1] & 0xffff,
+        (w[2] >> 16) & 0xffff, w[2] & 0xffff,
+        (w[3] >> 16) & 0xffff, w[3] & 0xffff,
+    }) catch return 0;
+    return s.len;
+}
+
+/// Parse one socket table (/proc/net/tcp, tcp6, udp, udp6) into `out`. The
+/// inode of every row is collected for the owner lookup of the process scan.
+pub fn parseSocketTable(
+    text: []const u8,
+    proto: ConnProto,
+    v6: bool,
+    out: *[max_conns]Conn,
+    n: *usize,
+) void {
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    _ = lines.next(); // the header row
+    var nb: [16]u8 = undefined;
+    while (lines.next()) |raw| {
+        if (n.* >= out.len) return;
+        var it = std.mem.tokenizeAny(u8, raw, " \t");
+        _ = it.next() orelse continue; // sl
+        const local = it.next() orelse continue;
+        const remote = it.next() orelse continue;
+        const state_hex = it.next() orelse continue;
+        // Fields 4..8 (tx/rx queue, timers, retr) are skipped; inode is 9th.
+        var inode: u64 = 0;
+        var idx: usize = 4;
+        while (it.next()) |tok| : (idx += 1) {
+            if (idx == 9) {
+                inode = std.fmt.parseInt(u64, tok, 10) catch 0;
+                break;
+            }
+        }
+        if (inode == 0) continue;
+        const col = std.mem.indexOfScalar(u8, local, ':') orelse continue;
+        const rcol = std.mem.indexOfScalar(u8, remote, ':') orelse continue;
+        var cn: Conn = .{ .proto = proto, .inode = inode };
+        if (proto == .udp4 or proto == .udp6) {
+            cn.state = .unconnected;
+        } else {
+            cn.state = TcpState.ofHex(hexByte(state_hex));
+        }
+        var ab: [48]u8 = undefined;
+        const laddr_n = if (v6) ipv6Text(local[0..col], &ab) else ipv4Text(local[0..col], &ab);
+        if (laddr_n == 0) continue;
+        const lport = std.fmt.parseInt(u32, local[col + 1 ..], 16) catch continue;
+        const ls = std.fmt.bufPrint(&nb, "{d}", .{lport}) catch continue;
+        cn.local_len = @intCast(@min(laddr_n + 1 + ls.len, cn.local.len));
+        for (ab[0..laddr_n], 0..) |ch, i| cn.local[i] = ch;
+        cn.local[laddr_n] = ':';
+        for (ls, 0..) |ch, i| {
+            if (laddr_n + 1 + i < cn.local.len) cn.local[laddr_n + 1 + i] = ch;
+        }
+        const raddr_n = if (v6) ipv6Text(remote[0..rcol], &ab) else ipv4Text(remote[0..rcol], &ab);
+        if (raddr_n > 0) {
+            const rport = std.fmt.parseInt(u32, remote[rcol + 1 ..], 16) catch 0;
+            const zero = std.mem.allEqual(u8, remote[0..rcol], '0');
+            if (zero) {
+                putText(&cn.remote, &cn.remote_len, "*");
+            } else {
+                cn.remote_len = @intCast(@min(raddr_n + 1 + nb.len, cn.remote.len));
+                for (ab[0..raddr_n], 0..) |ch, i| cn.remote[i] = ch;
+                cn.remote[raddr_n] = ':';
+                const rs = std.fmt.bufPrint(&nb, "{d}", .{rport}) catch "";
+                cn.remote_len = @intCast(@min(raddr_n + 1 + rs.len, cn.remote.len));
+                for (rs, 0..) |ch, i| {
+                    if (raddr_n + 1 + i < cn.remote.len) cn.remote[raddr_n + 1 + i] = ch;
+                }
+            }
+        }
+        out[n.*] = cn;
+        n.* += 1;
+    }
+}
+
+fn putText(dst: []u8, len: *u8, src: []const u8) void {
+    const n = @min(dst.len, src.len);
+    for (0..n) |i| dst[i] = src[i];
+    len.* = @intCast(n);
+}
+
+/// Read the four socket tables into `out`. Returns the row count.
+pub fn scanSocketTables(out: *[max_conns]Conn) usize {
+    var n: usize = 0;
+    const paths = [4][]const u8{
+        "/proc/net/tcp", "/proc/net/tcp6", "/proc/net/udp", "/proc/net/udp6",
+    };
+    const protos = [4]ConnProto{ .tcp4, .tcp6, .udp4, .udp6 };
+    var buf: [64 * 1024]u8 = undefined;
+    for (paths, protos) |path, proto| {
+        if (n >= out.len) break;
+        var pbuf: [64]u8 = undefined;
+        const zp = std.fmt.bufPrintSentinel(&pbuf, "{s}", .{path}, 0) catch continue;
+        const text = files.readStack(zp, &buf) orelse continue;
+        parseSocketTable(text, proto, proto == .tcp6 or proto == .udp6, out, &n);
+    }
+    return n;
+}
+
+/// Fill the pid and the process name of every connection row: scan the file
+/// descriptors of /proc for symlinks "socket:[inode]". Unowned rows keep
+/// pid 0 (foreign users need root to be inspected).
+pub fn resolveConnOwners(conns: []Conn) void {
+    const dir = c.opendir("/proc") orelse return;
+    defer _ = c.closedir(dir);
+    var pbuf: [64]u8 = undefined;
+    var lb: [128]u8 = undefined;
+    var procs_done: usize = 0;
+    while (c.readdir(dir)) |ent| {
+        if (procs_done >= 2048) break;
+        const ep: *const c.struct_dirent = @ptrCast(ent);
+        const dname = std.mem.sliceTo(@as([*:0]const u8, @ptrCast(&ep.d_name)), 0);
+        if (dname.len == 0 or !std.ascii.isDigit(dname[0])) continue;
+        const pid = std.fmt.parseInt(u32, dname, 10) catch continue;
+        procs_done += 1;
+        scanPidFds(pid, conns, &pbuf, &lb);
+    }
+    // Fill the names of the owned rows.
+    var sbuf: [512]u8 = undefined;
+    for (conns) |*cn| {
+        if (cn.pid == 0 or cn.name_len > 0) continue;
+        const path = std.fmt.bufPrintSentinel(&pbuf, "/proc/{d}/stat", .{cn.pid}, 0) catch continue;
+        const text = files.readStack(path, &sbuf) orelse continue;
+        const ps = parseProcStatFull(text) orelse continue;
+        const nm = stats.cleanProcName(ps.name);
+        putText(&cn.name, &cn.name_len, nm);
+    }
+}
+
+fn scanPidFds(pid: u32, conns: []Conn, pbuf: *[64]u8, lb: *[128]u8) void {
+    const fd_dir_path = std.fmt.bufPrintSentinel(pbuf, "/proc/{d}/fd", .{pid}, 0) catch return;
+    const dir = c.opendir(fd_dir_path.ptr) orelse return;
+    defer _ = c.closedir(dir);
+    var targets: usize = 0;
+    for (conns) |*cn| {
+        if (cn.pid == 0) targets += 1;
+    }
+    if (targets == 0) return;
+    while (c.readdir(dir)) |ent| {
+        const ep: *const c.struct_dirent = @ptrCast(ent);
+        const fname = std.mem.sliceTo(@as([*:0]const u8, @ptrCast(&ep.d_name)), 0);
+        if (fname.len == 0 or !std.ascii.isDigit(fname[0])) continue;
+        const fp = std.fmt.bufPrintSentinel(
+            pbuf,
+            "/proc/{d}/fd/{s}",
+            .{ pid, fname },
+            0,
+        ) catch continue;
+        const n = linux.readlink(fp.ptr, lb.ptr, lb.len);
+        if (linux.errno(n) != .SUCCESS) continue;
+        const link = lb[0..n];
+        if (!std.mem.startsWith(u8, link, "socket:[")) continue;
+        const end = std.mem.indexOfScalar(u8, link, ']') orelse continue;
+        const inode = std.fmt.parseInt(u64, link["socket:[".len..end], 10) catch continue;
+        for (conns) |*cn| {
+            if (cn.pid == 0 and cn.inode == inode) {
+                cn.pid = pid;
+                targets -|= 1;
+                break;
+            }
+        }
+        if (targets == 0) return;
+    }
+}
+
+test "fullName repairs a cut name" {
+    const eq = std.testing.expectEqualStrings;
+    try eq(
+        "a-process-with-a-long-name",
+        fullName("a-process-with-", "/x/a-process-with-a-long-name"),
+    );
+    try eq("Isolated Web Co", fullName("Isolated Web Co", "/usr/lib/firefox/firefox"));
+    try eq("firefox", fullName(".firefox-wrappe", "/x/.firefox-wrapped"));
+}
+
+test "parseCpuDetail reads user and system" {
+    const stat_text = "cpu  100 0 50 800 20 0 30 0 0 0\ncpu0 1 0 1 8 0 0 0 0 0 0\n";
+    const d = parseCpuDetail(stat_text).?;
+    try std.testing.expectEqual(@as(u64, 100), d.user);
+    try std.testing.expectEqual(@as(u64, 50), d.system);
+    try std.testing.expectEqual(@as(u64, 1000), d.total);
+    // busy is total minus idle (index 3) minus iowait (index 4).
+    try std.testing.expectEqual(@as(u64, 1000 - 800 - 20), d.busy);
+}
+
+test "CoreDetail gives the total and the kernel share of each processor" {
+    const before = CoreDetail.parse("cpu  70 0 60 270 0\ncpu0 50 0 50 100 0\ncpu1 20 0 10 170 0\n");
+    const after = CoreDetail.parse(
+        "cpu  120 0 90 390 0\ncpu0 90 0 60 150 0\ncpu1 30 0 30 240 0\nintr 5 0 0 0 0\n",
+    );
+    try std.testing.expectEqual(@as(u8, 2), after.n);
+    const first = cpuDetailPercents(before.cores[0], after.cores[0]);
+    try std.testing.expectApproxEqAbs(@as(f32, 50), first.total, 0.01);
+    try std.testing.expectApproxEqAbs(@as(f32, 10), first.system, 0.01);
+    const second = cpuDetailPercents(before.cores[1], after.cores[1]);
+    try std.testing.expectApproxEqAbs(@as(f32, 30), second.total, 0.01);
+    try std.testing.expectApproxEqAbs(@as(f32, 20), second.system, 0.01);
+}
+
+test "parseSocketTable reads tcp rows" {
+    const head = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt\n";
+    const row0 =
+        "   0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000 1000 0 123\n";
+    const row1 =
+        "   1: 0100007F:9C41 C033001F:01BB 01 00000000:00000000 00:00000000 00000000 1000 0 234\n";
+    const text = head ++ row0 ++ row1;
+    var out: [max_conns]Conn = @splat(.{});
+    var n: usize = 0;
+    parseSocketTable(text, .tcp4, false, &out, &n);
+    try std.testing.expectEqual(@as(usize, 2), n);
+    try std.testing.expectEqual(TcpState.listen, out[0].state);
+    try std.testing.expectEqualStrings("127.0.0.1:8080", out[0].localSlice());
+    try std.testing.expectEqual(TcpState.established, out[1].state);
+    try std.testing.expectEqualStrings("31.0.51.192:443", out[1].remoteSlice());
+    try std.testing.expectEqual(@as(u64, 234), out[1].inode);
 }
 
 test "parseProcStatFull reads state, parent, threads and memory" {

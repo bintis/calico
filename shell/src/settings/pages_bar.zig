@@ -50,6 +50,8 @@ pub fn kindLabel(k: config.AppletKind) []const u8 {
         .network => i18n.t("settings.bar.applet_network"),
         .notifications => i18n.t("settings.bar.applet_notifications"),
         .power => i18n.t("settings.bar.applet_power"),
+        .weather => i18n.t("settings.bar.applet_weather"),
+        .battery => i18n.t("settings.bar.applet_battery"),
         .show_desktop => i18n.t("settings.bar.applet_show_desktop"),
         .spacer => i18n.t("settings.bar.applet_spacer"),
         .separator => i18n.t("settings.bar.applet_separator"),
@@ -57,7 +59,9 @@ pub fn kindLabel(k: config.AppletKind) []const u8 {
     };
 }
 
-fn zoneLabel(z: config.BarZone) []const u8 {
+/// `beside`: the center zone is at the right end of the right side (bar_beside.zig).
+fn zoneLabel(z: config.BarZone, beside: bool) []const u8 {
+    if (beside and z == .center) return i18n.t("settings.bar.right_end");
     return switch (z) {
         .left => i18n.t("settings.common.left"),
         .center => i18n.t("settings.common.center"),
@@ -81,7 +85,7 @@ pub fn drawModeCard(a: *App, f: *Form) void {
 pub fn drawBuilder(a: *App, f: *Form) void {
     const ui = f.ui;
     const b = &a.model.cfg.bar;
-    const lay = b.resolvedLayout();
+    const lay = b.resolvedLayout(a.model.cfg.barBeside());
     const hdr_h: f32 = 44;
     const row_h: f32 = 40;
 
@@ -113,7 +117,7 @@ pub fn drawBuilder(a: *App, f: *Form) void {
             while (k > 0) {
                 k -= 1;
                 const z = zones[k];
-                const txt = ui.fmt("+ {s}", .{zoneLabel(z)});
+                const txt = ui.fmt("+ {s}", .{zoneLabel(z, a.model.cfg.barBeside())});
                 const bw = ui.textWidth(txt, theme.footnote, .medium) + 22;
                 bx -= bw;
                 const cr: Rect = .{ .x = bx, .y = r.y + (r.h - 28) / 2, .w = bw, .h = 28 };
@@ -185,7 +189,7 @@ pub fn drawBuilder(a: *App, f: *Form) void {
                 .h = 26,
             };
             widgets.chip(ui, id_isl_accent + @as(u32, @intCast(ii)), acc_r, acc_txt, isl.accent);
-            const z_txt = zoneLabel(isl.zone);
+            const z_txt = zoneLabel(isl.zone, a.model.cfg.barBeside());
             const z_w = ui.textWidth(z_txt, theme.footnote, .medium) + 18;
             const z_r: Rect = .{
                 .x = acc_r.x - z_w - 6,
@@ -284,7 +288,7 @@ pub fn drawBuilder(a: *App, f: *Form) void {
             cx += cw + 6;
         }
         for (a.plugins_list[0..a.plugins_n], 0..) |*pl, pi| {
-            if (!pl.isApplet() or pi >= 28) continue;
+            if (!pl.hasSlot() or pi >= 28) continue;
             const ptxt = ui.fmt("+ {s}", .{pl.name.slice()});
             const pw = @min(pr.w, ui.textWidth(ptxt, theme.footnote, .medium) + 20);
             if (cx > pr.x and cx + pw > pr.x + pr.w) {
@@ -310,14 +314,16 @@ fn iconBtn(ui: *Ui, id: u32, r: Rect, icon: ui_mod.Icon, enabled: bool, col: any
 
 pub fn handleClick(a: *App, id: u32) bool {
     const m = &a.model;
+    if (id < base or id >= id_add_plug + 32) return false;
     var bar_mut = m.cfg.bar;
     if (id == id_mode_std) {
         bar_mut.resetLayout();
         m.setBarLayout(&bar_mut);
         return true;
     }
+    // Each other control edits a layout of the user.
+    bar_mut.ensureCustom(m.cfg.barBeside());
     if (id == id_mode_free) {
-        bar_mut.ensureCustom();
         m.setBarLayout(&bar_mut);
         return true;
     }
@@ -339,7 +345,6 @@ pub fn handleClick(a: *App, id: u32) bool {
     }
     if (id >= id_isl_zone and id < id_isl_zone + max_isl) {
         const ii = id - id_isl_zone;
-        bar_mut.ensureCustom();
         if (ii < bar_mut.island_count) {
             const z = &bar_mut.islands_def[ii].zone;
             z.* = switch (z.*) {
@@ -353,7 +358,6 @@ pub fn handleClick(a: *App, id: u32) bool {
     }
     if (id >= id_isl_accent and id < id_isl_accent + max_isl) {
         const ii = id - id_isl_accent;
-        bar_mut.ensureCustom();
         if (ii < bar_mut.island_count) {
             bar_mut.islands_def[ii].accent = !bar_mut.islands_def[ii].accent;
             m.setBarLayout(&bar_mut);
@@ -395,7 +399,6 @@ pub fn handleClick(a: *App, id: u32) bool {
         const kinds = std.enums.values(config.AppletKind);
         const ki = id - id_add_kind;
         if (ki < kinds.len) {
-            bar_mut.ensureCustom();
             const isl = @min(a.bar_target_island, bar_mut.island_count -| 1);
             if (bar_mut.addSlot(isl, kinds[ki], "") != null) m.setBarLayout(&bar_mut);
         }
@@ -404,7 +407,6 @@ pub fn handleClick(a: *App, id: u32) bool {
     if (id >= id_add_plug and id < id_add_plug + 32) {
         const pi = id - id_add_plug;
         if (pi < a.plugins_n) {
-            bar_mut.ensureCustom();
             const isl = @min(a.bar_target_island, bar_mut.island_count -| 1);
             const nm = a.plugins_list[pi].name.slice();
             if (bar_mut.addSlot(isl, .plugin, nm) != null) m.setBarLayout(&bar_mut);

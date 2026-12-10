@@ -1,10 +1,11 @@
 // Copyright (c) 2026 Calico contributors
 // SPDX-License-Identifier: LicenseRef-Calico
-//! The bar beside the Dock (`[bar] beside_dock`). The applets of the bar sit in panels at
-//! the two sides of the Dock body: the left zone at the left, the other zones at the
-//! right. A panel has the height and the look of the Dock body (bar_beside.zig). The bar
-//! surface is a strip at the edge of the Dock with no exclusive zone. The panels hide
-//! and show with the Dock.
+//! The bar beside the Dock: the default of the islands (`[bar] beside_dock`). The
+//! applets of the bar sit in panels at the two ends of the screen edge, and the Dock is
+//! at the center between them: the left zone at the left, the other zones at the right.
+//! A panel has the height and the look of the Dock body (bar_beside.zig). The bar surface
+//! is a strip at the edge of the Dock. A Dock that never hides reserves this edge, as a
+//! taskbar does. The panels hide and show with the Dock.
 const std = @import("std");
 const theme = @import("../theme.zig");
 const config = @import("../core/config.zig");
@@ -24,12 +25,15 @@ pub const dock_gap: f32 = 10;
 const tag_row = ui_mod.tag("bar.beside", 0);
 
 /// True when this configuration puts the islands beside the Dock. `docks`: the shell
-/// makes Docks (a command-line option can stop them). A full-width Dock has no free
-/// side, so the bar stays at its own edge.
+/// makes Docks (a command-line option can stop them). Without a Dock that has free
+/// sides the bar stays at its own edge (Config.barBeside).
 pub fn on(cfg: *const Config, docks: bool) bool {
-    if (!docks or !cfg.bar.beside_dock or !cfg.barIslands()) return false;
-    if (!cfg.dock.enabled or cfg.dock.style == .full) return false;
-    return cfg.dock.position == .bottom or cfg.dock.position == .top;
+    return docks and cfg.barBeside();
+}
+
+/// True when the Dock and the islands keep windows away from their screen edge.
+pub fn reserves(sh: *const Shell) bool {
+    return place(&sh.config.current, sh.options.dock).reserve > 0;
 }
 
 pub fn active(sh: *const Shell) bool {
@@ -44,14 +48,18 @@ pub const Place = struct {
     /// The distance from the screen edge to the far side of the panels. The strip is
     /// thicker than this distance: it has room for the shadow of the panels.
     reach: u32 = 0,
+    /// The exclusive zone of the strip. 0: the Dock can hide.
+    reserve: u32 = 0,
 };
 
 pub fn place(cfg: *const Config, docks: bool) Place {
     if (!on(cfg, docks)) return .{ .edge = cfg.bar.position };
+    const reach = dock_mod.reach(&cfg.dock);
     return .{
         .edge = if (cfg.dock.position == .top) .top else .bottom,
         .band = dock_mod.bandThickness(&cfg.dock),
-        .reach = dock_mod.reach(&cfg.dock),
+        .reach = reach,
+        .reserve = if (cfg.dock.hideMode(true) == .never) reach else 0,
     };
 }
 
@@ -94,25 +102,8 @@ pub fn slot(b: *const Bar, w: f32, h: f32) Slot {
     return .{ .x = r.x, .w = r.w, .state = if (d.hidden) .hidden else .shown };
 }
 
-/// The fixed sizes of a row of panels.
-pub const Room = struct {
-    /// The width of the bar surface.
-    width: f32,
-    /// The margin at the two ends of the screen.
-    edge: f32,
-    /// The gap between two panels.
-    gap: f32,
-    /// The Show Desktop nub. 0: no nub.
-    nub_w: f32 = 0,
-    nub: config.EdgeSide = .off,
-
-    fn nubRoom(r: Room, side: config.EdgeSide) f32 {
-        return if (r.nub == side and r.nub_w > 0) r.nub_w + r.gap else 0;
-    }
-};
-
-/// The room at the two sides of the Dock. The panels of a side start at the Dock:
-/// `left_hi` and `right_lo`. They must not pass `left_lo` and `right_hi`.
+/// The room at the two sides of the Dock. The panels of a side start at the outer end:
+/// `left_lo` and `right_hi`. They must not pass `left_hi` and `right_lo`.
 pub const Sides = struct {
     left_lo: f32,
     left_hi: f32,
@@ -124,23 +115,13 @@ pub const Sides = struct {
     }
 };
 
-pub fn sides(room: Room, s: Slot) Sides {
+/// `width`: the width of the bar surface. `margin`: the space at the two screen ends.
+pub fn sides(width: f32, margin: f32, s: Slot) Sides {
     return .{
-        .left_lo = room.edge + room.nubRoom(.left),
+        .left_lo = margin,
         .left_hi = @round(s.x - dock_gap),
         .right_lo = @round(s.x + s.w + dock_gap),
-        .right_hi = room.width - room.edge - room.nubRoom(.right),
-    };
-}
-
-/// The x of the Show Desktop nub. The nub is at the outer end of the row at its side.
-/// `left_end`: the left edge of the last panel at the left. `right_end`: the right edge
-/// of the last panel at the right. A side with no panel gives the edge of the Dock gap.
-pub fn nubX(room: Room, left_end: f32, right_end: f32) f32 {
-    return switch (room.nub) {
-        .left => @max(room.edge, left_end - room.gap - room.nub_w),
-        .right => @min(right_end + room.gap, room.width - room.edge - room.nub_w),
-        .off => 0,
+        .right_hi = width - margin,
     };
 }
 
@@ -155,9 +136,13 @@ pub fn begin(ui: *Ui, b: *Bar, s: Slot) Draw {
     syncHold(b);
     if (s.state == .wait) return .none;
     const hide = s.state == .hidden;
+    // The blur regions do not move with the group.
+    if (hide) ui.blur_on = false;
     // Without animations a group cannot move. The islands are drawn or not drawn.
     if (!ui_mod.animOn()) return if (hide) .none else .plain;
-    if (b.output.dock) |d| d.slide(b.surface, tag_row, b.beside_off, hide, reopened);
+    if (b.output.dock) |d| {
+        d.slide(b.surface, tag_row, b.beside_off, hide, reopened, dock_mod.island_springs);
+    }
     b.beside_off = hide;
     ui.push(tag_row, .{});
     return .group;
@@ -240,38 +225,31 @@ test "the strip has room for the shadow, and popups open at the panels" {
     try eq(@as(u32, 8 + 68 + 24), p.band);
 }
 
-test "the panels start at the two sides of the Dock" {
+test "the panels are between the screen end and the Dock" {
     const eq = std.testing.expectEqual;
-    const room: Room = .{ .width = 1920, .edge = 10, .gap = 10 };
-    const s: Slot = .{ .x = 700, .w = 520 };
-    const z = sides(room, s);
+    const z = sides(1920, 8, .{ .x = 700, .w = 520 });
+    try eq(@as(f32, 8), z.left_lo);
     try eq(@as(f32, 700 - dock_gap), z.left_hi);
-    try eq(@as(f32, 10), z.left_lo);
     try eq(@as(f32, 1220 + dock_gap), z.right_lo);
-    try eq(@as(f32, 1910), z.right_hi);
+    try eq(@as(f32, 1912), z.right_hi);
     try eq(z.left_hi - z.left_lo, z.span(false));
     try eq(z.right_hi - z.right_lo, z.span(true));
 }
 
 test "a side with no room has a span of 0" {
-    const room: Room = .{ .width = 600, .edge = 10, .gap = 10 };
-    const z = sides(room, .{ .x = 5, .w = 590 });
+    const z = sides(600, 10, .{ .x = 5, .w = 590 });
     try std.testing.expectEqual(@as(f32, 0), z.span(false));
     try std.testing.expectEqual(@as(f32, 0), z.span(true));
 }
 
-test "the Show Desktop nub is at the outer end of its side" {
+test "a Dock that never hides reserves its edge" {
     const eq = std.testing.expectEqual;
-    const s: Slot = .{ .x = 700, .w = 520 };
-    const right: Room = .{ .width = 1920, .edge = 10, .gap = 10, .nub_w = 10, .nub = .right };
-    const zr = sides(right, s);
-    try eq(@as(f32, 1920 - 10 - 10 - 10), zr.right_hi);
-    try eq(@as(f32, 1640), nubX(right, 300, 1630));
-    // A row that ends at the limit: the nub stays on the screen.
-    try eq(@as(f32, 1900), nubX(right, 300, zr.right_hi));
-    const left: Room = .{ .width = 1920, .edge = 10, .gap = 10, .nub_w = 10, .nub = .left };
-    const zl = sides(left, s);
-    try eq(@as(f32, 30), zl.left_lo);
-    try eq(@as(f32, 280), nubX(left, 300, 1630));
-    try eq(@as(f32, 10), nubX(left, zl.left_lo, 1630));
+    var cfg: Config = .{};
+    cfg.bar.islands = true;
+    try eq(place(&cfg, true).reach, place(&cfg, true).reserve);
+    cfg.dock.autohide = .overlap;
+    try eq(@as(u32, 0), place(&cfg, true).reserve);
+    cfg.dock.autohide = null;
+    cfg.bar.beside_dock = false;
+    try eq(@as(u32, 0), place(&cfg, true).reserve);
 }

@@ -38,6 +38,10 @@ Beyond installing `calico-shell` standalone, the repository's Nix Flake provides
 }
 ```
 
+## Standalone Nix on Other Distributions
+
+On Arch, Ubuntu, and other distributions, the Nix build of `calico-shell` needs [nixGL](https://github.com/nix-community/nixGL) to use the GPU driver. It also cannot lock the screen outside NixOS. See [Installation Guide, Method 1](install.md#method-1-nixos-and-nix-flake).
+
 ## Local Builds
 
 ```bash
@@ -45,4 +49,4 @@ nix build .#calico-shell
 nix build .#calico-suite
 ```
 
-> **Opt-In User Flake Template (Default Off)**: See [Manual Hyprland Setup & User NixOS Flake Guide](hyprland-manual-setup.md#3-standalone-user-nixos-flakenix-template-disabled-by-default) ([中文版](hyprland-manual-setup.zh-CN.md#三nixos-flakenix-完整模板默认关闭开关即用)) for a ready-to-copy `/etc/nixos/flake.nix` + `calico-option.nix` module where `programs.calicoDesktop.enable` defaults to `false`.
+> **Opt-In User Flake Template (Default Off)**: See [Manual Hyprland Setup & User NixOS Flake Guide](hyprland-manual-setup.md#3-standalone-user-nixos-flakenix-template-disabled-by-default) ([中文版](hyprland-manual-setup.zh-CN.md#三nixos-user-flakenix-完整模板默认关闭开关即用)) for a ready-to-copy `/etc/nixos/flake.nix` + `calico-option.nix` module where `programs.calicoDesktop.enable` defaults to `false`.

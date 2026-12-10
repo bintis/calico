@@ -38,6 +38,7 @@ const wallpaper = @import("../services/wallpaper.zig");
 const provider = @import("../services/wallpaper_provider.zig");
 const menu_mod = @import("menu.zig");
 const desktop_menu = @import("desktop_menu.zig");
+const taskmgr = @import("../services/taskmgr.zig");
 const desktop_icons = @import("desktop_icons.zig");
 const widgets_desk = @import("widgets_desk.zig");
 const config = @import("../core/config.zig");
@@ -1356,6 +1357,7 @@ pub fn onMenu(context: *anyopaque, id: u32) void {
         8 => _ = live_config.openSettingsPage("displays"),
         9 => _ = live_config.openSettingsPage("appearance"),
         14 => _ = live_config.openSettings(),
+        desktop_menu.id_taskmgr => _ = taskmgr.open(d.shell, d.output),
         15, desktop_menu.id_widget_edit => d.shell.edit_mode.open(d.output),
         desktop_menu.id_widget_settings => _ = live_config.openSettingsPage("plugins"),
         desktop_menu.id_widget_disable, desktop_menu.id_widget_remove => desktop_menu.runWidget(d, id),

@@ -42,6 +42,8 @@ pub fn clickControl(a: *App, ctrl: Control, cfg: config.Config) void {
         .{ Control.dock_enabled, "dock", "enabled", false },
         .{ Control.dock_magnify, "dock", "magnify", false },
         .{ Control.dock_library, "dock", "show_library", false },
+        .{ Control.dock_previews, "dock", "previews", false },
+        .{ Control.bar_hover_hud, "bar", "hover_hud", false },
         .{ Control.launcher_show_freq, "launcher", "show_frequent", false },
         .{ Control.desktop_icons, "desktop", "icons", false },
         .{ Control.desktop_dynamic, "desktop", "dynamic_wallpaper", false },
@@ -98,12 +100,12 @@ pub fn clickControl(a: *App, ctrl: Control, cfg: config.Config) void {
                 "item_launcher",  "item_workspaces", "item_apps",    "item_clock",
                 "item_media",     "item_tray",       "item_ime",     "item_tiling",
                 "item_resources", "item_volume",     "item_network", "item_notifications",
-                "item_power",
+                "item_power",     "item_weather",    "item_battery",
             };
             for (keys) |k| m.set("bar", k, null);
             m.set("bar", "show_desktop", null);
             m.set("bar", "item_order", null);
-            m.set("bar", "layout", null);
+            m.clearBarLayout();
         },
         .pins_add => {
             a.picker = !a.picker;

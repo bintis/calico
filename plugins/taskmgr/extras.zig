@@ -88,9 +88,12 @@ fn parseDesktopEntry(text: []const u8, app: *StartupApp) void {
     }
 }
 
-fn scanAutostartDir(dir_path: [:0]const u8, user: bool,
-    out: *[max_startups]StartupApp, n: *usize) void
-{
+fn scanAutostartDir(
+    dir_path: [:0]const u8,
+    user: bool,
+    out: *[max_startups]StartupApp,
+    n: *usize,
+) void {
     const Ctx = struct {
         out: *[max_startups]StartupApp,
         n: *usize,
@@ -109,7 +112,10 @@ fn scanAutostartDir(dir_path: [:0]const u8, user: bool,
             if (cx.n.* >= max_startups) return false;
             var pb: [512]u8 = undefined;
             const path = std.fmt.bufPrintSentinel(
-                &pb, "{s}/{s}", .{ cx.dir, name }, 0,
+                &pb,
+                "{s}/{s}",
+                .{ cx.dir, name },
+                0,
             ) catch return true;
             var buf: [4096]u8 = undefined;
             const text = files.readStack(path, &buf) orelse return true;
@@ -429,7 +435,7 @@ fn scanRunsvProcesses(out: *[max_services]Service, n: usize) void {
 pub const max_history = 96;
 
 pub const HistoryEntry = struct {
-    name: [32]u8 = @splat(0),
+    name: [monitor.max_name]u8 = @splat(0),
     name_len: u8 = 0,
     cpu_ticks: u64 = 0,
     io_read_bytes: u64 = 0,
@@ -447,47 +453,43 @@ pub const HistoryEntry = struct {
 pub const HistoryAccum = struct {
     entries: [max_history]HistoryEntry = @splat(.{}),
     n: usize = 0,
-    prev_key: [monitor.max_procs]u64 = @splat(0),
-    prev_ticks: [monitor.max_procs]u64 = @splat(0),
-    prev_io_r: [monitor.max_procs]u64 = @splat(0),
-    prev_io_w: [monitor.max_procs]u64 = @splat(0),
+    /// The counters of the last sample, in the order of the pids.
+    prev: [2][monitor.max_procs]Counters = undefined,
+    prev_at: u1 = 0,
     prev_n: usize = 0,
+
+    pub const bulk = [_][]const u8{"prev"};
+
+    const Counters = struct { pid: u32, start: u64, ticks: u64, read: u64, write: u64 };
 
     pub fn reset(h: *HistoryAccum) void {
         h.entries = @splat(.{});
         h.n = 0;
     }
 
+    /// Add the use since the last sample. Both lists have the pid order.
     pub fn accumulate(h: *HistoryAccum, sample: *const monitor.Sample) void {
-        for (sample.procs[0..sample.proc_n]) |*p| {
-            const key = @as(u64, p.pid) << 32 | @as(u64, @truncate(p.start_epoch));
-            var idx: ?usize = null;
-            for (0..h.prev_n) |i| {
-                if (h.prev_key[i] == key) {
-                    idx = i;
-                    break;
-                }
-            }
-            var dt: u64 = 0;
-            var dr: u64 = 0;
-            var dw: u64 = 0;
-            if (idx) |i| {
-                dt = p.ticks -| h.prev_ticks[i];
-                dr = p.io_read_bytes -| h.prev_io_r[i];
-                dw = p.io_write_bytes -| h.prev_io_w[i];
-                h.prev_ticks[i] = p.ticks;
-                h.prev_io_r[i] = p.io_read_bytes;
-                h.prev_io_w[i] = p.io_write_bytes;
-            } else if (h.prev_n < monitor.max_procs) {
-                h.prev_key[h.prev_n] = key;
-                h.prev_ticks[h.prev_n] = p.ticks;
-                h.prev_io_r[h.prev_n] = p.io_read_bytes;
-                h.prev_io_w[h.prev_n] = p.io_write_bytes;
-                h.prev_n += 1;
-            }
+        const old = h.prev[h.prev_at][0..h.prev_n];
+        const next = &h.prev[h.prev_at ^ 1];
+        var at: usize = 0;
+        for (sample.procs[0..sample.proc_n], 0..) |*p, i| {
+            next[i] = .{
+                .pid = p.pid,
+                .start = p.start_epoch,
+                .ticks = p.ticks,
+                .read = p.io_read_bytes,
+                .write = p.io_write_bytes,
+            };
+            while (at < old.len and old[at].pid < p.pid) at += 1;
+            if (at >= old.len or old[at].pid != p.pid or old[at].start != p.start_epoch) continue;
+            const dt = p.ticks -| old[at].ticks;
+            const dr = p.io_read_bytes -| old[at].read;
+            const dw = p.io_write_bytes -| old[at].write;
             if (dt == 0 and dr == 0 and dw == 0) continue;
             h.add(p.nameSlice(), dt, dr, dw);
         }
+        h.prev_at ^= 1;
+        h.prev_n = sample.proc_n;
     }
 
     fn add(h: *HistoryAccum, name: []const u8, dt: u64, dr: u64, dw: u64) void {

@@ -14,6 +14,7 @@ const memory = @import("../core/memory.zig");
 const proc = @import("../core/proc.zig");
 const stats = @import("../center/stats.zig");
 const devices = @import("../center/devices.zig");
+const bar_dock = @import("../surfaces/bar_dock.zig");
 const Shell = @import("../shell.zig").Shell;
 
 const sample_interval_ms: u64 = 2000;
@@ -93,7 +94,8 @@ pub const SysMon = struct {
         m.show_gpu = cfg.resources.show_gpu;
         m.show_vram = cfg.resources.show_vram;
         const pop_open = m.shell.popup.openPage() == .resources;
-        const want = cfg.bar.item_resources != .off or pop_open;
+        const in_bar = cfg.bar.hasSlotKind(.resources, bar_dock.active(m.shell));
+        const want = in_bar or pop_open;
         if (want and !m.running) {
             m.running = true;
             m.shown_cpu = 255;
@@ -251,7 +253,7 @@ fn onTick(context: *anyopaque) void {
     const pop_open = sh.popup.openPage() == .resources;
     m.sampleOpts(pop_open);
     m.timer.after(sample_interval_ms);
-    if (sh.config.current.bar.item_resources != .off) {
+    if (sh.config.current.bar.hasSlotKind(.resources, bar_dock.active(sh))) {
         const rc: u8 = @intFromFloat(@round(std.math.clamp(m.cpu_pct, 0, 100)));
         const rm: u8 = @intFromFloat(@round(std.math.clamp(m.mem_pct, 0, 100)));
         const rg: u8 = if (m.gpu_pct) |g|

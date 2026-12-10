@@ -94,7 +94,11 @@ pub const ImeSwitch = struct {
     /// Kimpanel reported an input method update.
     pub fn imChanged(sw: *ImeSwitch) void {
         const cur = sw.shell.kimpanel.current_im.slice();
-        if (cur.len == 0 or sw.last_im.eqlStr(cur)) return;
+        if (cur.len == 0 or sw.last_im.eqlStr(cur)) {
+            // The label or the group list can arrive after the switch.
+            sw.osd.refresh();
+            return;
+        }
         const quiet_ns = focus_quiet_ms * std.time.ns_per_ms;
         const after_focus = loop_mod.nowNs() -| sw.focus_ns < quiet_ns;
         const show = shouldShow(sw.last_im.slice(), cur, sw.by_rule, after_focus);

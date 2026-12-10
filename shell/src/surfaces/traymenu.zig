@@ -160,6 +160,7 @@ pub const TrayMenu = struct {
         m.owner.set(it.owner);
         m.item_path.set(it.path);
         m.shell.popup.close();
+        m.shell.preview.destroyNow();
         m.bar = bar;
         m.anchor_x = at[0];
         m.anchor_y = at[1];

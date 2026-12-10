@@ -809,11 +809,12 @@ test "setMinimized and moveInstant send one request each" {
     const restore = comptime moveLine("3", false, "0xa1") ++ focusLine("0xa1");
     try std.testing.expectEqualStrings("eval " ++ restore ++ "\n", fake.requests());
     const off = "hl.config({ animations = { enabled = false } })\n";
-    const on = "hl.config({ animations = { enabled = true } })\n";
+    const on = "hl.timer(function() hl.config({ animations = { enabled = true } }) end, " ++
+        "{ timeout = 80, type = \"oneshot\" })\n";
     h.moveInstant("0xa1", true, 0, true);
     try std.testing.expectEqualStrings("eval " ++ off ++ minimize ++ on ++ "\n", fake.requests());
     h.moveInstant("0xa1", false, 3, false);
-    try std.testing.expectEqualStrings("eval " ++ off ++ restore ++ off ++ "\n", fake.requests());
+    try std.testing.expectEqualStrings("eval " ++ restore ++ "\n", fake.requests());
     try std.testing.expectEqual(before + 4, fake.count());
     h.gpa = std.testing.allocator;
 }

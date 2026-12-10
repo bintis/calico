@@ -18,10 +18,9 @@ const memory = @import("../core/memory.zig");
 const surface_mod = @import("../core/surface.zig");
 const ui_mod = @import("../ui/ui.zig");
 const comp_mod = @import("../compositor/api.zig");
-const weather = @import("../center/weather.zig");
-const center_settings = @import("../center/settings.zig");
 const menu_mod = @import("menu.zig");
 const ws_menu = @import("ws_menu.zig");
+const bar_menu = @import("bar_menu.zig");
 const Shell = @import("../shell.zig").Shell;
 const Output = @import("../shell.zig").Output;
 const Page = @import("popup.zig").Page;
@@ -32,6 +31,9 @@ const bar_pill = @import("bar_pill.zig");
 const bar_dock = @import("bar_dock.zig");
 const bar_beside = @import("bar_beside.zig");
 const bar_slots = @import("bar_slots.zig");
+const bar_capsule = @import("bar_capsule.zig");
+const weather_mod = @import("bar_weather.zig");
+const bar_battery = @import("bar_battery.zig");
 
 const Surface = surface_mod.Surface;
 const Ui = ui_mod.Ui;
@@ -39,7 +41,8 @@ const Rect = ui_mod.Rect;
 
 pub const Id = enum(u32) {
     none = 0, launcher = 1, title, clock, tiling, volume, network,
-    notifications, power, media, show_desktop, resources, ime, workspace = 0x100, _,
+    notifications, power, media, show_desktop, resources, ime,
+    weather, battery, tray_more, workspace = 0x100, _,
 };
 
 pub const RunningApp = struct { class: []const u8, address: []const u8 };
@@ -47,19 +50,6 @@ pub const RunningApp = struct { class: []const u8, address: []const u8 };
 const tag_indicator = ui_mod.tag("bar.indicator", 0);
 pub const tag_active = ui_mod.tag("bar.active", 0);
 pub const tag_badge = ui_mod.tag("bar.badge", 0);
-
-const BarWeather = struct {
-    valid: bool = false,
-    temp: f32 = 0,
-    code: u8 = 0,
-    fahrenheit: bool = false,
-    fetched_at_s: i64 = 0,
-    attempt_at_s: i64 = 0,
-    fetching: bool = false,
-    shell: ?*Shell = null,
-};
-
-var bar_weather: BarWeather = .{};
 
 var ws_menu_entries = [_]menu_mod.Entry{
     .{ .id = 101, .label = "" }, .{ .id = 102, .label = "" },
@@ -163,6 +153,8 @@ pub const Bar = struct {
     tray_light: [tray_mod.max_items]bool = @splat(false),
     /// Dynamic width budget available for the centered capsule on this bar.
     center_avail: f32 = 420,
+    /// The items of the center capsule in the last build.
+    capsule: bar_capsule.State = .{},
     /// Floating capsule island rects used for click-through input in pill mode.
     islands: [24]Rect = @splat(.{}),
     island_n: usize = 0,
@@ -179,6 +171,8 @@ pub const Bar = struct {
     zoom_id: u32 = 0,
     /// Beside the Dock: the width of each panel in the last build. 0: not drawn.
     panel_w: [32]f32 = @splat(0),
+    /// Beside the Dock: the tray items are in view (the chevron opens them).
+    tray_open: bool = false,
     /// Per-slot anchors & metadata for custom multi-instance bar layouts.
     slot_rects: [config.max_slots]Rect = @splat(.{}),
     slot_kinds: [config.max_slots]config.AppletKind = @splat(.spacer),
@@ -212,17 +206,17 @@ pub const Bar = struct {
             .anchor = edge,
             .width = if (vert) thick else 0,
             .height = if (vert) 0 else thick,
-            .exclusive = if (at.band > 0) 0 else @intCast(h),
+            .exclusive = @intCast(if (at.band > 0) at.reserve else h),
         }, .{ .context = b, .build = build, .event = event });
         const slide = slideToBar(at.edge, 8);
         ui_mod.motion.slideIn(b.surface, tag_bar_root, slide[0], slide[1]);
-        maybeFetchWeather(shell);
+        readValues(shell);
         return b;
     }
 
     pub fn destroy(b: *Bar) void {
         bar_dock.release(b);
-        if (bar_weather.shell == b.shell) bar_weather.shell = null;
+        if (weather_mod.state.shell == b.shell) weather_mod.state.shell = null;
         b.surface.destroy();
         b.shell.gpa.destroy(b);
     }
@@ -301,7 +295,7 @@ pub const Bar = struct {
     }
 
     pub fn tick(b: *Bar) void {
-        maybeFetchWeather(b.shell);
+        readValues(b.shell);
         if (b.surface.case == .none) b.surface.case = .tick;
         b.surface.invalidate();
     }
@@ -339,8 +333,16 @@ fn barOf(context: *anyopaque) *Bar {
 
 pub const Applet = config.BarApplet;
 
+/// Read the weather and the battery for the applets that need them: for a new bar, for a
+/// new configuration, and each minute.
+pub fn readValues(sh: *Shell) void {
+    weather_mod.update(sh);
+    bar_battery.update(sh);
+}
+
+/// The zone in the usual bar. Beside the Dock see Bar.sideApplets.
 pub fn zoneOf(cfg: config.Config.Bar, a: Applet) config.BarZone {
-    return cfg.zoneOf(a);
+    return cfg.zoneOf(a, false);
 }
 
 pub const SysStats = struct { cpu_pct: f32 = 0, mem_pct: f32 = 0, gpu_pct: ?f32 = null };
@@ -348,217 +350,6 @@ pub const SysStats = struct { cpu_pct: f32 = 0, mem_pct: f32 = 0, gpu_pct: ?f32 
 pub fn readSysStats(sh: *const Shell) SysStats {
     const m = &sh.sysmon;
     return .{ .cpu_pct = m.cpu_pct, .mem_pct = m.mem_pct, .gpu_pct = m.gpu_pct };
-}
-
-fn weatherStyle(code: u8) struct { ui_mod.Icon, zui.Color } {
-    return switch (weather.sky(code)) {
-        .clear => .{ .sun, theme.warning },
-        .partly_cloudy => .{ .partly_cloudy, theme.warning },
-        .cloudy, .unknown => .{ .cloud, theme.text_secondary },
-        .fog => .{ .fog, theme.text_secondary },
-        .drizzle, .rain, .showers => .{ .rain, theme.accent },
-        .snow => .{ .snow, theme.text_secondary },
-        .thunder => .{ .thunder, theme.accent },
-    };
-}
-
-fn maybeFetchWeather(sh: *Shell) void {
-    if (!sh.config.current.bar.capsule_weather) return;
-    if (sh.popup.center.app) |app| {
-        if (app.weather_result) |res| {
-            switch (res.value) {
-                .weather => |w| {
-                    bar_weather.valid = true;
-                    bar_weather.temp = w.temperature;
-                    bar_weather.code = w.code;
-                    bar_weather.fahrenheit = app.values.unit == .fahrenheit;
-                    bar_weather.fetched_at_s = app.weather_at;
-                },
-                else => {},
-            }
-        }
-    }
-    const now_s = loop.realtimeS();
-    if (bar_weather.fetching) return;
-    if (bar_weather.valid and now_s - bar_weather.fetched_at_s < 1800) return;
-    if (!bar_weather.valid and bar_weather.attempt_at_s > 0 and now_s - bar_weather.attempt_at_s < 120) return;
-
-    var place: weather.Place = .{ .latitude = 35.68, .longitude = 139.77 };
-    var fahrenheit = false;
-    {
-        var tmp: std.heap.ArenaAllocator = .init(sh.gpa);
-        defer tmp.deinit();
-        const a = tmp.allocator();
-        if (files.baseDir(a, "XDG_CONFIG_HOME", ".config")) |cfg_base| {
-            for ([_][]const u8{
-                "calico-center/config.toml",
-                "calico-center/settings.toml",
-            }) |rel| {
-                const p = files.joinZ(a, &.{ cfg_base, rel }) orelse continue;
-                const text = files.read(a, p, 128 << 10) orelse continue;
-                const parsed = center_settings.parse(text);
-                fahrenheit = parsed.unit == .fahrenheit;
-                if (parsed.latitude != null and parsed.longitude != null) {
-                    place = .{ .latitude = parsed.latitude.?, .longitude = parsed.longitude.? };
-                    break;
-                }
-            }
-        }
-    }
-
-    var url_buf: [512]u8 = undefined;
-    var url = weather.forecastUrl(&url_buf, place) catch return;
-    var url_fbuf: [560]u8 = undefined;
-    if (fahrenheit) {
-        url = std.fmt.bufPrint(&url_fbuf, "{s}&temperature_unit=fahrenheit", .{url}) catch url;
-    }
-    bar_weather.fahrenheit = fahrenheit;
-    bar_weather.fetching = true;
-    bar_weather.attempt_at_s = now_s;
-    bar_weather.shell = sh;
-    if (!sh.procs.run(&.{ "curl", "-fsS", "--max-time", "8", url }, &bar_weather, onBarWeather)) {
-        bar_weather.fetching = false;
-    }
-}
-
-fn onBarWeather(context: *anyopaque, output: []const u8) void {
-    const bw: *BarWeather = @ptrCast(@alignCast(context));
-    bw.fetching = false;
-    const sh = bw.shell orelse return;
-    if (output.len == 0) return;
-    var arena: std.heap.ArenaAllocator = .init(sh.gpa);
-    defer {
-        arena.deinit();
-        memory.trimHeap();
-    }
-    const parsed = weather.parse(arena.allocator(), output) catch return;
-    defer parsed.deinit();
-    bw.temp = parsed.value.current.temperature_2m;
-    bw.code = parsed.value.current.weather_code;
-    bw.valid = true;
-    bw.fetched_at_s = loop.realtimeS();
-    sh.invalidateBars();
-}
-
-pub const CapsuleSlot = struct {
-    kind: config.CapsuleItem,
-    icon: ?ui_mod.Icon = null,
-    icon_col: zui.Color = theme.clear,
-    text: []const u8 = "",
-    text_col: zui.Color = theme.clear,
-    weight: ui_mod.Weight = .medium,
-    max_w: f32 = 220,
-    w: f32 = 0,
-};
-
-pub fn buildCapsuleSlots(
-    ui: *Ui,
-    b: *const Bar,
-    clock_text: []const u8,
-    avail_max: f32,
-    out: *[4]CapsuleSlot,
-) usize {
-    const sh = b.shell;
-    const cfg = sh.config.current.bar;
-    const combo = cfg.capsule_mode == .combo;
-    const mus_max: f32 = if (combo)
-        @max(@as(f32, 260), avail_max * 0.40)
-    else
-        @max(@as(f32, 340), avail_max - 40);
-    const win_max: f32 = if (combo)
-        @max(@as(f32, 280), avail_max * 0.44)
-    else
-        @max(@as(f32, 360), avail_max - 40);
-    var n: usize = 0;
-    const clk: CapsuleSlot = .{
-        .kind = .clock,
-        .text = clock_text,
-        .text_col = theme.text_primary,
-        .max_w = if (combo) 280 else 320,
-    };
-    for (cfg.capsule_order) |item| {
-        if (n >= out.len) break;
-        switch (item) {
-            .music => {
-                if (!cfg.capsule_music or !sh.media.playing()) continue;
-                const title = sh.media.title();
-                if (title.len == 0) continue;
-                out[n] = .{
-                    .kind = .music,
-                    .icon = .music,
-                    .icon_col = theme.accent,
-                    .text = title,
-                    .text_col = theme.text_primary,
-                    .weight = .regular,
-                    .max_w = mus_max,
-                };
-            },
-            .window => {
-                if (!cfg.capsule_window) continue;
-                const cl = sh.comp.snapshot.activeClient() orelse continue;
-                const label = if (cl.title.len > 0) cl.title else cl.class;
-                if (label.len == 0) continue;
-                out[n] = .{
-                    .kind = .window,
-                    .icon = .window,
-                    .icon_col = theme.text_secondary,
-                    .text = label,
-                    .text_col = theme.text_primary,
-                    .weight = .regular,
-                    .max_w = win_max,
-                };
-            },
-            .weather => {
-                if (!cfg.capsule_weather or !bar_weather.valid) continue;
-                const unit = if (bar_weather.fahrenheit) "F" else "C";
-                const ws = weatherStyle(bar_weather.code);
-                out[n] = .{
-                    .kind = .weather,
-                    .icon = ws[0],
-                    .icon_col = ws[1],
-                    .text = ui.fmt("{d:.0}°{s}", .{ bar_weather.temp, unit }),
-                    .text_col = theme.text_primary,
-                    .max_w = 96,
-                };
-            },
-            .clock => {
-                if (!cfg.capsule_clock) continue;
-                out[n] = clk;
-            },
-        }
-        n += 1;
-        if (!combo) break;
-    }
-    if (n == 0) {
-        out[0] = clk;
-        n = 1;
-    }
-
-    for (out[0..n]) |*s| {
-        const raw = ui.textWidth(s.text, theme.body, s.weight);
-        s.w = slotWidth(raw, s.icon != null, s.max_w);
-    }
-    return n;
-}
-
-pub fn slotWidth(raw_text_w: f32, has_icon: bool, max_w: f32) f32 {
-    const tw = @min(max_w, @ceil(raw_text_w) + 2);
-    return (if (has_icon) @as(f32, 18) else 0) + tw;
-}
-
-pub fn capsuleWidthFromSlots(avail_max: f32, slots: []const CapsuleSlot) f32 {
-    var total: f32 = 2 * theme.item_padding;
-    for (slots, 0..) |s, i| {
-        if (i > 0) total += 16;
-        total += s.w;
-    }
-    return @min(@max(@as(f32, 64), @floor(avail_max)), @ceil(total));
-}
-
-fn measureCapsule(ui: *Ui, b: *const Bar, clock_text: []const u8) f32 {
-    var slots: [4]CapsuleSlot = undefined;
-    const n = buildCapsuleSlots(ui, b, clock_text, b.center_avail, &slots);
-    return capsuleWidthFromSlots(b.center_avail, slots[0..n]);
 }
 
 fn mediaTextW(ui: *Ui, title: []const u8) f32 {
@@ -621,10 +412,12 @@ pub fn measureApplet(ui: *Ui, b: *const Bar, a: Applet, clock_text: []const u8) 
             const fit = @min(b.app_n, cap);
             break :blk if (fit == 0) 0 else @as(f32, @floatFromInt(fit)) * 30 - 2;
         },
-        .clock => measureCapsule(ui, b, clock_text),
+        .clock => bar_capsule.measure(ui, b, clock_text),
         .media => if (sh.media.present()) mediaTextW(ui, sh.media.title()) + 36 else 0,
         .tray => traybar.measure(b),
         .resources => measureResources(sh),
+        .weather => weather_mod.measure(ui),
+        .battery => if (bar_battery.present()) 32 else 0,
         .ime => @max(
             @as(f32, 30),
             @ceil(ui.textWidth(sh.kimpanel.shortBadge(), theme.caption, .bold)) + 14,
@@ -674,7 +467,6 @@ pub fn drawApplet(
     max_x: f32,
 ) f32 {
     const sh = b.shell;
-    const open = sh.popup.openPage();
     switch (a) {
         .launcher => return iconSlot(ui, b, .launcher, x, item_y, .apps, theme.text_primary),
         .workspaces => {
@@ -685,48 +477,7 @@ pub fn drawApplet(
             const end_x = appList(ui, b, x, item_y, max_x);
             return @max(0, end_x - x - 2);
         },
-        .clock => {
-            var slots: [4]CapsuleSlot = undefined;
-            const n = buildCapsuleSlots(ui, b, clock_text, b.center_avail, &slots);
-            const w = capsuleWidthFromSlots(b.center_avail, slots[0..n]);
-            const pill: Rect = .{ .x = @round(x), .y = item_y, .w = w, .h = theme.item_height };
-            b.pill = pill;
-            b.recordSlot(.clock, pill);
-            const pill_rad = theme.controlRadius(pill.h);
-            b.hover = ui.button(b.hitId(.clock), pill, pill_rad);
-            if (open == .center) ui.box(0, pill, pill_rad, theme.hover);
-            var sx = pill.x + theme.item_padding;
-            const end_limit = pill.x + pill.w - theme.item_padding;
-            for (slots[0..n], 0..) |s, i| {
-                if (i > 0) {
-                    if (sx + 16 > end_limit) break;
-                    const dot: Rect = .{ .x = sx, .y = pill.y, .w = 16, .h = pill.h };
-                    ui.label(dot, "·", theme.body, theme.text_tertiary, .bold, .center);
-                    sx += 16;
-                }
-                const avail = @max(0, end_limit - sx);
-                const sw = @min(s.w, avail);
-                if (sw < 12) break;
-                var tx = sx;
-                var tw = sw;
-                if (s.icon) |ic| {
-                    const ir: Rect = .{
-                        .x = sx,
-                        .y = pill.y + (pill.h - 14) / 2,
-                        .w = 14,
-                        .h = 14,
-                    };
-                    ui.icon(ir, ic, s.icon_col);
-                    tx += 18;
-                    tw = @max(0, sw - 18);
-                }
-                const tr: Rect = .{ .x = tx, .y = pill.y, .w = tw, .h = pill.h };
-                const al: ui_mod.Align = if (n == 1 and s.icon == null) .center else .start;
-                ui.fitted(tr, s.text, theme.body, s.text_col, s.weight, al);
-                sx += sw;
-            }
-            return w;
-        },
+        .clock => return bar_capsule.draw(ui, b, clock_text, x, item_y),
         .media => {
             if (!sh.media.present()) return 0;
             const title = sh.media.title();
@@ -816,6 +567,8 @@ pub fn drawApplet(
             return w;
         },
         .power => return iconSlot(ui, b, .power, x, item_y, .power, theme.text_primary),
+        .weather => return weather_mod.draw(ui, b, x, item_y),
+        .battery => return bar_battery.draw(ui, b, x, item_y),
     }
 }
 
@@ -957,6 +710,7 @@ fn build(context: *anyopaque, ui: *Ui) void {
     b.ws_rects = @splat(.{});
     b.pill = .{};
     b.hover = false;
+    b.capsule.begin();
     if (sh.popup.openPage() == .none or sh.popup.output != b.output) b.active_slot = null;
     collectApps(b);
 
@@ -999,7 +753,7 @@ fn build(context: *anyopaque, ui: *Ui) void {
     const all = &bar_cfg.item_order;
     b.center_avail = @max(@as(f32, 240), ui.width * 0.44);
 
-    const lay = bar_cfg.resolvedLayout();
+    const lay = bar_cfg.resolvedLayout(false);
     const use_lay = bar_cfg.custom_layout;
     // Measure left and right zones first to give the center capsule maximum room.
     var left_w: f32 = if (use_lay)
@@ -1150,6 +904,8 @@ fn appletHeightV(b: *Bar, a: Applet) f32 {
             break :blk if (n == 0) 0 else n * (ih + 2) - 2;
         },
         .resources => if (readSysStats(sh).gpu_pct != null) 90 else 60,
+        .battery => if (bar_battery.present()) ih else 0,
+        .weather => 2 * ih,
         else => ih,
     };
 }
@@ -1235,6 +991,17 @@ fn drawAppletV(ui: *Ui, b: *Bar, a: Applet, y: f32, clock_text: []const u8) f32 
             ui.fitted(r, badge, theme.caption, theme.text_primary, .bold, .center);
             b.anchors[@intFromEnum(Id.ime)] = r;
             return ih;
+        },
+        .weather => {
+            const r: Rect = .{ .x = 2, .y = y, .w = w - 4, .h = 2 * ih };
+            _ = ui.button(b.hitId(.weather), r, theme.r_s);
+            b.recordSlot(.weather, r);
+            const ic = weather_mod.nowIcon();
+            ui.icon(.{ .x = @round((w - 18) / 2), .y = y + 5, .w = 18, .h = 18 }, ic[0], ic[1]);
+            const tr: Rect = .{ .x = r.x, .y = y + 26, .w = r.w, .h = 16 };
+            const temp = weather_mod.tempText(ui);
+            ui.fitted(tr, temp, theme.caption, theme.text_primary, .medium, .center);
+            return r.h;
         },
         else => {
             const used = drawApplet(ui, b, a, @round((w - 32) / 2), y, clock_text, w);
@@ -1676,7 +1443,9 @@ fn event(context: *anyopaque, s: *Surface, ev: surface_mod.Event) void {
     switch (ev) {
         .hover => |hid| {
             bar_beside.hover(b, hid);
-            if (hid >= 0x200 and hid < 0x210 and hid - 0x200 < b.app_n) {
+            if (sh.preview.barHover(b, hid)) {
+                sh.ws_hover.close();
+            } else if (hid >= 0x200 and hid < 0x210 and hid - 0x200 < b.app_n) {
                 const idx = hid - 0x200;
                 sh.ws_hover.onAppHover(b, b.apps[idx].class, b.app_rects[idx]);
             } else if (hid > 0x100 and hid <= 0x110) {
@@ -1693,6 +1462,7 @@ fn event(context: *anyopaque, s: *Surface, ev: surface_mod.Event) void {
         },
         .release => |r| {
             sh.ws_hover.close();
+            sh.preview.close();
             if (traybar.release(b, r.id, r.button)) return;
             if (r.id >= id_plugin_base and r.id < id_plugin_base + sh.plugins.n) {
                 const idx = r.id - id_plugin_base;
@@ -1715,9 +1485,13 @@ fn event(context: *anyopaque, s: *Surface, ev: surface_mod.Event) void {
             if (r.button != .left and r.button != .right) return;
             if (r.id >= id_slot_base and r.id < id_slot_base + config.max_slots) {
                 const sidx: u8 = @intCast(r.id - id_slot_base);
+                if (r.button == .right and bar_menu.opensOn(b.slot_kinds[sidx]))
+                    return bar_menu.openBar(b, r.at);
                 b.active_slot = sidx;
                 sh.popup.anchor_override = b.slot_rects[sidx];
-                _ = bar_slots.triggerKind(
+                if (b.slot_kinds[sidx] == .clock) {
+                    bar_capsule.click(b, r.at[0]);
+                } else _ = bar_slots.triggerKind(
                     b,
                     b.slot_kinds[sidx],
                     r.button,
@@ -1728,11 +1502,18 @@ fn event(context: *anyopaque, s: *Surface, ev: surface_mod.Event) void {
             }
             b.active_slot = null;
             const id: Id = @enumFromInt(r.id);
+            if (r.button == .right and bar_menu.opensOn(id)) return bar_menu.openBar(b, r.at);
             switch (id) {
-                .none => sh.popup.close(),
+                // A press on an item that ends on a different item has no id.
+                .none, .title => if (r.button == .right and s.hitAt(r.at) == r.id) {
+                    bar_menu.openBar(b, r.at);
+                } else if (id == .none) sh.popup.close(),
                 .launcher => sh.launcher.toggle(b.output),
-                .clock => sh.popup.toggle(.center, b),
+                .clock => bar_capsule.click(b, r.at[0]),
                 .resources => sh.popup.toggle(.resources, b),
+                .weather => weather_mod.open(b, b.anchor(.weather)),
+                .battery => sh.popup.toggle(.power, b),
+                .tray_more => b.tray_open = !b.tray_open,
                 .ime => if (r.button == .right)
                     sh.kimpanel.toggle()
                 else
@@ -1756,7 +1537,6 @@ fn event(context: *anyopaque, s: *Surface, ev: surface_mod.Event) void {
                     };
                     sh.setLayoutMode(next, true);
                 } else sh.popup.toggle(.tiling, b),
-                .title => {},
                 .show_desktop => toggleShowDesktop(b),
                 else => if (r.id > 0x100 and r.id <= 0x110) {
                     if (r.button == .right) {
@@ -1804,13 +1584,4 @@ fn event(context: *anyopaque, s: *Surface, ev: surface_mod.Event) void {
         .closed => sh.barClosed(b),
         else => {},
     }
-}
-
-test "capsule slot width never rounds below fractional text width" {
-    // Reproduces "Default" (44.25 px) previously rounding down to 44.0 px and truncating to Defa…
-    const sw = slotWidth(44.25, true, 360);
-    try std.testing.expect(sw - 18 >= 44.25);
-    const slots = [_]CapsuleSlot{.{ .kind = .window, .icon = .window, .w = sw }};
-    const total = capsuleWidthFromSlots(600, &slots);
-    try std.testing.expect(total - 2 * theme.item_padding - 18 >= 44.25);
 }

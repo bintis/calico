@@ -30,7 +30,8 @@ pub const Event = union(enum) {
     leave,
     press: struct { id: u32, button: Button, at: [2]f32 },
     release: struct { id: u32, button: Button, at: [2]f32 },
-    scroll: struct { id: u32, dy: f32, at: [2]f32 },
+    /// finger: a touchpad; dy then follows the finger and needs no easing.
+    scroll: struct { id: u32, dy: f32, at: [2]f32, finger: bool = false },
     key: struct {
         sym: u32,
         text: []const u8,
@@ -38,6 +39,9 @@ pub const Event = union(enum) {
         shift: bool,
         alt: bool = false,
         logo: bool = false,
+        /// false for the key-release event (default true: the presses of old
+        /// clients stay unaffected).
+        pressed: bool = true,
     },
     commit: []const u8,
     preedit: []const u8,
@@ -60,6 +64,26 @@ pub const Options = struct {
     min_height: u32 = 0,
     /// Fill color of the whole window (alpha: the compositor blurs below).
     background: zui.Color,
+};
+
+pub const Cursor = enum {
+    default,
+    col_resize,
+    ew_resize,
+    ns_resize,
+    nwse_resize,
+    nesw_resize,
+
+    fn shape(cursor: Cursor) u32 {
+        return switch (cursor) {
+            .default => c.WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT,
+            .col_resize => c.WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_COL_RESIZE,
+            .ew_resize => c.WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_EW_RESIZE,
+            .ns_resize => c.WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NS_RESIZE,
+            .nwse_resize => c.WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NWSE_RESIZE,
+            .nesw_resize => c.WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NESW_RESIZE,
+        };
+    }
 };
 
 pub const Window = struct {
@@ -118,7 +142,12 @@ pub const Window = struct {
     /// False after the compositor asked to close the window.
     open: bool = true,
     maximized: bool = false,
+    /// True while the compositor shows no part of the window.
+    suspended: bool = false,
     button_serial: u32 = 0,
+    enter_serial: u32 = 0,
+    axis_finger: bool = false,
+    cursor: Cursor = .default,
     /// Group motions to start right after the next rebuild (page changes).
     after_build: [4]zui.Motion = undefined,
     after_tags: [4]zui.Tag = undefined,
@@ -209,6 +238,25 @@ pub const Window = struct {
         w.pressed = 0;
         c.xdg_toplevel_move(t, seat, w.button_serial);
         _ = c.wl_display_flush(w.display);
+    }
+
+    /// Resize from a window edge. `edges` is an xdg_toplevel.resize_edge
+    /// value: 1 top, 2 bottom, 4 left, 8 right, or a sum for a corner.
+    pub fn startResize(w: *Window, edges: u32) void {
+        const t = w.toplevel orelse return;
+        const seat = w.seat orelse return;
+        w.pressed = 0;
+        c.xdg_toplevel_resize(t, seat, w.button_serial, edges);
+        _ = c.wl_display_flush(w.display);
+    }
+
+    /// Set the pointer shape. The shape stays until the next call or until
+    /// the pointer enters the window again.
+    pub fn setCursor(w: *Window, cursor: Cursor) void {
+        if (w.cursor == cursor or w.pointer_at == null) return;
+        w.cursor = cursor;
+        const d = w.cursor_device orelse return;
+        c.wp_cursor_shape_device_v1_set_shape(d, w.enter_serial, cursor.shape());
     }
 
     pub fn toggleMaximize(w: *Window) void {
@@ -447,7 +495,8 @@ fn global(data: ?*anyopaque, registry: ?*c.struct_wl_registry, name: u32, interf
     if (eql(u8, id, "wl_compositor")) {
         w.compositor = @ptrCast(c.wl_registry_bind(registry, name, &c.wl_compositor_interface, @min(version, 4)));
     } else if (eql(u8, id, "xdg_wm_base")) {
-        w.wm_base = @ptrCast(c.wl_registry_bind(registry, name, &c.xdg_wm_base_interface, @min(version, 2)));
+        const iface = &c.xdg_wm_base_interface;
+        w.wm_base = @ptrCast(c.wl_registry_bind(registry, name, iface, @min(version, 6)));
         _ = c.xdg_wm_base_add_listener(w.wm_base, &wm_base_listener, w);
     } else if (eql(u8, id, "wp_viewporter")) {
         w.viewporter = @ptrCast(c.wl_registry_bind(registry, name, &c.wp_viewporter_interface, 1));
@@ -499,12 +548,15 @@ fn toplevelConfigure(
     const w = windowOf(data);
     w.pending = .{ @intCast(@max(0, width)), @intCast(@max(0, height)) };
     var is_max = false;
+    var is_hidden = false;
     if (states) |arr| if (arr.data != null and arr.size >= @sizeOf(u32)) {
         const ptr: [*]const u32 = @ptrCast(@alignCast(arr.data));
         for (ptr[0 .. arr.size / @sizeOf(u32)]) |st| {
             if (st == c.XDG_TOPLEVEL_STATE_MAXIMIZED) is_max = true;
+            if (st == c.XDG_TOPLEVEL_STATE_SUSPENDED) is_hidden = true;
         }
     };
+    w.suspended = is_hidden;
     if (w.maximized != is_max) {
         w.maximized = is_max;
         w.dirty = true;
@@ -573,6 +625,8 @@ fn fixed(v: c.wl_fixed_t) f32 {
 fn enter(data: ?*anyopaque, _: Pointer, serial: u32, _: ?*c.struct_wl_surface, x: c.wl_fixed_t, y: c.wl_fixed_t) callconv(.c) void {
     const w = windowOf(data);
     if (w.cursor_device) |d| c.wp_cursor_shape_device_v1_set_shape(d, serial, c.WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT);
+    w.enter_serial = serial;
+    w.cursor = .default;
     w.pointer_at = .{ fixed(x), fixed(y) };
     w.emit(.{ .motion = w.pointer_at.? });
     w.updateHover();
@@ -622,10 +676,19 @@ fn axis(data: ?*anyopaque, _: Pointer, _: u32, which: u32, value: c.wl_fixed_t) 
     w.hover = 0;
     w.redraw_timer.after(270);
     // Smooth scrolling: logical pixels (one wheel notch is 10 units: 40 px).
-    w.emit(.{ .scroll = .{ .id = w.hitAt(p), .dy = fixed(value) * 4, .at = p } });
+    w.emit(.{ .scroll = .{
+        .id = w.hitAt(p),
+        .dy = fixed(value) * 4,
+        .at = p,
+        .finger = w.axis_finger,
+    } });
 }
-fn pointerFrame(_: ?*anyopaque, _: Pointer) callconv(.c) void {}
-fn axisSource(_: ?*anyopaque, _: Pointer, _: u32) callconv(.c) void {}
+fn pointerFrame(data: ?*anyopaque, _: Pointer) callconv(.c) void {
+    windowOf(data).axis_finger = false;
+}
+fn axisSource(data: ?*anyopaque, _: Pointer, source: u32) callconv(.c) void {
+    windowOf(data).axis_finger = source == c.WL_POINTER_AXIS_SOURCE_FINGER;
+}
 fn axisStop(_: ?*anyopaque, _: Pointer, _: u32, _: u32) callconv(.c) void {}
 fn axisDiscrete(_: ?*anyopaque, _: Pointer, _: u32, _: i32) callconv(.c) void {}
 const pointer_listener: c.struct_wl_pointer_listener = .{
@@ -659,7 +722,7 @@ fn keyEnter(_: ?*anyopaque, _: Keyboard, _: u32, _: ?*c.struct_wl_surface, _: ?*
 fn keyLeave(data: ?*anyopaque, _: Keyboard, _: u32, _: ?*c.struct_wl_surface) callconv(.c) void {
     windowOf(data).repeat.stop();
 }
-fn emitKeyCode(w: *Window, code: u32) void {
+fn emitKeyCode(w: *Window, code: u32, pressed: bool) void {
     const st = w.xkb_state orelse return;
     const sym = c.xkb_state_key_get_one_sym(st, code + 8);
     var text: [16]u8 = undefined;
@@ -670,6 +733,8 @@ fn emitKeyCode(w: *Window, code: u32) void {
     const effective = c.XKB_STATE_MODS_EFFECTIVE;
     const alt = c.xkb_state_mod_name_is_active(st, c.XKB_MOD_NAME_ALT, effective) > 0;
     const logo = c.xkb_state_mod_name_is_active(st, c.XKB_MOD_NAME_LOGO, effective) > 0;
+    // The release of a key reports the state after the key is up; the xkb
+    // state is updated by the compositor before the event arrives.
     w.emit(.{ .key = .{
         .sym = sym,
         .text = text[0..len],
@@ -677,16 +742,28 @@ fn emitKeyCode(w: *Window, code: u32) void {
         .shift = shift,
         .alt = alt,
         .logo = logo,
+        .pressed = pressed,
     } });
 }
 fn key(data: ?*anyopaque, _: Keyboard, _: u32, _: u32, code: u32, state: u32) callconv(.c) void {
     const w = windowOf(data);
     if (state == c.WL_KEYBOARD_KEY_STATE_RELEASED) {
         w.repeat.release(code);
+        // Only the release of a modifier is reported: clients that never
+        // checked the flag keep their behavior for the other keys, while
+        // clients that track a hold (like the freeze of a sort) can react.
+        const st = w.xkb_state;
+        if (st) |s| {
+            const sym = c.xkb_state_key_get_one_sym(s, code + 8);
+            // XKB_KEY_Shift_L..XKB_KEY_Hyper_R are 0xffe1..0xffee (stable
+            // X11 keysyms); the level-3 shift is 0xfe03.
+            const modifier = (sym >= 0xffe1 and sym <= 0xffee) or sym == 0xfe03;
+            if (modifier) emitKeyCode(w, code, false);
+        }
         return;
     }
     if (state != c.WL_KEYBOARD_KEY_STATE_PRESSED) return;
-    emitKeyCode(w, code);
+    emitKeyCode(w, code, true);
     const repeats = if (w.keymap) |km| c.xkb_keymap_key_repeats(km, code + 8) != 0 else false;
     w.repeat.press(code, repeats);
 }
@@ -698,7 +775,7 @@ fn repeatInfo(data: ?*anyopaque, _: Keyboard, rate: i32, delay: i32) callconv(.c
     windowOf(data).repeat.info(rate, delay);
 }
 fn onRepeat(context: *anyopaque, code: u32) void {
-    emitKeyCode(windowOf(context), code);
+    emitKeyCode(windowOf(context), code, true);
 }
 fn onTiCommit(context: *anyopaque, text: []const u8) void {
     const w = windowOf(context);

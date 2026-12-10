@@ -109,6 +109,8 @@ stdenv.mkDerivation {
     install -Dm644 $src/shell/data/com.calico.Settings.desktop $out/share/applications/com.calico.Settings.desktop
     install -Dm644 $src/shell/data/calico-shell.svg $out/share/icons/hicolor/scalable/apps/calico-shell.svg
     install -Dm644 $src/shell/data/calico-shell.svg $out/share/pixmaps/calico-shell.svg
+    install -Dm644 $src/shell/data/com.calico.Taskmgr.desktop $out/share/applications/com.calico.Taskmgr.desktop
+    install -Dm644 $src/shell/data/calico-taskmgr.svg $out/share/icons/hicolor/scalable/apps/calico-taskmgr.svg
     # Bundled plugin (liuguang). Its state is kept in
     # ~/.config/calico-shell/plugin-state/ because this directory is read-only.
     # Other optional plugins are not bundled by default (for example calico-plugin-qqtui).
@@ -130,6 +132,8 @@ stdenv.mkDerivation {
     install -Dm644 -t $out/share/calico-shell/tray-icons ${../icons/tray}/*.svg
     substituteInPlace $out/share/applications/com.calico.Settings.desktop \
       --replace-fail "Exec=calico-shell settings" "Exec=$out/bin/calico-shell settings"
+    substituteInPlace $out/share/applications/com.calico.Taskmgr.desktop \
+      --replace-fail "Exec=calico-taskmgr" "Exec=$out/bin/calico-taskmgr"
     wrapProgram $out/bin/calico-shell \
       --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath [ vulkan-loader ]}
     wrapProgram $out/bin/calico-taskmgr \

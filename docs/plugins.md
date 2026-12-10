@@ -51,9 +51,10 @@ Set `kind = "applet"` or `kind = "both"`.
 
 | Key | Value |
 | --- | --- |
-| `zone` | `left`, `center`, `right` or `off`. |
+| `zone` | `left`, `center`, `right` or `off`. With `off` the bar does not show the applet. Its commands still work. A custom bar layout shows the applet where the user puts it, also with `off`. |
+| `zone_was` | Optional. The default `zone` of an earlier release of the plugin. The shell ignores this zone in a state file of an earlier shell release. |
 | `icon` | An icon name or a file in the plugin directory. |
-| `icon_only` | `true` shows only the icon. |
+| `icon_only` | `true` shows only the icon. Beside the Dock the tray chevron shows and hides this icon while it has no badge. |
 | `on_click`, `on_right_click` | Commands for the mouse buttons. |
 | `on_scroll_up`, `on_scroll_down` | Commands for the scroll wheel. |
 | `window` | A command for a dropdown window. A click on the applet opens it in a terminal. The next click closes it. |
@@ -261,7 +262,7 @@ By default, **`calico-shell` bundles `liuguang` and `taskmgr`** alongside the bu
 
 | Plugin | Default Packaging | Description |
 |---|---|---|
-| `plugins/taskmgr` | **Bundled & Enabled** | **Task Manager**: a bar button that opens the task manager window (`calico-taskmgr`). The window follows the Windows Task Manager layout: a process tree (Apps and Background processes), performance, app history, startup apps, users, details and services (systemd and runit). A right click on a process opens the action menu: end task, end process tree, priority, open file location, copy, go to details. The window uses the shell theme; it has no hardcoded colors. |
+| `plugins/taskmgr` | **Bundled & Enabled** (bar icon off) | **Task Manager**: the task manager window (`calico-taskmgr`). Right-click an empty part of the bar, the Dock or the desktop and select **Task Manager**, or run `calicoctl taskmgr open`. The keys that the onboarding guide writes include `Ctrl+Shift+Escape` for it. To show the bar icon, set **Bar position** of the plugin in **Settings → Plugins**. The window follows the Windows Task Manager layout: a process tree (Apps and Background processes), performance, app history, startup apps, users, details and services (systemd and runit). A right click on a process opens the action menu: end task, end process tree, priority, open file location, copy, go to details. The window uses the shell theme; it has no hardcoded colors. |
 | `plugins/liuguang` | **Bundled & Enabled** | **Liuguang Live Wallpaper**: low-overhead video and animated desktop background provider with a bar menu (requires [liuguang](https://github.com/suluoMISS/liuguang)). |
 | `plugins/ghostty` | Optional (not bundled) | **Ghostty Theme Sync**: syncs Ghostty background, text color, and opacity with the shell. |
 | `plugins/looking-glass` | Optional (not bundled) | **Looking Glass**: reserves a dedicated workspace labeled `LG` for `looking-glass-client`. |

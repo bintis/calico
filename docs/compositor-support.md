@@ -8,8 +8,8 @@ All supported compositors work out of the box with their **official upstream pac
 
 | Surface / Module | Capabilities |
 |---|---|
-| **Bar** | Launcher button, workspaces, running apps, center capsule (music, active window, weather, clock), system tray, resource monitor, tiling toggle, volume, network, notifications, power menu, show desktop; supports full-width bar, pill islands, custom polygon shapes, and dock-beside modes. |
-| **Dock** | Pinned and running app icons, overlap auto-hide, Genie minimize animation. |
+| **Bar** | Launcher button, workspaces, running apps, center capsule (music, active window, weather, clock), system tray, resource monitor, tiling toggle, volume, network, weather, battery, notifications, power menu, show desktop; supports a full-width bar, islands, and custom polygon shapes. The default of the islands is a split taskbar: weather at the left, the Dock at the center, status at the right. `[bar] beside_dock = false` gives floating islands at the bar edge. |
+| **Dock** | Pinned and running app icons, launcher button, the application name and the song (islands beside the Dock), overlap auto-hide, Genie minimize animation. |
 | **Desktop** | Cross-fading wallpapers, dynamic wallpaper accent colors, desktop icons & right-click menu, desktop widgets, interactive Desktop Edit Mode. |
 | **Launcher** | Grid / list views, app search (fuzzy & pinyin initials), built-in calculator. |
 | **Control Center** | Media controls (MPD / MPRIS / lyrics), calendar, weather, system stats. |
@@ -33,23 +33,27 @@ All supported compositors work out of the box with their **official upstream pac
 | **IME Candidate Popup: Caret Cursor Following** | ✅ Exact on Fcitx5 immodules / XWayland; also exact on pure `text-input-v3` with optional `hypr-ime-cursor` (otherwise active window bottom-left) | ✅ Exact on Fcitx5 immodules / XWayland; active window bottom-left on pure `text-input-v3` | ✅ Exact on Fcitx5 immodules / XWayland; active window bottom-left on pure `text-input-v3` | ➖ Fixed fallback position (`niri` IPC does not expose window screen coordinates) | ➖ Fixed fallback unless Fcitx5 reports absolute screen coords |
 | **Bar Applet Dropdown Windows** (`calico.drop.*`, e.g. `qqtui`) | ✅ (exact floating placement + slide animation) | ➖ Opens floating automatically | ➖ Opens as normal window | ✅ (auto-floating + exact placement under bar item) | ➖ Opens as normal window |
 | **Layout Mode Switching** (Tile / Scroll / Float) | ✅ (global & per-workspace) | ✅ (active workspace) | ❌ | ❌ (native scrolling + window float toggle) | ❌ |
-| **Settings: Graphical Display Configuration** | ✅ (`hyprland.lua`) | ✅ (`wlr-output-management`) | ✅ (`wlr-output-management`) | ✅ (`wlr-output-management` + `appearance.kdl` `output` blocks) | ➖ Depends on `wlr-output-management` |
+| **Settings: Graphical Display Configuration** | ✅ (`hyprland.lua`) | ✅ (`wlr-output-management`) | ✅ (`wlr-output-management`) | ✅ (`wlr-output-management` + `appearance.kdl` `output` blocks) | ❌ (driver `none` has no `outputs_config`, so the Displays page is hidden) |
 | **Settings: Compositor Appearance & Input Sync** | ✅ Full sync (`hyprland.lua`) | ✅ Most keys live via IPC | ➖ Gaps, active hint, snap & input (`cosmic-config`) | ✅ Most keys via `appearance.kdl` live reload | ❌ |
 | **Settings: Graphical Window Rules Page** | ✅ (`window-rules.lua`) | ✅ (`window-rules.umbriel.toml`) | ❌ | ❌ | ❌ |
 | **Settings: Graphical Shortcuts Page** | ✅ | ❌ | ❌ | ❌ | ❌ |
 | **Workspace Overview Integration** | ✅ (shell overview / `hymission`) | ✅ (native overview) | ❌ | ✅ (native overview) | ❌ |
 
+The lock screen does not depend on the compositor. It needs the PAM helper `unix_chkpwd` on Arch, Ubuntu, and the tarball install. Release v0.1.0 cannot find this helper outside NixOS. See [Installation Guide FAQ 4](install.md#4-how-does-lock-screen-password-authentication-work).
+
 ## Default Session Shortcuts
 
-Default (and recommended) bindings in official Calico sessions — customizable via `calico-shell settings` or your compositor config (full Hyprland session config in [`config/calico.lua`](../config/calico.lua)):
+The official Calico sessions of the Nix flake (`nix/calico-session.nix` and `nix/calico-sessions.nix`) bind the keys in this table. Each session starts from the default configuration of its compositor. Thus the keys are different on each compositor. `Mod` is `Super` in a normal session. niri and umbriel use `Alt` as `Mod` when they run nested in another compositor.
 
-| Shortcut | Action |
-|---|---|
-| `Super` (tap) / `Super+R` / `Super+/` | Toggle application launcher |
-| `Alt+Tab` / `Alt+Shift+Tab` | Window switcher (Flip 3D / Grid / Cover Flow) |
-| `Super+Tab` / `Super+A` | Workspace overview (`hymission` on Hyprland, native overview on niri) |
-| `Super+L` | Lock screen |
-| `Super+V` | Clipboard history |
-| `Super+M` | Minimize active window (with Genie animation) |
-| `Super+,` | Open `calico-shell settings` |
-| `Print` / `Super+Print` | Full / region screenshot (file + clipboard) |
+For a manual deployment, use the canonical keys of the onboarding guide. See [Installation Guide §5.2](install.md#2-autostart--useful-keybindings).
+
+| Action | Hyprland ([`config/calico.lua`](../config/calico.lua)) | niri | umbriel | COSMIC (`cosmic-comp` 1.12 defaults + [`system_actions.ron`](../plugins/cosmic/system_actions.ron)) |
+|---|---|---|---|---|
+| Application launcher | `Super` (tap) / `Super+R` / `Super+/` | `Mod+R` / `Mod+/` | `Mod` (tap) / `Mod+/` | `Super` (tap) / `Super+/` / `Super+A` |
+| Window switcher (next / previous) | `Alt+Tab` / `Alt+Shift+Tab` | `Alt+Tab` / `Alt+Shift+Tab` | `Alt+Tab` / `Alt+Shift+Tab` | `Alt+Tab` / `Alt+Shift+Tab`, `Super+Tab` / `Super+Shift+Tab` |
+| Workspace overview | `Super+A` (all) / `Super+Tab` (current), only with `hymission` | `Mod+A` / `Mod+O` (native overview) | `Mod+O` (native overview) | ➖ Not from `calico-shell` |
+| Lock screen | `Super+L` | `Mod+L` / `Super+Alt+L` | `Mod+Alt+L` (`Mod+L` moves the focus) | `Super+Escape` |
+| Clipboard history | `Super+V` | `Mod+V` | `Mod+V` | ➖ Not bound |
+| Minimize active window (Genie) | `Super+M` | ➖ niri has no minimize state | ➖ Not bound | ➖ Not bound |
+| `calico-shell settings` | `Super+,` | `Mod+,` | `Mod+,` | ➖ Not bound |
+| Screenshot | `Print` / `Super+Print` (file + clipboard) | `Print` / `Ctrl+Print` / `Alt+Print` (niri screenshot) | ➖ Not bound | `Print` (COSMIC screenshot) |

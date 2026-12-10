@@ -97,16 +97,18 @@ pub const Auth = struct {
     }
 
     /// True when a check can succeed: the test password is set, the shell
-    /// runs as root, /etc/shadow is readable, or pam_unix has its setuid
-    /// helper. Without one of these the shell must not lock (the user could
-    /// not unlock again).
+    /// runs as root, /etc/shadow is readable, or pam_unix has its helper
+    /// (unix_chkpwd owned by root with the setuid or setgid bit). Without
+    /// one of these the shell must not lock (the user could not unlock again).
     pub fn available(a: *const Auth) bool {
         if (testPassword() != null) return true;
         if (a.userName().len == 0) return false;
         if (c.geteuid() == 0 or c.access("/etc/shadow", c.R_OK) == 0) return true;
-        var st: c.struct_stat = undefined;
-        if (c.stat("/run/wrappers/bin/unix_chkpwd", &st) != 0) return false;
-        return st.st_uid == 0 and st.st_mode & c.S_ISUID != 0;
+        for (helperPaths(nixPam())) |path| {
+            var st: c.struct_stat = undefined;
+            if (c.stat(path.ptr, &st) == 0 and helperUsable(st.st_uid, st.st_mode)) return true;
+        }
+        return false;
     }
 
     /// Start a check of secret (copied). Returns false when a check runs.
@@ -123,6 +125,38 @@ pub const Auth = struct {
         return true;
     }
 };
+
+/// The unix_chkpwd paths that pam_unix uses. A Nix libpam uses the NixOS
+/// setuid wrapper. A distribution libpam uses the /usr/bin (Arch), /usr/sbin
+/// (Fedora) or /sbin (Debian, Ubuntu) helper.
+fn helperPaths(nix_pam: bool) []const [:0]const u8 {
+    return if (nix_pam)
+        &.{"/run/wrappers/bin/unix_chkpwd"}
+    else
+        &.{ "/usr/bin/unix_chkpwd", "/usr/sbin/unix_chkpwd", "/sbin/unix_chkpwd" };
+}
+
+/// True when a helper with this owner and mode can read /etc/shadow: owned
+/// by root, with the setuid bit (Arch, Fedora, NixOS) or the setgid bit
+/// (the shadow group of Debian and Ubuntu).
+fn helperUsable(uid: c.uid_t, mode: c.mode_t) bool {
+    return uid == 0 and mode & (c.S_ISUID | c.S_ISGID) != 0;
+}
+
+/// True when the libpam of this process comes from the Nix store.
+fn nixPam() bool {
+    var nix = false;
+    _ = std.c.dl_iterate_phdr(onLoadedObject, &nix);
+    return nix;
+}
+
+fn onLoadedObject(info: *std.c.dl_phdr_info, _: usize, data: ?*anyopaque) callconv(.c) c_int {
+    const name = std.mem.span(info.name orelse return 0);
+    if (std.mem.indexOf(u8, name, "/libpam.so") == null) return 0;
+    const nix: *bool = @ptrCast(@alignCast(data.?));
+    nix.* = std.mem.startsWith(u8, name, "/nix/store/");
+    return 1;
+}
 
 /// Copy the current process's login name (from getpwuid(getuid())) into `buf`.
 pub fn currentProcessUser(buf: []u8) []const u8 {
@@ -224,6 +258,27 @@ test "padded secret" {
     const p = padded("abc");
     try std.testing.expectEqual(@as(u8, 'c'), p[2]);
     try std.testing.expectEqual(@as(u8, 0), p[3]);
+}
+
+test "helper paths follow the origin of libpam" {
+    const nix = helperPaths(true);
+    try std.testing.expectEqual(@as(usize, 1), nix.len);
+    try std.testing.expectEqualStrings("/run/wrappers/bin/unix_chkpwd", nix[0]);
+    const distro = helperPaths(false);
+    try std.testing.expectEqual(@as(usize, 3), distro.len);
+    try std.testing.expectEqualStrings("/usr/bin/unix_chkpwd", distro[0]);
+    try std.testing.expectEqualStrings("/usr/sbin/unix_chkpwd", distro[1]);
+    try std.testing.expectEqualStrings("/sbin/unix_chkpwd", distro[2]);
+    _ = nixPam();
+}
+
+test "helper is usable only when root owns it with setuid or setgid" {
+    try std.testing.expect(helperUsable(0, 0o104755));
+    try std.testing.expect(helperUsable(0, 0o102755));
+    try std.testing.expect(helperUsable(0, 0o106755));
+    try std.testing.expect(!helperUsable(0, 0o100755));
+    try std.testing.expect(!helperUsable(1000, 0o104755));
+    try std.testing.expect(!helperUsable(1000, 0o102755));
 }
 
 test "setUser copies NUL-terminated name and respects busy" {

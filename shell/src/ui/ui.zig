@@ -8,6 +8,7 @@ const std = @import("std");
 const zui = @import("zui");
 const theme = @import("../theme.zig");
 const text_mod = @import("../core/text.zig");
+const font_fallback = @import("../core/font_fallback.zig");
 const config = @import("../core/config.zig");
 pub const icons = @import("icons.zig");
 pub const liquid = @import("liquid.zig");
@@ -616,6 +617,7 @@ pub const Ui = struct {
                 hi = prev;
             }
         }
+        best = font_fallback.cutPoint(value, best);
         return if (best > 0) ui.fmt("{s}…", .{value[0..best]}) else "";
     }
 

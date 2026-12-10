@@ -242,6 +242,9 @@ pub const namespaces = [_]Namespace{
             .{ .name = "close-selected", .help = "Close the selected window." },
         },
     },
+    .{ .name = "preview", .summary = "The window preview of the Dock and the bar.", .commands = &.{
+        .{ .name = "state", .help = "Print the preview state." },
+    } },
     .{
         .name = "clipboard",
         .summary = "Control the clipboard history overlay (Win+V).",
@@ -549,6 +552,10 @@ pub const namespaces = [_]Namespace{
     } },
     .{ .name = "calendar", .summary = "Print a month of the calendar.", .commands = &.{
         .{ .name = "month", .args = "[YYYY-MM]", .help = "Print a month (default: this month)." },
+    } },
+    .{ .name = "taskmgr", .summary = "Control the task manager window.", .commands = &.{
+        .{ .name = "state", .help = "Print if the task manager is installed." },
+        .{ .name = "open", .help = "Open the task manager, or raise its window." },
     } },
     .{ .name = "settings", .summary = "Control the settings program.", .commands = &.{
         .{

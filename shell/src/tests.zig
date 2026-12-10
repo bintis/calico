@@ -13,6 +13,7 @@ test {
     _ = @import("core/calendar.zig");
     _ = @import("core/memory.zig");
     _ = @import("core/text.zig");
+    _ = @import("core/font_fallback.zig");
     _ = @import("core/trace.zig");
     _ = @import("core/log.zig");
     _ = @import("core/images.zig");
@@ -52,6 +53,7 @@ test {
     _ = @import("services/battery.zig");
     _ = @import("center/tests.zig");
     _ = @import("core/files.zig");
+    _ = @import("core/keybinds.zig");
     _ = @import("services/mime.zig");
     _ = @import("services/runner.zig");
     _ = @import("services/trash.zig");
@@ -94,12 +96,20 @@ test {
     _ = @import("surfaces/bar_pill.zig");
     _ = @import("surfaces/bar_dock.zig");
     _ = @import("surfaces/bar_beside.zig");
+    _ = @import("surfaces/bar_weather.zig");
+    _ = @import("surfaces/bar_battery.zig");
+    _ = @import("surfaces/dock_layout.zig");
+    _ = @import("surfaces/dock_capsule.zig");
+    _ = @import("surfaces/bar_capsule.zig");
     _ = @import("surfaces/bar_shape.zig");
     _ = @import("surfaces/ws_menu.zig");
+    _ = @import("surfaces/bar_menu.zig");
+    _ = @import("services/taskmgr.zig");
     _ = @import("surfaces/pages_volume.zig");
     _ = @import("core/ws_names.zig");
     _ = @import("services/ws_reserve.zig");
     _ = @import("surfaces/ws_hover.zig");
+    _ = @import("surfaces/preview.zig");
     _ = @import("settings/pages_display.zig");
     _ = @import("services/portal.zig");
     _ = @import("settings/pages_ime.zig");

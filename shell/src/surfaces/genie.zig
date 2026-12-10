@@ -187,6 +187,8 @@ pub const Genie = struct {
     ) void {
         const sh = g.shell;
         if (g.phase != .idle) g.finishNow(true);
+        // The preview uses the same capture queue, with small thumbnails.
+        sh.preview.close();
         if (address.len == 0 or !sh.capture.available() or sh.switcher.isOpen() or
             !sh.config.current.hyprland.genie_effect or !config.animOn())
         {

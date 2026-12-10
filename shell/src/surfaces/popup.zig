@@ -77,6 +77,9 @@ pub const Popup = struct {
     anchor_y: f32 = 0,
     /// The next open() uses this rectangle of the bar, not the rectangle of a bar item.
     anchor_override: ?Rect = null,
+    /// The page that closed last, and the time (justClosed).
+    closed_page: Page = .none,
+    closed_ns: u64 = 0,
     timer: timer_mod.Timer = .{},
     hold_timer: timer_mod.Timer = .{},
     net_timer: timer_mod.Timer = .{},
@@ -113,6 +116,13 @@ pub const Popup = struct {
         return if (p.closing or p.surface == null) .none else p.page;
     }
 
+    /// The page closed a moment ago on the output `o`: the press that is under
+    /// way was outside the popup and closed it.
+    pub fn justClosed(p: *const Popup, page: Page, o: *const Output) bool {
+        if (p.closed_page != page or p.output != o or p.openPage() != .none) return false;
+        return loop.nowNs() -| p.closed_ns < 100 * std.time.ns_per_ms;
+    }
+
     pub fn centerAxis(p: *Popup, sf: ?*Surface, dy: f32) bool {
         if (p.closing or p.page != .center or p.surface == null or p.surface != sf) return false;
         return p.center.axis(dy);
@@ -128,6 +138,7 @@ pub const Popup = struct {
 
     pub fn open(p: *Popup, page: Page, bar: *Bar) void {
         p.shell.ws_hover.close();
+        p.shell.preview.destroyNow();
         const was_open = p.openPage() != .none;
         const same_output = p.output == bar.output;
         p.hold_timer.cancel();
@@ -250,6 +261,8 @@ pub const Popup = struct {
         const s = p.surface orelse return;
         if (p.closing) return;
         if (p.page == .workspace) ws_page.stop(p);
+        p.closed_page = p.page;
+        p.closed_ns = loop.nowNs();
         p.closing = true;
         p.hold_timer.cancel();
         p.net_timer.cancel();

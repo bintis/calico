@@ -4,6 +4,10 @@
 //! The reader does not run Lua. It follows dofile, pcall(dofile, ...) and
 //! require from the root file and replays hl.bind and hl.unbind in load order.
 //! It expands numeric for loops and ipairs loops over literal tables.
+//! It records "local NAME = expr" with the value of expr (strings, integers,
+//! "..", integer "+ - * %" and literal tables) and replays the calls of expr.
+//! With the memory map of the running Hyprland, it skips the block
+//! "if hl.plugin and hl.plugin.NAME then ... end" when libNAME.so is not loaded.
 //! It skips function bodies, because they do not run at load time.
 //! The writer renders the user shortcut file ($XDG_CONFIG_HOME/calico-shell/binds.lua)
 //! and the Lua text that applies a change to a running Hyprland.
@@ -55,6 +59,9 @@ pub const Env = struct {
     home: []const u8 = "",
     /// A file to leave out (the user shortcut file, for the base view).
     skip: []const u8 = "",
+    /// The /proc/<pid>/maps text of the running Hyprland. Null: unknown, and
+    /// every "if hl.plugin and hl.plugin.NAME then" block runs.
+    maps: ?[]const u8 = null,
     read: ReadFn = readFile,
 };
 
@@ -266,7 +273,8 @@ fn strValue(a: Allocator, raw: []const u8) []const u8 {
 
 const Value = union(enum) { str: []const u8, num: i64, list: []const Item };
 const Item = struct { key: []const u8 = "", value: Value };
-const Var = struct { name: []const u8, value: Value };
+/// value null: the variable exists, but the reader does not know its value.
+const Var = struct { name: []const u8, value: ?Value };
 const Range = struct { from: usize, to: usize };
 const Src = struct { text: []const u8, toks: []const Tok, file: u8 };
 
@@ -322,6 +330,18 @@ const Reader = struct {
                 i = try r.forLoop(s, i);
                 continue;
             }
+            if (std.mem.eql(u8, w, "if") and r.pluginMissing(s, i)) {
+                i = skipBlock(s, i);
+                continue;
+            }
+            if (std.mem.eql(u8, w, "local") and s.toks[i + 1].tag == .name and isOp(s, i + 2, "=")) {
+                const value = r.eval(s, .{ .from = i + 3, .to = exprEnd(s, i + 3) });
+                try r.vars.append(r.a, .{ .name = text(s, i + 1), .value = value });
+                // The calls of the expression run too, for example
+                // local closeWindowBind = hl.bind(...).
+                i += 3;
+                continue;
+            }
             const p = pathEnd(s, i);
             if (!isOp(s, p, "(")) {
                 i = p;
@@ -361,6 +381,24 @@ const Reader = struct {
         if (std.mem.eql(u8, callee, "require")) {
             if (r.evalStr(s, args[0])) |name| try r.require(name);
         }
+    }
+
+    /// True when the "if" at i is "if hl.plugin and hl.plugin.NAME then",
+    /// the block has no else part, and the running Hyprland has no libNAME.so.
+    fn pluginMissing(r: *const Reader, s: *const Src, i: usize) bool {
+        const maps = r.env.maps orelse return false;
+        if (i + 11 >= s.toks.len) return false;
+        const words = [_][]const u8{ "hl", ".", "plugin", "and", "hl", ".", "plugin", "." };
+        for (words, 1..) |word, k| if (!std.mem.eql(u8, text(s, i + k), word)) return false;
+        if (s.toks[i + 9].tag != .name or !isName(s, i + 10, "then")) return false;
+        var depth: i32 = 1;
+        var j = i + 11;
+        while (s.toks[j].tag != .eof) : (j += 1) {
+            if (depth == 1 and (isName(s, j, "else") or isName(s, j, "elseif"))) return false;
+            depth += blockDelta(s, j);
+            if (depth == 0) break;
+        }
+        return !libraryMapped(maps, text(s, i + 9));
     }
 
     fn bind(r: *Reader, s: *const Src, args: []const Range) Error!void {
@@ -490,14 +528,38 @@ const Reader = struct {
     fn concat(r: *Reader, s: *const Src, range: Range) ?Value {
         var parts: [8]Range = undefined;
         const n = split(s, range.from, range.to, "..", &parts);
-        if (n == 1) return r.term(s, parts[0]);
+        if (n == 1) return r.arith(s, parts[0]);
         var aw: std.Io.Writer.Allocating = .init(r.a);
-        for (parts[0..n]) |p| switch (r.term(s, p) orelse return null) {
+        for (parts[0..n]) |p| switch (r.arith(s, p) orelse return null) {
             .str => |v| aw.writer.writeAll(v) catch return null,
             .num => |v| aw.writer.print("{d}", .{v}) catch return null,
             .list => return null,
         };
         return .{ .str = aw.written() };
+    }
+
+    /// Integer "+", "-", "*", "%" and unary "-" with the Lua precedence.
+    /// Null: an operand is not an integer, or the result overflows.
+    fn arith(r: *Reader, s: *const Src, range: Range) ?Value {
+        inline for (.{ "+-", "*%" }) |ops| if (lastBinary(s, range, ops)) |k| {
+            const lhs = r.arith(s, .{ .from = range.from, .to = k }) orelse return null;
+            const rhs = r.arith(s, .{ .from = k + 1, .to = range.to }) orelse return null;
+            if (lhs != .num or rhs != .num) return null;
+            const x = lhs.num;
+            const y = rhs.num;
+            return .{ .num = switch (text(s, k)[0]) {
+                '+' => std.math.add(i64, x, y) catch return null,
+                '-' => std.math.sub(i64, x, y) catch return null,
+                '*' => std.math.mul(i64, x, y) catch return null,
+                else => if (y > 0) @mod(x, y) else return null,
+            } };
+        };
+        if (range.to > range.from + 1 and isOp(s, range.from, "-")) {
+            const v = r.arith(s, .{ .from = range.from + 1, .to = range.to }) orelse return null;
+            if (v != .num) return null;
+            return .{ .num = std.math.sub(i64, 0, v.num) catch return null };
+        }
+        return r.term(s, range);
     }
 
     fn term(r: *Reader, s: *const Src, range: Range) ?Value {
@@ -625,6 +687,18 @@ fn field(v: Value, key: []const u8) ?Value {
     return null;
 }
 
+/// True when a line of the /proc/<pid>/maps text maps a file lib<name>.so.
+fn libraryMapped(maps: []const u8, name: []const u8) bool {
+    var lines = std.mem.splitScalar(u8, maps, '\n');
+    while (lines.next()) |line| {
+        const base = line[(std.mem.lastIndexOfScalar(u8, line, '/') orelse continue) + 1 ..];
+        if (base.len < 6 or !std.mem.startsWith(u8, base, "lib") or !std.mem.endsWith(u8, base, ".so"))
+            continue;
+        if (std.mem.eql(u8, base[3 .. base.len - 3], name)) return true;
+    }
+    return false;
+}
+
 fn text(s: *const Src, i: usize) []const u8 {
     return s.text[s.toks[i].start..s.toks[i].end];
 }
@@ -700,6 +774,63 @@ fn stepOver(s: *const Src, i: usize) usize {
     if (opens(s, i)) return matchClose(s, i) + 1;
     if (isName(s, i, "function")) return skipBlock(s, i);
     return i + 1;
+}
+
+fn isKeywordOp(s: *const Src, i: usize) bool {
+    return isName(s, i, "and") or isName(s, i, "or") or isName(s, i, "not");
+}
+
+/// The token count of the binary operator at i ("//", "<<" and ">>" are two
+/// tokens), or 0.
+fn binaryLen(s: *const Src, i: usize) usize {
+    if (isName(s, i, "and") or isName(s, i, "or")) return 1;
+    const ops = [_][]const u8{ "+", "-", "*", "/", "%", "^", "..", "==", "~=", "<", "<=", ">", ">=", "&", "|", "~" };
+    for (ops) |op| if (isOp(s, i, op)) {
+        const twice = op.len == 1 and std.mem.indexOfScalar(u8, "/<>", op[0]) != null and isOp(s, i + 1, op);
+        return if (twice) 2 else 1;
+    };
+    return 0;
+}
+
+/// The index after the Lua expression that starts at i.
+fn exprEnd(s: *const Src, i: usize) usize {
+    var j = i;
+    while (true) {
+        while (isOp(s, j, "-") or isOp(s, j, "#") or isOp(s, j, "~") or isName(s, j, "not")) j += 1;
+        if (s.toks[j].tag == .eof) return j;
+        j = stepOver(s, j);
+        // Suffixes: fields, methods, indexes and call arguments.
+        while (s.toks[j].tag != .eof) {
+            if ((isOp(s, j, ".") or isOp(s, j, ":")) and s.toks[j + 1].tag == .name) {
+                j += 2;
+            } else if (opens(s, j) or s.toks[j].tag == .string) {
+                j = stepOver(s, j);
+            } else break;
+        }
+        const n = binaryLen(s, j);
+        if (n == 0) return j;
+        j += n;
+    }
+}
+
+/// The index of the last top-level binary operator in range whose character
+/// is in ops, or null. An operator is binary when an operand comes before it.
+fn lastBinary(s: *const Src, range: Range, ops: []const u8) ?usize {
+    var found: ?usize = null;
+    var operand = false;
+    var j = range.from;
+    while (j < range.to) {
+        if (s.toks[j].tag == .op and !opens(s, j)) {
+            const w = text(s, j);
+            if (operand and w.len == 1 and std.mem.indexOfScalar(u8, ops, w[0]) != null) found = j;
+            operand = false;
+            j += 1;
+            continue;
+        }
+        operand = !isKeywordOp(s, j);
+        j = @min(range.to, stepOver(s, j));
+    }
+    return found;
 }
 
 /// Split tokens [from, to) at the top-level separator sep. Returns the count.
@@ -1018,6 +1149,25 @@ const fake_files = [_][2][]const u8{
         \\pcall(function() hl.bind("SUPER + T", hl.dsp.exec_cmd("foot")) end)
     },
     .{ "/home/u/.config/calico/mine.lua", "hl.bind(\"SUPER + M\", hl.dsp.exec_cmd('m'))" },
+    .{ "/home/u/.config/hypr/hyprland.lua",
+        \\local terminal    = "kitty"
+        \\local mainMod = "SUPER" -- Sets "Windows" key as main modifier
+        \\hl.bind(mainMod .. " + Q", hl.dsp.exec_cmd(terminal))
+        \\local closeWindowBind = hl.bind(mainMod .. " + C", hl.dsp.window.close())
+        \\for i = 1, 10 do
+        \\    local key = i % 10 -- 10 maps to key 0
+        \\    hl.bind(mainMod .. " + " .. key,             hl.dsp.focus({ workspace = i}))
+        \\    hl.bind(mainMod .. " + SHIFT + " .. key,     hl.dsp.window.move({ workspace = i }))
+        \\end
+        \\for i = 10, 1, -3 do
+        \\    hl.bind("CTRL + " .. i * 2 - 1, hl.dsp.focus({ workspace = i }))
+        \\end
+        \\local key = "K"
+        \\local key = unknown()
+        \\hl.bind("ALT + " .. key, hl.dsp.exit())
+        \\local cfgDir = (os.getenv("XDG_CONFIG_HOME") or (os.getenv("HOME") .. "/.config")) .. "/calico-shell"
+        \\pcall(dofile, cfgDir .. "/binds.lua")
+    },
 };
 
 fn fakeRead(_: Allocator, path: []const u8) ?[]const u8 {
@@ -1065,6 +1215,50 @@ test "load expands loops, skips function bodies and keeps actions" {
     const mc = findActive(&set, "SUPER + A") orelse return error.TestUnexpectedResult;
     try std.testing.expect(std.mem.startsWith(u8, mc.action, "function"));
     try std.testing.expectEqualStrings("Mission Control", description(mc.opts));
+}
+
+test "load reads locals and integer arithmetic of the stock configuration" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const set = load(arena.allocator(), fake_files[4][0], test_env);
+    // local cfgDir ... pcall(dofile, cfgDir .. "/binds.lua") loads the user file.
+    try std.testing.expectEqual(@as(usize, 2), set.files.items.len);
+    try std.testing.expectEqualStrings(fake_files[2][0], set.files.items[1]);
+    try std.testing.expect(findActive(&set, "SUPER + Q") == null);
+    const q = set.binds.items[0];
+    try std.testing.expectEqualStrings("SUPER + Q", q.combo);
+    try std.testing.expectEqualStrings("hl.dsp.exec_cmd(\"kitty\")", q.action);
+    try std.testing.expectEqual(@as(?u8, 1), q.removed_by);
+    const c = findActive(&set, "SUPER + C") orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqualStrings("hl.dsp.window.close()", c.action);
+    // i % 10: workspace 10 is on key 0, and no key "10" exists.
+    const w0 = findActive(&set, "SUPER + 0") orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqualStrings("hl.dsp.focus({ workspace = 10})", w0.action);
+    try std.testing.expect(findActive(&set, "SUPER + SHIFT + 1") != null);
+    try std.testing.expect(findActive(&set, "SUPER + 10") == null);
+    // i * 2 - 1 with the step -3: i = 10, 7, 4, 1.
+    try std.testing.expect(findActive(&set, "CTRL + 19") != null);
+    try std.testing.expect(findActive(&set, "CTRL + 13") != null);
+    try std.testing.expect(findActive(&set, "CTRL + 10") == null);
+    try std.testing.expect(findActive(&set, "CTRL + 4") == null);
+    // A local with an unknown value hides the earlier local of the same name.
+    try std.testing.expect(findActive(&set, "ALT + K") == null);
+    try std.testing.expectEqual(@as(usize, 0), conflictCount(&set));
+}
+
+test "load skips the block of a plugin that Hyprland has not loaded" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    // Without a map, the hymission block runs (test "load expands loops").
+    var env = test_env;
+    env.maps = "7f00-7f01 r-xp 0 00:00 1 /usr/lib/libc.so.6\n" ++
+        "7f02-7f03 r-xp 0 00:00 2 /nix/store/x-hyprbars/lib/libhyprbars.so\n";
+    const without = load(arena.allocator(), fake_files[1][0], env);
+    try std.testing.expect(findActive(&without, "SUPER + A") == null);
+    try std.testing.expect(findActive(&without, "ALT + F4") != null);
+    env.maps = "7f00-7f01 r-xp 0 00:00 3 /nix/store/x-hymission/lib/libhymission.so\n";
+    const with = load(arena.allocator(), fake_files[1][0], env);
+    try std.testing.expect(findActive(&with, "SUPER + A") != null);
 }
 
 test "user file unbinds, overrides and conflicts" {

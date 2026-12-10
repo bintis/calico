@@ -75,6 +75,14 @@ nix profile add github:bintis/calico#calico-shell
 - **Upgrade**: `nix profile upgrade calico-shell`
 - **Uninstall**: `nix profile remove calico-shell`
 
+> **Standalone Nix on Arch, Ubuntu, Fedora, and other distributions**: The Nix build of `calico-shell` cannot use the GPU driver of the distribution. Without a driver, the shell prints `zui canvas is not available for calico-bar` and shows no bar, dock, or desktop. Start the shell through [nixGL](https://github.com/nix-community/nixGL). Use the same prefix in the autostart command of your compositor:
+>
+> ```bash
+> nix run --impure github:nix-community/nixGL#nixGLIntel -- calico-shell   # Mesa drivers (Intel, AMD)
+> ```
+>
+> The Nix build also cannot lock the screen outside NixOS (see [FAQ 4](#4-how-does-lock-screen-password-authentication-work)). If you need the lock screen, use the distribution package or the tarball.
+
 #### Option C: Add to Your NixOS System `flake.nix` (Recommended on NixOS)
 
 Open your NixOS `flake.nix`, add `calico` as an input, and include `calico-shell` in `environment.systemPackages`:
@@ -117,7 +125,7 @@ sudo nixos-rebuild switch
 
 ### Method 2: Arch Linux (GitHub Actions Prebuilt Package)
 
-Native Arch Linux packages (`.pkg.tar.zst`) are built automatically via GitHub Actions and include `calico-shell`, `calicoctl`, desktop entries, icons, and all official plugins.
+Native Arch Linux packages (`.pkg.tar.zst`) are built automatically via GitHub Actions and include `calico-shell`, `calicoctl`, desktop entries, icons, the four compositor drivers, and the `liuguang` plugin (see [§4](#4-bundled-plugins--plugin-management)).
 
 #### Step 1: Download the Package
 
@@ -154,7 +162,7 @@ sudo pacman -U ./calico-shell-*-x86_64.pkg.tar.zst
 
 ### Method 3: Ubuntu and Debian (.deb Package)
 
-Works on **Ubuntu 26.04 LTS** or newer and distributions based on it. The package is built on Ubuntu 26.04: calico-shell needs libwayland 1.23+ and current Vulkan headers, so Ubuntu 24.04 / 25.x and Debian 13 cannot run it (use the Nix Flake there). The `.deb` package bundles `calico-shell`, `calicoctl`, icons, desktop entry, and all official plugins.
+Works on **Ubuntu 26.04 LTS** or newer and distributions based on it. The package is built on Ubuntu 26.04: calico-shell needs libwayland 1.23+ and current Vulkan headers, so Ubuntu 24.04 / 25.x and Debian 13 cannot run it (use the Nix Flake there). The `.deb` package bundles `calico-shell`, `calicoctl`, icons, desktop entry, the four compositor drivers, and the `liuguang` plugin.
 
 #### Step 1: Download the `.deb` Package
 
@@ -193,7 +201,7 @@ Ideal for **Fedora, openSUSE, Gentoo, Void Linux**, other Linux distributions, o
 Extracting the archive provides two directories:
 
 - `bin/`: `calico-shell` and the CLI tool `calicoctl`.
-- `share/`: All bundled official plugins (`share/calico-shell/plugins/`), tray icon overrides (`share/calico-shell/tray-icons/`), Settings `.desktop` launcher, and app icon.
+- `share/`: The bundled plugins (the four compositor drivers and `liuguang`, in `share/calico-shell/plugins/`), tray icon overrides (`share/calico-shell/tray-icons/`), Settings `.desktop` launcher, app icons, and license files.
 
 > **Important**: `calico-shell` automatically finds its bundled plugins relative to its executable at `../share/calico-shell/plugins`. Always place **`bin` and `share` under the same prefix directory** (e.g., both inside `~/.local` or both inside `/usr/local`), and plugins/icons will work automatically without setting any extra environment variables.
 
@@ -259,8 +267,9 @@ For `~/.local`:
 ```bash
 rm -f ~/.local/bin/calico-shell ~/.local/bin/calicoctl \
       ~/.local/share/applications/com.calico.Settings.desktop \
-      ~/.local/share/icons/hicolor/scalable/apps/calico-shell.svg
-rm -rf ~/.local/share/calico-shell
+      ~/.local/share/icons/hicolor/scalable/apps/calico-shell.svg \
+      ~/.local/share/pixmaps/calico-shell.svg
+rm -rf ~/.local/share/calico-shell ~/.local/share/licenses/calico-shell
 ```
 
 For `/usr/local`, replace `~/.local` with `/usr/local` and prefix the commands with `sudo`.
@@ -270,6 +279,8 @@ For `/usr/local`, replace `~/.local` with `/usr/local` and prefix the commands w
 ## 4. Bundled Plugins & Plugin Management
 
 **By default, `calico-shell` bundles only `liuguang` (live/dynamic desktop background, very low resource usage) and the built-in compositor drivers (`hyprland`, `niri`, `cosmic`, `umbriel`)** in `<prefix>/share/calico-shell/plugins/`. Compositor drivers for other sessions stay dormant (zero memory/slot cost), and other optional plugins (`ghostty`, `looking-glass`, `qqtui`) are **not** bundled by default so your setup stays clean until you install what you want.
+
+The Nix package also bundles `taskmgr`. The v0.1.0 Arch, `.deb`, and tarball packages do not include it.
 
 ### Official Plugins Overview
 
@@ -281,6 +292,7 @@ For `/usr/local`, replace `~/.local` with `/usr/local` and prefix the commands w
 | **Ghostty Theme Sync** (`ghostty`) | Optional (not bundled) | Automatically syncs Ghostty terminal background, text color, and glass opacity with the shell. |
 | **Looking Glass** (`looking-glass`) | Optional (not bundled) | Reserves a dedicated `LG` workspace exclusively for `looking-glass-client`. |
 | **Terminal QQ** (`qqtui`) | Optional (not bundled) | Adds a bar button that toggles a dropdown terminal QQ window (requires `qqtui` plus `ghostty`, `kitty`, or `foot`; separate package `calico-plugin-qqtui` on Nix). |
+| **Task Manager** (`taskmgr`) | Bundled & enabled in the Nix package only | Right-click an empty part of the bar, the Dock or the desktop and select **Task Manager**. The window shows: processes, performance, app history, startup apps, users, details, and services. |
 
 ### Managing Plugins & Installing Third-Party Plugins
 
@@ -325,10 +337,11 @@ Once the test run looks good, add autostart and shortcuts to your compositor's c
 
 #### Hyprland
 
-Hyprland 0.57 reads Lua only (`~/.config/hypr/hyprland.lua`); the old `hyprland.conf` format is fully ignored. Two cases:
+Hyprland 0.57 reads Lua only (`~/.config/hypr/hyprland.lua`). It ignores the old `hyprland.conf` format. There are three cases:
 
-- **Fresh install** (`~/.config/hypr/hyprland.lua` does not exist): the first run of `calico-shell` writes the full configuration, keys included. No manual edit is needed.
-- **Existing configuration**: `calico-shell` only reads your file and shows the real bindings and conflicts in the onboarding guide. It never modifies it. Add this snippet manually (remove any old waybar autostart first):
+- **Fresh install**: On its first start, Hyprland writes a stock `hyprland.lua`. On the first start of `calico-shell`, the shell finds this stock file. It copies the file to `hyprland.lua.calico-backup` and adds the Calico keys to the end of the file. Your other binds stay. If no file exists, the shell writes a new file with the Calico keys. No manual edit is necessary.
+- **Existing configuration**: `calico-shell` reads your file and does not change it. The onboarding guide shows the real binds and the conflicts. To add the keys, click **Write recommended keys** in the guide (the shell makes the same backup first), or add the snippet that follows. Remove an old waybar autostart first.
+- **Hyprland started with `-c <file>`**: The guide reads that file and writes nothing. Add the snippet to that file.
 
 ```lua
 -- Autostart calico-shell on login (Lua has no exec-once; use the hyprland.start event)
@@ -336,20 +349,43 @@ hl.on("hyprland.start", function ()
     hl.exec_cmd("calico-shell")
 end)
 
--- Common shortcuts (the canonical key table of the onboarding guide)
-hl.bind("SUPER + R",  hl.dsp.exec_cmd("calico-shell launcher toggle"))
-hl.bind("SUPER + V",  hl.dsp.exec_cmd("calico-shell clipboard toggle"))
-hl.bind("SUPER + I",  hl.dsp.exec_cmd("calico-shell settings"))
-hl.bind("SUPER + E",  hl.dsp.exec_cmd("calico-shell edit toggle"))
-hl.bind("SUPER + Q",  hl.dsp.window.close())
-hl.bind("ALT + Tab",  hl.dsp.exec_cmd("calico-shell switcher next"))
+-- Common shortcuts (the canonical key table of the onboarding guide).
+-- Hyprland runs every bind of a key. pcall(hl.unbind, ...) removes the old bind first.
+pcall(hl.unbind, "SUPER + R")
+hl.bind("SUPER + R",      hl.dsp.exec_cmd("calico-shell launcher toggle"))
+pcall(hl.unbind, "SUPER + Return")
+hl.bind("SUPER + Return", hl.dsp.exec_cmd("ghostty || kitty || foot || alacritty"))
+pcall(hl.unbind, "SUPER + V")
+hl.bind("SUPER + V",      hl.dsp.exec_cmd("calico-shell clipboard toggle"))
+pcall(hl.unbind, "SUPER + I")
+hl.bind("SUPER + I",      hl.dsp.exec_cmd("calico-shell settings"))
+pcall(hl.unbind, "SUPER + E")
+hl.bind("SUPER + E",      hl.dsp.exec_cmd("calico-shell edit toggle"))
+pcall(hl.unbind, "SUPER + Q")
+hl.bind("SUPER + Q",      hl.dsp.window.close())
+pcall(hl.unbind, "ALT + Tab")
+hl.bind("ALT + Tab",      hl.dsp.exec_cmd("calico-shell switcher next"))
+pcall(hl.unbind, "ALT + SHIFT + Tab")
 hl.bind("ALT + SHIFT + Tab", hl.dsp.exec_cmd("calico-shell switcher prev"))
 
+-- Overview: Hyprland has no native overview. This key needs the hymission plugin.
+if hl.plugin and hl.plugin.hymission then
+    pcall(hl.unbind, "SUPER + S")
+    hl.bind("SUPER + S", function () hl.plugin.hymission.toggle("forceall") end)
+end
+
 -- Volume keys (with on-screen OSD)
+pcall(hl.unbind, "XF86AudioRaiseVolume")
 hl.bind("XF86AudioRaiseVolume", hl.dsp.exec_cmd("calico-shell volume up"),   { locked = true, repeating = true })
+pcall(hl.unbind, "XF86AudioLowerVolume")
 hl.bind("XF86AudioLowerVolume", hl.dsp.exec_cmd("calico-shell volume down"), { locked = true, repeating = true })
+pcall(hl.unbind, "XF86AudioMute")
 hl.bind("XF86AudioMute",        hl.dsp.exec_cmd("calico-shell volume mute"), { locked = true })
 ```
+
+- If your file has the line `hl.config({ autogenerated = true })`, delete it. Hyprland shows a warning while this line is in the file.
+- Without hymission, the guide shows the **Layout / Overview** card as "Not bound".
+- Run `Hyprland --verify-config` to check the file.
 
 > **Keep settings-center edits persistent**: append these lines at the end of `~/.config/hypr/hyprland.lua`:
 >
@@ -364,38 +400,104 @@ hl.bind("XF86AudioMute",        hl.dsp.exec_cmd("calico-shell volume mute"), { l
 
 #### niri
 
-Edit `~/.config/niri/config.kdl` (comment out `spawn-at-startup "waybar"` if present):
+The configuration file is `~/.config/niri/config.kdl`. There are two cases:
 
-```kdl
-// Autostart calico-shell on login
-spawn-at-startup "calico-shell"
+- **Fresh install**: On its first start, niri writes a stock `config.kdl`. On the first start of `calico-shell`, the shell finds this stock file. It copies the file to `config.kdl.calico-backup`, adds the Calico keys, and comments out the stock waybar autostart. Your other binds stay. If no file exists, the shell writes a new file with the Calico keys.
+- **Existing configuration**: `calico-shell` reads your file and does not change it. Click **Write recommended keys** in the onboarding guide (the shell makes the same backup first), or do the manual steps that follow.
 
-binds {
-    Mod+R { spawn "calico-shell" "launcher" "toggle"; }
-    Mod+V { spawn "calico-shell" "clipboard" "toggle"; }
-    Mod+I { spawn "calico-shell" "settings"; }
-    Mod+E { spawn "calico-shell" "edit" "toggle"; }
-    Mod+Q { close-window; }
-    Mod+S { toggle-overview; }
-    Alt+Tab { spawn "calico-shell" "switcher" "next"; }
-    Alt+Shift+Tab { spawn "calico-shell" "switcher" "prev"; }
-}
+niri accepts only one `binds` block in a file, and only one bind for each key in a file. The stock file already binds `Mod+Q`, `Mod+R`, `Mod+V`, and `Mod+I` to other actions. A bind in an included file replaces the bind of the same key in `config.kdl`. For this reason, put the Calico keys in a separate file:
 
-// Keep appearance tweaks from Settings persisted (put this line last)
-include optional=true "~/.config/calico-shell/appearance.kdl"
-```
+1. Create the file `~/.config/niri/calico-binds.kdl`:
+
+   ```kdl
+   binds {
+       Mod+R { spawn "calico-shell" "launcher" "toggle"; }
+       Mod+Return { spawn "sh" "-c" "ghostty || kitty || foot || alacritty"; }
+       Mod+V { spawn "calico-shell" "clipboard" "toggle"; }
+       Mod+I { spawn "calico-shell" "settings"; }
+       Mod+E { spawn "calico-shell" "edit" "toggle"; }
+       Mod+Q { close-window; }
+       Mod+S { toggle-overview; }
+       Alt+Tab { spawn "calico-shell" "switcher" "next"; }
+       Alt+Shift+Tab { spawn "calico-shell" "switcher" "prev"; }
+   }
+   ```
+
+2. In `~/.config/niri/config.kdl`, comment out `spawn-at-startup "waybar"` if it is there. Then add these lines at the end of the file:
+
+   ```kdl
+   // Autostart calico-shell on login
+   spawn-at-startup "calico-shell"
+   // The Calico keys (they replace the binds of the same keys above)
+   include "calico-binds.kdl"
+   // Keep appearance tweaks from Settings persisted (put this line last)
+   include optional=true "~/.config/calico-shell/appearance.kdl"
+   ```
+
+3. Run `niri validate` to check the configuration.
 
 Note: `include` needs niri 25.11 or newer, and `optional=true` needs niri 26.04 or newer. With an older niri, remove `optional=true` and create an empty file `~/.config/calico-shell/appearance.kdl` instead.
 
-#### COSMIC or umbriel
+#### COSMIC
 
-- **COSMIC (`cosmic-comp`)**: Launch a standalone session with `cosmic-comp calico-shell`, or add `calico-shell` to your COSMIC session autostart apps.
-- **umbriel**: Edit `~/.config/umbriel/config.toml` and add under `[general]`:
+- Select the COSMIC session on the login screen. The command `cosmic-comp calico-shell` starts cosmic-comp in kiosk mode: it runs only that program, without the COSMIC shortcuts and without `XDG_CURRENT_DESKTOP`. Calico then cannot find the compositor.
+- To start the shell with the session, create the file `~/.config/autostart/calico-shell.desktop`:
 
-  ```toml
-  [general]
-  autostart = ["calico-shell"]
+  ```ini
+  [Desktop Entry]
+  Type=Application
+  Name=Calico Shell
+  Exec=calico-shell
   ```
+
+- To connect the COSMIC system shortcuts to the shell, create the file `~/.config/cosmic/com.system76.CosmicSettings.Shortcuts/v1/system_actions` (the file name has no extension). With this file, Super opens the launcher and Alt+Tab opens the window switcher:
+
+  ```ron
+  {
+      Launcher: "calico-shell launcher toggle",
+      AppLibrary: "calico-shell launcher toggle",
+      WindowSwitcher: "calico-shell switcher next",
+      WindowSwitcherPrevious: "calico-shell switcher prev",
+      LockScreen: "calico-shell lock",
+      LogOut: "calico-shell power logout",
+  }
+  ```
+
+- For a short test in a window of another session, run `XDG_CURRENT_DESKTOP=COSMIC cosmic-comp`, and then start `calico-shell` in it.
+
+#### umbriel
+
+umbriel reads only the first configuration file that it finds. When `~/.config/umbriel/config.toml` exists, umbriel ignores the packaged configuration. In umbriel 0.1.0, a file without a `[keybinds]` table has no keybinds: you cannot start a program or stop umbriel with the keyboard. For this reason, include the packaged configuration first. umbriel applies the including file last. Tables merge by key, so a key in your file replaces the same key of the packaged file.
+
+Write `~/.config/umbriel/config.toml`:
+
+```toml
+# Keep the packaged settings and keybinds. This file applies last.
+[include]
+files = ["/usr/share/umbriel/config.toml"]
+
+[general]
+autostart = ["calico-shell"]
+
+[keybinds]
+"Mod+R" = { action = "spawn calico-shell launcher toggle", repeat = false }
+"Mod+Return" = { action = "spawn ghostty || kitty || foot || alacritty", repeat = false }
+"Mod+V" = { action = "spawn calico-shell clipboard toggle", repeat = false }
+"Mod+I" = { action = "spawn calico-shell settings", repeat = false }
+"Mod+E" = { action = "spawn calico-shell edit toggle", repeat = false }
+"Mod+S" = { action = "overview-toggle", repeat = false }
+"Mod+Q" = { action = "window-close", repeat = false }
+"Alt+Tab" = { action = "spawn calico-shell switcher next", repeat = false }
+"Alt+Shift+Tab" = { action = "spawn calico-shell switcher prev", repeat = false }
+"XF86AudioRaiseVolume" = { action = "spawn calico-shell volume up", allow_when_locked = true }
+"XF86AudioLowerVolume" = { action = "spawn calico-shell volume down", allow_when_locked = true }
+"XF86AudioMute" = { action = "spawn calico-shell volume mute", allow_when_locked = true, repeat = false }
+```
+
+- The path `/usr/share/umbriel/config.toml` is correct for the Arch (AUR `umbriel-git`) and Debian/Ubuntu packages.
+- On Nix, write the file from Nix and use `${pkgs.umbriel}/share/umbriel/config.toml` (the Calico overlay provides `pkgs.umbriel`). A literal `/nix/store/...` path stops working after an update.
+- In the packaged file, `Mod+R` changes the column width. This file replaces it with the launcher. The packaged file also binds `Mod` alone and the media and brightness keys to Noctalia commands. Without Noctalia, these keys do nothing.
+- Run `umbriel config validate` to check the file. umbriel loads the file again when you save it. `umbriel msg config-reload` also loads it again.
 
 ---
 
@@ -414,6 +516,7 @@ Check two things in order:
 
 1. Make sure standard `fcitx5` is installed and running in your session.
 2. Open `fcitx5-configtool` → **Addons** → ensure **Kimpanel** is enabled.
+3. *(Optional)* For the `Tab`-expanded candidate grid, install the `calico-fcitx5-grid` addon. Use `calico-fcitx5-grid-*-x86_64.pkg.tar.zst` on Arch or `calico-fcitx5-grid_*_amd64.deb` on Ubuntu/Debian (both from [GitHub Releases](https://github.com/bintis/calico/releases)), or `pkgs.fcitx5-calico-grid` on Nix ([IME docs](ime-kimpanel.md)). Restart Fcitx5 after you install it.
 
 Next time you type, Fcitx5 candidates will automatically render in Calico's frosted-glass popup.
 
@@ -427,7 +530,17 @@ calico-shell --replace-notifications
 
 ### 4. How does lock screen password authentication work?
 
-`calico-shell` authenticates your login password through standard Linux PAM (checking `/etc/pam.d/calico-lock`, `/etc/pam.d/calico-shell`, and falling back to `/etc/pam.d/login`). This works out of the box on Arch, Ubuntu, NixOS, Fedora, and other mainstream distributions.
+`calico-shell` checks your login password through Linux PAM. It uses `/etc/pam.d/calico-lock` or `/etc/pam.d/calico-shell` if one of them exists. Otherwise, it uses `/etc/pam.d/login`.
+
+The `pam_unix` module needs the helper program `unix_chkpwd` to read the password hash. The shell locks the screen only when a usable helper exists. Without a helper, you could not unlock again, so `calico-shell lock` refuses to lock. The helper is:
+
+- Arch: `/usr/bin/unix_chkpwd` (setuid root).
+- Ubuntu and Debian: `/usr/sbin/unix_chkpwd` (setgid group `shadow`).
+- NixOS: the wrapper `/run/wrappers/bin/unix_chkpwd`.
+
+A Nix build of `calico-shell` on a system other than NixOS uses the PAM library of Nix. That library needs the NixOS wrapper, so the lock screen is not available. On such a system, use the Arch or Ubuntu package or the generic archive.
+
+Note: Release v0.1.0 checks only the NixOS wrapper. On Arch and Ubuntu, v0.1.0 refuses to lock. Builds after v0.1.0 also find the Arch and Ubuntu helpers.
 
 ### 5. Where are my settings stored, and how do I reset them?
 

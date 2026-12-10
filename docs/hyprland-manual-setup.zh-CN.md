@@ -15,7 +15,7 @@
 | 层级 | 组件 / 源码位置 | 作用 | 是否必需 |
 |---|---|---|---|
 | **1. 合成器** | Hyprland 0.57+（推荐启用 Lua 配置、关闭 XWayland） | 主窗口管理器；通过 `hyprland.lua` 与 `calico-shell` 联动 | 必需 |
-| **2. 合成器补丁** | `patches/hyprland/*.patch` | ① `hyprland-ime-popup-motion.patch`（IME 弹窗动画速度）<br>② `hyprland-acrylic-skip-layers.patch`（`skip_layers = "^calico-"` 让 Shell 层走干净标准高斯模糊而窗口走 Acrylic）<br>③ `hyprland-ime-cursor-rect.patch`（向 Socket2 推送 `imecursor>>` 原生光标矩形） | 强烈建议（不打补丁也可运行，Shell 玻璃改走标准配置） |
+| **2. 合成器补丁** | `patches/hyprland/*.patch` | ① `hyprland-ime-popup-motion.patch`（IME 弹窗动画速度）<br>② `hyprland-acrylic-skip-layers.patch`（`skip_layers = "^calico-"` 让 Shell 层走干净标准高斯模糊而窗口走 Acrylic）<br>③ `hyprland-ime-cursor-rect.patch`（向 Socket2 推送 `imecursor>>` 原生光标矩形） | 强烈建议（stock Hyprland 0.57 不打补丁也可运行；未打补丁时删去 `skip_layers` 和 `ime_popup_ms` 两行） |
 | **3. 标题栏插件** | `hyprbars` + `patches/hyprbars/hyprbars-direct-actions.patch` | 仅在**浮动桌面模式**自动开启红绿灯标题栏（左对齐：`calico:close` / `calico-shell minimize` / `calico:maximize`），平铺模式自动隐藏 | 可选 |
 | **4. 概览插件** | [`hymission`](https://github.com/gfhdhytghd/hymission) + `patches/hymission/*.patch` | Mission Control 式窗口总览（`Super+A` 全部工作区、`Super+Tab` 当前工作区、三指上滑手势） | 可选 |
 | **5. 输入法组合** | 无头 Fcitx5 + Kimpanel + [`addons/fcitx5-calico-grid`](../addons/fcitx5-calico-grid) + [`addons/hypr-ime-cursor`](../addons/hypr-ime-cursor) | 禁用 `classicui`，由 `calico-shell` 原生接管 `org.kde.impanel`；`Tab` 展开 3×3 / 5×9 九宫格（含彩色 Emoji 渲染） | 推荐（中文输入法必需） |
@@ -50,10 +50,14 @@ hl.env("FCITX_NO_X11", "1")
 
 ```lua
 -- 按发行版/手动编译实际路径填写
-hl.plugin.load("/usr/lib/hyprland/libhyprbars.so")
-hl.plugin.load("/usr/lib/hyprland/libhymission.so")
--- 如果未给 Hyprland 主程序打 hyprland-ime-cursor-rect.patch，则改为热加载插件版：
--- hl.plugin.load("/usr/lib/hyprland/libhypr-ime-cursor.so")
+pcall(hl.plugin.load, "/usr/lib/hyprland/libhyprbars.so")
+pcall(hl.plugin.load, "/usr/lib/hyprland/libhymission.so")
+-- addons/hypr-ime-cursor（仅用于未打 hyprland-ime-cursor-rect.patch 的 Hyprland）：
+-- 第 5 步引入的 Calico 生成文件 hyprland.lua 会自动加载以下任一路径：
+-- /usr/lib/libhypr-ime-cursor.so（Arch Release 包路径）、
+-- /usr/lib/hyprland/libhypr-ime-cursor.so、/usr/local/lib/libhypr-ime-cursor.so。
+-- 只有安装到其他路径时，才需要在这里手动加载：
+-- pcall(hl.plugin.load, "/path/to/libhypr-ime-cursor.so")
 ```
 
 ### 3. 核心视觉、Acrylic 模糊、ColorSync 色彩管线与动画
@@ -111,7 +115,7 @@ hl.config({
         },
         blur = {
             enabled                   = true,
-            variant                   = "acrylic", -- 需已打 acrylic 补丁的 Hyprland，否则请设为普通 blur / 删去 variant 与 acrylic 段
+            variant                   = "acrylic", -- stock Hyprland 0.57 已支持 acrylic；只有 skip_layers 需要补丁
             size                      = 6,
             passes                    = 3,
             contrast                  = 1.04,
@@ -129,7 +133,7 @@ hl.config({
                 clarity     = 0.03,
                 aberration  = 0.0,
                 tint        = "rgba(1c1c1e16)",
-                skip_layers = "^calico-",
+                skip_layers = "^calico-", -- 需 hyprland-acrylic-skip-layers.patch；未打补丁可删除此行
             },
         },
     },
@@ -531,7 +535,7 @@ in
           waylandFrontend = true;
           addons = with pkgs; [
             fcitx5-rime
-            fcitx5-chinese-addons
+            qt6Packages.fcitx5-chinese-addons
             fcitx5-calico-grid
           ];
         };
@@ -541,6 +545,7 @@ in
       services.displayManager.sessionPackages = [ session.calicoSuite ];
       xdg.portal = {
         enable = true;
+        config.common.default = [ "gtk" ];
         extraPortals = [
           pkgs.xdg-desktop-portal-hyprland
           pkgs.xdg-desktop-portal-gtk

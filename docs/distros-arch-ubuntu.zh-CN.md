@@ -28,7 +28,10 @@ sudo pacman -S --needed \
 # 启用网络管理（只安装不启动的话，栏上的网络菜单是空的）
 sudo systemctl enable --now NetworkManager
 
-# （若偏爱滚动平铺 niri，可将 hyprland 替换为 niri xdg-desktop-portal-wlr）
+# （若偏爱滚动平铺 niri，把 hyprland xdg-desktop-portal-hyprland 替换为
+#  niri xdg-desktop-portal-gnome xwayland-satellite。
+#  Arch 的 niri 包自带 /usr/share/xdg-desktop-portal/niri-portals.conf，内容为 default=gnome;gtk;。
+#  所以 niri 用 GNOME portal 录屏，不用 xdg-desktop-portal-wlr。xwayland-satellite 运行 X11 程序。）
 
 # 3) Fcitx5 输入法（Rime / 中文拼音）
 sudo pacman -S --needed fcitx5 fcitx5-rime fcitx5-chinese-addons
@@ -42,7 +45,23 @@ cd ~/Downloads
 sudo pacman -U ./calico-shell-*-x86_64.pkg.tar.zst
 ```
 
-（可选）如需在原版 Fcitx5 下开启 **`Tab` 展开 3×3 / 5×9 九宫格**，从本仓库源码编译 `fcitx5-calico-grid`：
+（可选）如需在原版 Fcitx5 下开启 **`Tab` 展开 3×3 / 5×9 九宫格**，从同一个 Release 下载并安装 `calico-fcitx5-grid-*-x86_64.pkg.tar.zst`：
+
+```bash
+sudo pacman -U ./calico-fcitx5-grid-*-x86_64.pkg.tar.zst
+```
+
+该包安装 `/usr/lib/fcitx5/libcalicogrid.so` 和 `/usr/share/fcitx5/addon/calicogrid.conf`。安装后重启 Fcitx5（`fcitx5 -r -d`）。Fcitx5 日志会显示 `Loaded addon calicogrid`。
+
+（可选）在原版 Hyprland 上，如需让原生 `text-input-v3` 程序的候选条跟随文字光标，安装 `calico-hypr-ime-cursor`。不安装时，候选条显示在当前窗口左下角：
+
+```bash
+sudo pacman -U ./calico-hypr-ime-cursor-*-x86_64.pkg.tar.zst
+```
+
+该包安装 `/usr/lib/libhypr-ime-cursor.so`。Calico 生成的 `~/.config/calico-shell/hyprland.lua`（第 5 步引入）在 Hyprland 没有光标补丁时自动加载它。v0.1.0 包按 Arch `hyprland 0.57.2-4` 编译。Hyprland 版本不同时，插件报 `hypr-ime-cursor ABI mismatch` 并停止加载。Hyprland 更新后，请换用匹配的包。
+
+如需从本仓库源码编译九宫格插件：
 
 ```bash
 sudo pacman -S --needed cmake ninja extra-cmake-modules base-devel fcitx5
@@ -209,7 +228,7 @@ pcall(dofile, cfgDir .. "/binds.lua")
 pcall(dofile, cfgDir .. "/window-rules.lua")
 ```
 
-> **注意**：`hl.config` 对拼错的键**静默忽略、不报错**。配置生效异常时先对照官方示例 `/usr/share/hypr/hyprland.lua` 检查拼写。
+> **注意**：Hyprland 对拼错或未知的键报告 `unknown config key '…'`，并给出文件和行号。登录前运行 `Hyprland --verify-config`，列出这些错误。再对照官方示例 `/usr/share/hypr/hyprland.lua` 检查拼写。
 
 ### 6. 示例 `~/.config/calico-shell/shell.toml`（Arch / Ubuntu 通用纯净默认增强版）
 
@@ -228,17 +247,15 @@ glass_tint = 70
 wallpaper_colors = true
 
 [bar]
-position = "top"
-style = "pill"
+# 分岛：天气在左侧，Dock 在中间，状态在右侧。
+# 设置 "beside_dock = false" 可使用顶栏边缘的悬浮分岛。
 islands = true
-island_look = "separate"
-capsule_mode = "smart"
-height = 32
 
 [dock]
+# Dock 显示当前应用的名称，或正在播放的歌曲。
+# 使用这种分岛时，Dock 保持显示。可用 autohide 修改。
 enabled = true
 style = "glass"
-autohide = "auto"
 
 [switcher]
 style = "niri"
@@ -280,14 +297,33 @@ cd ~/Downloads
 sudo apt install ./calico-shell_*_amd64.deb
 ```
 
+（可选）如需 `Tab` 展开九宫格，再安装同一个 Release 中的 `calico-fcitx5-grid_*_amd64.deb`：
+
+```bash
+sudo apt install ./calico-fcitx5-grid_*_amd64.deb
+```
+
+该包安装 `/usr/lib/x86_64-linux-gnu/fcitx5/libcalicogrid.so`，需要 Fcitx5 5.1.19 或更高版本（Ubuntu 26.04 自带版本）。安装后重启 Fcitx5。
+
 > **提示**：检查 Vulkan 是否就绪：`vulkaninfo --summary` 应正常列出你的 GPU（NVIDIA 用户请确认已通过「附加驱动」安装闭源驱动并具备 `libnvidia-gl-*` / Vulkan ICD）。
 
 ### 2. Wayland 合成器选择（Ubuntu 稳定版注意事项）
 
-Ubuntu 官方 `apt` 仓库中是否自带新版 Hyprland / niri 取决于具体版本与 PPA/Backports：
+**重要（已在 Ubuntu 26.04 LTS 实机核实）**：Ubuntu 26.04 官方 `apt` 仓库**完全没有** `niri` 和 `cosmic-comp`；`hyprland` 只有 **0.53** 版本，对 `calico-shell` 来说太旧（驱动需要 Hyprland 0.57+）。因此 Ubuntu 26.04 上**无法直接用 `apt install` 装出受支持的合成器**。请从下面两条可行路径中选一条。
 
-- **方式 A（推荐，开箱即用）：使用 **niri** 或 **COSMIC (`cosmic-comp`)****：
-  - 若已安装 `niri`，直接编辑 `~/.config/niri/config.kdl`：
+- **方式 A（推荐）：通过 niri 官方文档指定的 PPA 安装 niri**
+
+  niri 上游官方文档为 Ubuntu 25.10 及以上指定 `duxlabs/dux-repo` PPA（该 PPA 已为 resolute 发布 niri 26.04）：
+
+  ```bash
+  sudo add-apt-repository ppa:duxlabs/dux-repo
+  sudo apt update
+  sudo apt install -y niri xwayland-satellite xdg-desktop-portal-gnome
+  ```
+
+  注销后在显示管理器的会话列表里选择 **niri** 重新登录。全新安装时，`calico-shell` 首次运行会自动写入规范版 `~/.config/niri/config.kdl`（上游默认的 `spawn-at-startup "waybar"` 会被替换，无需额外安装任何组件）。如果你已有自己的 `config.kdl`，`calico-shell` 只读取分析、绝不修改；新手引导会列出每个快捷键的实际绑定和冲突。如需改用官方键位，在引导界面点击「写入推荐键位」即可（写入前自动备份为 `config.kdl.calico-backup`）。
+
+  规范版 `~/.config/niri/config.kdl` 内容如下，仅供参考：
 
     ```kdl
     // ~/.config/niri/config.kdl
@@ -323,11 +359,15 @@ Ubuntu 官方 `apt` 仓库中是否自带新版 Hyprland / niri 取决于具体�
     `include` 需要 niri 25.11 以上，`optional=true` 需要 niri 26.04 以上。
 
 - **方式 B（Ubuntu 上用 Hyprland）**：
-  - Ubuntu 官方源中的 Hyprland 版本较旧或未收录最新 0.57+；如需在 Ubuntu 上运行 Hyprland 0.57+ 完整体验，可通过第三方/自编译新版 Hyprland，或直接安装独立 **Nix 包管理器**（不影响 Ubuntu 原生系统）一键拉起 `calico-suite`：
+  - Ubuntu 官方源中的 Hyprland 只有 0.53，上游也只发布源码包。如需在 Ubuntu 上运行 Hyprland 0.57+ 完整体验，可自行从源码编译 Hyprland 0.57+ 并复用上方 Arch Linux 第 5 节的 `hyprland.lua`；或者安装独立 **Nix 包管理器**（不影响 Ubuntu 原生系统），使用本仓库的 flake 包：
     ```bash
-    nix run github:bintis/calico#hyprland-calico
+    # 一次性：安装 Nix（https://nixos.org/download/）并启用 flakes，然后：
+    nix profile add github:bintis/calico#hyprland-calico
     ```
-  - 如使用标准 Hyprland，`hyprland.conf` 与上方 Arch Linux 第 5 节完全通用（仅将终端示例 `kitty` 换为你安装的终端，并将 Polkit Agent 路径改为 Ubuntu 的 `/usr/libexec/polkit-gnome-authentication-agent-1`）。
+    `hyprland-calico` 是打了 Calico 补丁集的 Hyprland 0.57。可从 TTY 启动它，或将显示管理器指向 `~/.nix-profile/bin/Hyprland`。
+  - 无论哪条路，与 Arch 相比有两处不同：
+    - Ubuntu 的 polkit 认证代理来自 `policykit-1-gnome` 软件包，路径是 `/usr/lib/policykit-1-gnome/polkit-gnome-authentication-agent-1`（不是 `/usr/lib/polkit-gnome/...`，也不是 `/usr/libexec/...`）。
+    - 终端示例 `kitty` 换成你实际安装的终端（`gnome-terminal`、`kitty`、`foot` 都在 Ubuntu 仓库中）。
 
 ### 3. Ubuntu 下 Fcitx5（禁用 `classicui` + Kimpanel）
 

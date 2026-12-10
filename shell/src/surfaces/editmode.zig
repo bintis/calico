@@ -174,6 +174,7 @@ pub const EditMode = struct {
             em.finishClose();
         }
         if (sh.popup.openPage() != .none) sh.popup.close();
+        sh.preview.close();
         if (sh.launcher.isOpen()) sh.launcher.close();
         if (sh.clipboard_ui.isOpen()) sh.clipboard_ui.close();
         if (sh.desk) |d| if (d.menu.isOpen()) d.menu.close();
@@ -766,7 +767,7 @@ fn drawPopover(em: *EditMode, ui: *Ui, bar: Rect) void {
                     i18n.t("settings.bar.look_separate"),
                     i18n.t("settings.bar.look_nested"),
                 };
-                drawSeg(ui, id_isl_look, il_r, &il_l, @intFromEnum(cfg.bar.island_look));
+                drawSeg(ui, id_isl_look, il_r, &il_l, @intFromEnum(cfg.bar.look(cfg.barBeside())));
                 y += 38;
                 popToggle(
                     ui,
@@ -775,7 +776,7 @@ fn drawPopover(em: *EditMode, ui: *Ui, bar: Rect) void {
                     y,
                     iw,
                     i18n.t("settings.bar.beside_dock"),
-                    cfg.bar.beside_dock,
+                    cfg.besideWanted(),
                 );
                 y += 34;
             }
@@ -1051,7 +1052,7 @@ fn handleClick(em: *EditMode, id: u32) void {
         },
         id_bar_en => next.bar.enabled = !next.bar.enabled,
         id_isl_en => next.bar.islands = !next.barIslands(),
-        id_isl_dock => next.bar.beside_dock = !next.bar.beside_dock,
+        id_isl_dock => next.bar.beside_dock = !next.besideWanted(),
         id_auto_align => if (!autoAlign(em, &next)) return,
         id_dock_en => next.dock.enabled = !next.dock.enabled,
         id_desk_ic => next.desktop.icons = !next.desktop.icons,

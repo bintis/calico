@@ -562,7 +562,7 @@ pub fn barPage(a: *App, f: *Form) void {
     const cid = app_mod.controlId;
     const chb = app_mod.choiceBase;
     f.section(i18n.t("settings.bar.layout"));
-    _ = f.card(3 * widgets.row_h);
+    _ = f.card(4 * widgets.row_h);
     f.toggleRow(cid(.bar_enabled), i18n.t("settings.bar.show"), "", b.enabled);
     const bp_l = model_mod.texts(&.{
         "settings.common.top",
@@ -592,6 +592,12 @@ pub fn barPage(a: *App, f: *Form) void {
             ui.fmt("{d} px", .{px}),
         );
     }
+    f.toggleRow(
+        cid(.bar_hover_hud),
+        i18n.t("settings.bar.hover_hud"),
+        i18n.t("settings.bar.hover_hud_sub"),
+        b.hover_hud,
+    );
     f.space(24);
 
     barShapeSection(a, f);
@@ -802,13 +808,14 @@ fn barShapeSection(a: *App, f: *Form) void {
         i18n.t("settings.bar.look_separate"),
         i18n.t("settings.bar.look_nested"),
     };
-    const look_i: usize = @intFromEnum(cfg.bar.island_look);
+    const beside = cfg.barBeside();
+    const look_i: usize = @intFromEnum(cfg.bar.look(beside));
     f.segRow(id_island_look, i18n.t("settings.bar.island_look"), "", &look_labels, look_i);
     f.toggleRow(
         id_beside_dock,
         i18n.t("settings.bar.beside_dock"),
         i18n.t("settings.bar.beside_dock_sub"),
-        cfg.bar.beside_dock,
+        cfg.besideWanted(),
     );
     const r = f.rowH("", "", tiles_h);
     if (!widgets.visible(ui, r.y, r.h)) return;
@@ -869,7 +876,7 @@ fn clickBarShape(a: *App, id: u32) bool {
         return true;
     }
     if (id == id_beside_dock) {
-        m.setBool("bar", "beside_dock", !m.cfg.bar.beside_dock);
+        m.setBool("bar", "beside_dock", !m.cfg.besideWanted());
         return true;
     }
     if (id < id_bar_style or id >= id_bar_style + bar_style_keys.len) return false;
@@ -889,7 +896,7 @@ const id_applet_hide = app_mod.id_applet_row + 0x80;
 
 /// Moves a row of the applet list (model.appletList) by drag or arrow button.
 pub fn reorderApplet(a: *App, from: usize, to: usize) void {
-    const list = model_mod.appletList(a.model.cfg.bar);
+    const list = model_mod.appletList(&a.model.cfg.bar, a.model.cfg.barBeside());
     if (model_mod.moveAppletRow(list, from, to)) |mv| a.model.setAppletMove(mv);
 }
 
@@ -897,13 +904,13 @@ pub fn reorderApplet(a: *App, from: usize, to: usize) void {
 /// It moves a hidden applet back to its last zone, or to its default zone.
 fn toggleApplet(a: *App, ap: config.BarApplet) void {
     const last = &a.applet_last_zone[@intFromEnum(ap)];
-    const zone = a.model.cfg.bar.zoneOf(ap);
+    const beside = a.model.cfg.barBeside();
+    const zone = a.model.cfg.bar.zoneOf(ap, beside);
     if (zone != .off) {
         last.* = zone;
         a.model.setAppletZone(ap, .off);
     } else {
-        const def: config.Config.Bar = .{};
-        a.model.setAppletZone(ap, last.* orelse def.zoneOf(ap));
+        a.model.setAppletZone(ap, last.* orelse config.homeZone(ap, beside));
     }
 }
 
@@ -944,7 +951,9 @@ fn appletPanelH(ap: config.BarApplet) f32 {
     };
 }
 
-fn zoneLabel(z: config.BarZone) []const u8 {
+/// `beside`: the center zone is at the right end of the right panel (Bar.sideApplets).
+fn zoneLabel(z: config.BarZone, beside: bool) []const u8 {
+    if (beside and z == .center) return i18n.t("settings.bar.right_end");
     return switch (z) {
         inline else => |tag| i18n.t("settings.common." ++ @tagName(tag)),
     };
@@ -962,8 +971,8 @@ fn appletLabel(ap: config.BarApplet) []const u8 {
 /// The hide button of a row moves the applet to the off zone. The bar does not
 /// draw the applets of the off zone. There the same button shows the applet again.
 fn appletList(a: *App, f: *Form) void {
-    const b = a.model.cfg.bar;
-    const list = model_mod.appletList(b);
+    const b = &a.model.cfg.bar;
+    const list = model_mod.appletList(b, a.model.cfg.barBeside());
     var h: f32 = 0;
     for (list) |row| h += if (row == .zone) applet_hdr_h else applet_row_h;
     if (a.applet_open) |ap| h += appletPanelH(ap);
@@ -1027,7 +1036,7 @@ fn zoneHeader(a: *App, f: *Form, z: config.BarZone, i: usize, count: usize) void
     ui.box(0, bar, 1.5, tone);
     const ic: Rect = .{ .x = bar.x + 9, .y = band.y + (band.h - 14) / 2, .w = 14, .h = 14 };
     ui.icon(ic, zoneIcon(z), tone);
-    const title = zoneLabel(z);
+    const title = zoneLabel(z, a.model.cfg.barBeside());
     const tw = ui.textWidth(title, theme.footnote, .bold);
     const tr: Rect = .{ .x = ic.x + 20, .y = band.y, .w = tw + 4, .h = band.h };
     ui.label(tr, title, theme.footnote, theme.text_primary, .bold, .start);
@@ -1057,7 +1066,7 @@ fn appletRow(a: *App, f: *Form, ap: config.BarApplet, i: usize, n: usize) void {
     const r = f.rowH("", "", applet_row_h);
     a.applet_row_rects[i] = ui.toWindow(r);
     if (!widgets.visible(ui, r.y, r.h)) return;
-    const on = a.model.cfg.bar.zoneOf(ap) != .off;
+    const on = a.model.cfg.bar.zoneOf(ap, a.model.cfg.barBeside()) != .off;
     const is_drag = a.drag_applets and a.drag_capsule != null and a.drag_capsule.? == i;
     const row_hit: Rect = .{ .x = r.x - 8, .y = r.y + 4, .w = r.w - 134, .h = r.h - 8 };
     const rid = app_mod.id_applet_row + @as(u32, @intCast(i));
@@ -1148,7 +1157,7 @@ pub fn dock(a: *App, f: *Form) void {
         cid(.enter_edit_mode),
         i18n.t("settings.common.edit_desktop"),
     );
-    _ = f.card(8 * widgets.row_h);
+    _ = f.card(10 * widgets.row_h);
     f.toggleRow(cid(.dock_enabled), i18n.t("settings.dock.show"), "", cfg.dock.enabled);
     const pos_l = model_mod.texts(&.{
         "settings.common.bottom",
@@ -1186,11 +1195,17 @@ pub fn dock(a: *App, f: *Form) void {
         i18n.t("settings.dock.autohide"),
         "",
         &ah_l,
-        @backingInt(cfg.dock.autohide),
+        @backingInt(cfg.dock.hideMode(cfg.barBeside())),
     );
     f.toggleRow(cid(.dock_magnify), i18n.t("settings.dock.magnify"), "", cfg.dock.magnify);
     f.toggleRow(cid(.hypr_genie), i18n.t("settings.dock.genie"), "", cfg.hyprland.genie_effect);
     f.toggleRow(cid(.dock_library), i18n.t("settings.dock.library"), "", cfg.dock.show_library);
+    f.toggleRow(
+        cid(.dock_previews),
+        i18n.t("settings.dock.previews"),
+        i18n.t("settings.dock.previews_sub"),
+        cfg.dock.previews,
+    );
     const span: f32 = @floatFromInt(config.dock_icon_max - config.dock_icon_min);
     const cur_v = @as(f32, @floatFromInt(cfg.dock.icon_size - config.dock_icon_min)) / span;
     const v = if (a.drag_slider == .dock_size) a.drag_val else cur_v;

@@ -291,6 +291,7 @@ pub const @"appearance.wallpaper_colors" = Text{
 pub const @"bar.accent_fill" = Text{ .en = "Accent", .zh = "强调色" };
 pub const @"bar.add_island" = Text{ .en = "Add island", .zh = "添加分岛" };
 pub const @"bar.applet_apps" = Text{ .en = "Running apps", .zh = "运行中应用" };
+pub const @"bar.applet_battery" = Text{ .en = "Battery", .zh = "电池" };
 pub const @"bar.applet_clock" = Text{ .en = "Clock and center", .zh = "时钟与中心" };
 pub const @"bar.applet_ime" = Text{ .en = "Input method", .zh = "输入法" };
 pub const @"bar.applet_launcher" = Text{ .en = "Launcher", .zh = "启动器" };
@@ -309,6 +310,7 @@ pub const @"bar.applet_spacer" = Text{ .en = "Spacer", .zh = "空白间隔" };
 pub const @"bar.applet_tiling" = Text{ .en = "Window layout", .zh = "窗口排布" };
 pub const @"bar.applet_tray" = Text{ .en = "System tray", .zh = "系统托盘" };
 pub const @"bar.applet_volume" = Text{ .en = "Sound", .zh = "声音" };
+pub const @"bar.applet_weather" = Text{ .en = "Weather", .zh = "天气" };
 pub const @"bar.applet_workspaces" = Text{ .en = "Workspaces", .zh = "工作区" };
 pub const @"bar.custom_mode" = Text{ .en = "Layout mode", .zh = "布局模式" };
 pub const @"bar.free_islands" = Text{
@@ -340,6 +342,11 @@ pub const @"bar.drop_here" = Text{
 };
 pub const @"bar.enabled" = Text{ .en = "On", .zh = "已启用" };
 pub const @"bar.height" = Text{ .en = "Height", .zh = "高度" };
+pub const @"bar.hover_hud" = Text{ .en = "Hover tips", .zh = "悬停提示" };
+pub const @"bar.hover_hud_sub" = Text{
+    .en = "Show the windows of a workspace and the workspaces of an app",
+    .zh = "显示工作区的窗口和应用所在的工作区",
+};
 pub const @"bar.icon_override" = Text{
     .en = "Override tray icons",
     .zh = "替换托盘图标",
@@ -357,8 +364,8 @@ pub const @"bar.icons" = Text{ .en = "Tray icons", .zh = "托盘图标" };
 pub const @"bar.islands" = Text{ .en = "Island capsules", .zh = "分段胶囊" };
 pub const @"bar.beside_dock" = Text{ .en = "Beside the Dock", .zh = "放在 Dock 两侧" };
 pub const @"bar.beside_dock_sub" = Text{
-    .en = "The islands sit at the two sides of the Dock",
-    .zh = "分岛显示在 Dock 的左右两侧",
+    .en = "Weather at the left, the Dock at the center, status at the right",
+    .zh = "天气在左侧，Dock 在中间，状态在右侧",
 };
 pub const @"bar.island_look" = Text{ .en = "Island look", .zh = "分岛外观" };
 pub const @"bar.look_nested" = Text{ .en = "Nested", .zh = "嵌套" };
@@ -415,6 +422,11 @@ pub const @"dock.pins" = Text{ .en = "Pinned apps", .zh = "固定的应用" };
 pub const @"dock.pins_default" = Text{
     .en = "Pinned apps (default)",
     .zh = "固定的应用（默认）",
+};
+pub const @"dock.previews" = Text{ .en = "Window previews", .zh = "窗口预览" };
+pub const @"dock.previews_sub" = Text{
+    .en = "Show the windows on hover, in the Dock and in the bar",
+    .zh = "悬停时显示窗口缩略图，用于程序坞和顶栏",
 };
 pub const @"dock.show" = Text{ .en = "Show the dock", .zh = "显示程序坞" };
 pub const @"dock.style_bar" = Text{ .en = "Full width", .zh = "通栏" };

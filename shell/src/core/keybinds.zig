@@ -5,12 +5,17 @@
 //! scan() reads the compositor configuration of the user read-only: it never
 //! writes the file of the user. It reports the status of the eight Calico
 //! actions, the conflicts (one combo on more than one command) and the parse
-//! errors. provision() writes the canonical Calico configuration. It runs only
-//! when the compositor has no configuration file of its own yet (a fresh
-//! compositor install). A stock file that the compositor package installed is
-//! backed up as <file>.calico-backup first. The file of a user with own
-//! content is never overwritten by scan() or by the startup: only an explicit
-//! user action writes over it, with the same backup.
+//! errors. The startup provisioning writes the Calico keys only on a fresh
+//! compositor install: when no configuration file exists, or when the file is
+//! still the stock file that the compositor wrote on its first start. The
+//! stock check compares bytes: the stock text is a part of the program file
+//! of the running compositor. A stock file is backed up as
+//! <file>.calico-backup first, and the Calico keys are merged into it (the
+//! other bindings stay). The file of a user with own content is never
+//! written by scan() or by the startup: only an explicit user action merges
+//! the keys into it, with the same backup. A compositor that reads the
+//! configuration path of its command line (-c or --config) gets a scan of
+//! that file and no write.
 const std = @import("std");
 const files = @import("files.zig");
 
@@ -23,8 +28,9 @@ pub const Action = enum(u8) {
     edit_mode,
     settings,
     clipboard,
+    task_manager,
 
-    pub const count = 8;
+    pub const count = 9;
 };
 
 /// One action of the canonical table. The shell command is the command that
@@ -49,6 +55,7 @@ pub const canonical = [Action.count]Spec{
     .{ .action = .edit_mode, .combo = "SUPER + E", .shell_cmd = "edit toggle" },
     .{ .action = .settings, .combo = "SUPER + I", .shell_cmd = "settings" },
     .{ .action = .clipboard, .combo = "SUPER + V", .shell_cmd = "clipboard toggle" },
+    .{ .action = .task_manager, .combo = "CTRL + SHIFT + Escape", .shell_cmd = "taskmgr open" },
 };
 
 pub fn specOf(action: Action) Spec {
@@ -140,6 +147,9 @@ pub const Scan = struct {
     config_exists: bool = false,
     /// The scan could not read or parse the configuration.
     parse_error: bool = false,
+    /// The compositor reads the configuration path of its command line, not
+    /// the default user file. The scan reads that file; nothing writes it.
+    explicit_config: bool = false,
     /// One combo serves more than one command in the user configuration.
     conflict_count: usize = 0,
     states: [Action.count]ActionState = @splat(.{}),
@@ -161,10 +171,23 @@ pub fn noteAction(a: std.mem.Allocator, scan: *Scan, action: Action, user_combo_
     const user_combo = normalizeCombo(a, user_combo_raw) orelse return;
     const want = normalizeCombo(a, specOf(action).combo) orelse return;
     const st = &scan.states[@intFromEnum(action)];
-    if (st.bound) return; // first bind wins, in config order
+    // The first bind wins, in config order. A later bind on the canonical
+    // combo replaces a bind on another combo.
+    if (st.bound and (!st.remapped or !comboEql(user_combo, want))) return;
     st.bound = true;
     st.combo = user_combo;
     st.remapped = !comboEql(user_combo, want);
+}
+
+/// The terminal emulators that the canonical terminal command starts. A bind
+/// that runs one of them is the terminal action.
+pub const terminal_cmds = [_][]const u8{ "ghostty", "kitty", "foot", "alacritty", "wezterm" };
+
+pub fn startsTerminal(cmd: []const u8) bool {
+    for (terminal_cmds) |term| {
+        if (std.mem.indexOf(u8, cmd, term) != null) return true;
+    }
+    return false;
 }
 
 // ---- niri KDL scan ---------------------------------------------------------
@@ -174,7 +197,14 @@ pub fn noteAction(a: std.mem.Allocator, scan: *Scan, action: Action, user_combo_
 /// of the spawn arguments joined with spaces. Returns false on a syntax error
 /// (an unbalanced block). The parser reads only the first level of binds;
 /// comments and strings follow the KDL rules.
-pub const NiriBind = struct { combo: []const u8, cmd: []const u8 };
+pub const NiriBind = struct {
+    combo: []const u8,
+    cmd: []const u8,
+    /// The bytes of the bind node in the text: from the combo to the end of
+    /// the child block.
+    start: usize = 0,
+    end: usize = 0,
+};
 
 pub fn scanNiri(a: std.mem.Allocator, text: []const u8, out: *std.ArrayList(NiriBind)) bool {
     var pos: usize = 0;
@@ -193,18 +223,26 @@ pub fn scanNiri(a: std.mem.Allocator, text: []const u8, out: *std.ArrayList(Niri
                 continue;
             }
             const combo_src = text[i..name_end];
+            // "/-" comments out the node.
+            if (std.mem.startsWith(u8, combo_src, "/-")) {
+                i = skipNode(text, name_end) orelse return false;
+                continue;
+            }
             var combo_buf: std.ArrayList(u8) = .empty;
             if (!niriCombo(a, &combo_buf, combo_src)) {
                 i = skipNode(text, name_end) orelse return false;
                 continue;
             }
             var cmd: std.ArrayList(u8) = .empty;
-            const sub_open = skipToBrace(text, name_end);
+            // The properties of the bind (repeat=false, hotkey-overlay-title="...")
+            // come before the child block.
+            const sub_open = nodeBlock(text, name_end);
             if (sub_open) |so| {
                 // Read the spawn arguments; a native action keeps its name.
                 const j = skipSpace(text, so + 1);
                 const ne = kdlNameEnd(text, j);
-                if (!std.mem.eql(u8, text[j..ne], "spawn")) {
+                const verb = text[j..ne];
+                if (!std.mem.eql(u8, verb, "spawn") and !std.mem.eql(u8, verb, "spawn-sh")) {
                     cmd.appendSlice(a, text[j..ne]) catch return false;
                 } else if (true) {
                     var k = ne;
@@ -231,8 +269,9 @@ pub fn scanNiri(a: std.mem.Allocator, text: []const u8, out: *std.ArrayList(Niri
             }
             const combo_copy = a.dupe(u8, combo_buf.items) catch return false;
             const cmd_copy = a.dupe(u8, cmd.items) catch return false;
-            out.append(a, .{ .combo = combo_copy, .cmd = cmd_copy }) catch return false;
+            const node_start = i;
             i = skipNode(text, name_end) orelse return false;
+            out.append(a, .{ .combo = combo_copy, .cmd = cmd_copy, .start = node_start, .end = i }) catch return false;
         }
         if (i >= text.len) return false;
         pos = i + 1;
@@ -240,7 +279,14 @@ pub fn scanNiri(a: std.mem.Allocator, text: []const u8, out: *std.ArrayList(Niri
     return true;
 }
 
-fn findWord(text: []const u8, from: usize, word: []const u8) ?usize {
+/// The index of the '{' of the first top-level `binds` block, or null.
+pub fn niriBindsOpen(text: []const u8) ?usize {
+    const bpos = findWord(text, 0, "binds") orelse return null;
+    return skipToBrace(text, bpos + "binds".len);
+}
+
+/// Find `word` as the first word of a line, outside line comments.
+pub fn findWord(text: []const u8, from: usize, word: []const u8) ?usize {
     var i: usize = from;
     while (i + word.len <= text.len) : (i += 1) {
         if (std.mem.startsWith(u8, text[i..], "//")) {
@@ -248,8 +294,14 @@ fn findWord(text: []const u8, from: usize, word: []const u8) ?usize {
             i = nl;
             continue;
         }
+        if (text[i] == '"') {
+            const close = stringEnd(text, i) orelse return null;
+            i = close - 1;
+            continue;
+        }
         if (!std.mem.eql(u8, text[i .. i + word.len], word)) continue;
-        const before_ok = i == 0 or !isKdlNameChar(text[i - 1]);
+        const line_start = if (std.mem.lastIndexOfScalar(u8, text[0..i], '\n')) |nl| nl + 1 else 0;
+        const before_ok = std.mem.trim(u8, text[line_start..i], " \t").len == 0;
         const after_ok = i + word.len == text.len or !isKdlNameChar(text[i + word.len]);
         if (before_ok and after_ok) return i;
     }
@@ -290,6 +342,26 @@ fn skipSpace(text: []const u8, from: usize) usize {
 fn skipToBrace(text: []const u8, from: usize) ?usize {
     const i = skipSpace(text, from);
     if (i < text.len and text[i] == '{') return i;
+    return null;
+}
+
+/// The index of the '{' that opens the child block of the node whose name
+/// ends at `name_end`, after the arguments and properties of the node on the
+/// same line. Null when the node ends without a child block.
+fn nodeBlock(text: []const u8, name_end: usize) ?usize {
+    var i = name_end;
+    while (i < text.len) {
+        switch (text[i]) {
+            '{' => return i,
+            ';', '}', '\n' => return null,
+            '"' => i = stringEnd(text, i) orelse return null,
+            '/' => {
+                if (std.mem.startsWith(u8, text[i..], "//")) return null;
+                i += 1;
+            },
+            else => i += 1,
+        }
+    }
     return null;
 }
 
@@ -392,24 +464,53 @@ fn niriCombo(a: std.mem.Allocator, out: *std.ArrayList(u8), src: []const u8) boo
 /// `text` is the content of the user config.kdl plus the includes that niri
 /// reads. The states of the actions and the conflict count go into `scan`.
 pub fn scanNiriConfig(a: std.mem.Allocator, scan: *Scan, text: []const u8) void {
-    var binds: std.ArrayList(NiriBind) = .empty;
-    if (!scanNiri(a, text, &binds)) {
-        scan.parse_error = true;
-        return;
-    }
-    // Conflicts: one combo on more than one command.
-    for (binds.items, 0..) |x, xi| {
-        for (binds.items[xi + 1 ..]) |y| {
-            if (std.mem.eql(u8, x.combo, y.combo)) scan.conflict_count += 1;
+    scanNiriChunks(a, scan, &.{.{ .text = text, .file = 0 }});
+}
+
+/// One part of a niri configuration: an include file, or a part of the main
+/// file between its include lines.
+pub const NiriChunk = struct {
+    text: []const u8,
+    /// The number of the file of the text. The parts of one file have the
+    /// same number.
+    file: usize,
+};
+
+/// Fill `scan` from the parts of a niri configuration, in the order of niri.
+/// One combo twice in one file is a conflict (niri rejects that file). A bind
+/// in a later file replaces the bind of an earlier file on the same combo, as
+/// niri does for include files.
+pub fn scanNiriChunks(a: std.mem.Allocator, scan: *Scan, chunks: []const NiriChunk) void {
+    const Active = struct { bind: NiriBind, file: usize };
+    var active: std.ArrayList(Active) = .empty;
+    for (chunks) |chunk| {
+        var binds: std.ArrayList(NiriBind) = .empty;
+        if (!scanNiri(a, chunk.text, &binds)) {
+            scan.parse_error = true;
+            return;
+        }
+        for (binds.items) |b| {
+            var replaced = false;
+            for (active.items) |*entry| {
+                if (!std.mem.eql(u8, entry.bind.combo, b.combo)) continue;
+                if (entry.file == chunk.file) {
+                    scan.conflict_count += 1;
+                    continue;
+                }
+                entry.* = .{ .bind = b, .file = chunk.file };
+                replaced = true;
+                break;
+            }
+            if (!replaced) active.append(a, .{ .bind = b, .file = chunk.file }) catch return;
         }
     }
-    for (binds.items) |b| {
-        // A shell action: spawn calico-shell "<verb> ...".
-        if (std.mem.startsWith(u8, b.cmd, "calico-shell ")) {
-            const rest = b.cmd["calico-shell ".len..];
+    for (active.items) |entry| {
+        const b = entry.bind;
+        // A shell action: spawn calico-shell "<verb> ...", any program path.
+        if (shellVerb(b.cmd)) |verb| {
             for (canonical) |spec| {
                 if (spec.shell_cmd.len == 0) continue;
-                if (std.mem.eql(u8, rest, spec.shell_cmd)) noteAction(a, scan, spec.action, b.combo);
+                if (std.mem.eql(u8, verb, spec.shell_cmd)) noteAction(a, scan, spec.action, b.combo);
             }
         }
         // The native overview of niri.
@@ -419,8 +520,141 @@ pub fn scanNiriConfig(a: std.mem.Allocator, scan: *Scan, text: []const u8) void 
         // The native close of niri.
         if (std.mem.indexOf(u8, b.cmd, "close-window") != null) {
             noteAction(a, scan, .close_win, b.combo);
+            continue;
+        }
+        // The terminal: a spawn of a terminal emulator.
+        if (startsTerminal(b.cmd)) noteAction(a, scan, .terminal, b.combo);
+    }
+}
+
+/// The verb text of a shell command ("launcher toggle" of
+/// "/nix/store/.../bin/calico-shell launcher toggle"), or null when the
+/// command does not run calico-shell.
+pub fn shellVerb(args: []const u8) ?[]const u8 {
+    var it = std.mem.tokenizeScalar(u8, args, ' ');
+    const program = it.next() orelse return null;
+    const base = std.fs.path.basename(program);
+    if (!std.mem.eql(u8, base, "calico-shell")) {
+        // "sh -c 'calico-shell ...'" and chained commands still contain the verb.
+        const at = std.mem.indexOf(u8, args, "calico-shell ") orelse return null;
+        const rest = args[at + "calico-shell ".len ..];
+        return verbText(rest);
+    }
+    const at = std.mem.indexOf(u8, args, program) orelse return null;
+    const rest = args[at + program.len ..];
+    return verbText(std.mem.trim(u8, rest, " \t"));
+}
+
+fn verbText(rest_raw: []const u8) ?[]const u8 {
+    // The command can be chained (for example "calico-shell launcher toggle &"):
+    // the verbs of the canonical table are single words at the start.
+    var rest = rest_raw;
+    if (rest.len >= 2 and rest[0] == '"' and rest[rest.len - 1] == '"') {
+        rest = rest[1 .. rest.len - 1];
+    }
+    var end = rest.len;
+    for (rest, 0..) |ch, i| {
+        if (ch == '&' or ch == '|' or ch == ';') {
+            end = i;
+            break;
         }
     }
+    const verb = std.mem.trim(u8, rest[0..end], " \t");
+    if (verb.len == 0) return null;
+    return verb;
+}
+
+// ---- stock configuration and merge -----------------------------------------
+
+/// The running compositor process of the session.
+pub const Compositor = struct {
+    /// "/proc/<pid>/exe": the program file of the compositor.
+    program: []const u8,
+    /// The configuration path of the command line (-c or --config), or ""
+    /// when the compositor reads the default user file.
+    config_path: []const u8 = "",
+};
+
+/// Read the program file and the command line of the process `pid`.
+pub fn compositorOf(a: std.mem.Allocator, pid: u32) ?Compositor {
+    const program = std.fmt.allocPrint(a, "/proc/{d}/exe", .{pid}) catch return null;
+    var cbuf: [64]u8 = undefined;
+    const cmdline_path = std.fmt.bufPrint(&cbuf, "/proc/{d}/cmdline", .{pid}) catch return null;
+    const cmdline = files.readPath(a, cmdline_path, 64 << 10) orelse return null;
+    if (cmdline.len == 0) return null;
+    const arg = configArg(cmdline) orelse return .{ .program = program };
+    // A relative path is relative to the working directory of the compositor.
+    if (arg[0] == '/') return .{ .program = program, .config_path = arg };
+    const path = std.fmt.allocPrint(a, "/proc/{d}/cwd/{s}", .{ pid, arg }) catch return null;
+    return .{ .program = program, .config_path = path };
+}
+
+/// The value of the -c or --config argument of the zero-separated command
+/// line, or null.
+fn configArg(cmdline: []const u8) ?[]const u8 {
+    var args = std.mem.splitScalar(u8, cmdline, 0);
+    _ = args.next();
+    while (args.next()) |arg| {
+        if (std.mem.eql(u8, arg, "-c") or std.mem.eql(u8, arg, "--config")) {
+            const value = args.next() orelse return null;
+            return if (value.len > 0) value else null;
+        }
+        if (std.mem.startsWith(u8, arg, "--config=")) {
+            const value = arg["--config=".len..];
+            return if (value.len > 0) value else null;
+        }
+    }
+    return null;
+}
+
+/// True when each part is a contiguous byte sequence of the program file at
+/// `path`. A compositor that writes a default configuration file carries the
+/// text of that file in its program.
+pub fn programContains(path: []const u8, parts: []const []const u8) bool {
+    const linux = std.os.linux;
+    var zbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const z = std.fmt.bufPrintSentinel(&zbuf, "{s}", .{path}, 0) catch return false;
+    const rc = linux.open(z.ptr, .{ .CLOEXEC = true }, 0);
+    if (linux.errno(rc) != .SUCCESS) return false;
+    const fd: i32 = @intCast(rc);
+    defer _ = linux.close(fd);
+    var st: linux.Statx = undefined;
+    if (linux.errno(linux.statx(linux.AT.FDCWD, z.ptr, 0, linux.STATX.BASIC_STATS, &st)) != .SUCCESS) return false;
+    const size: usize = @intCast(st.size);
+    if (size == 0) return false;
+    const addr = linux.mmap(null, size, .{ .READ = true }, .{ .TYPE = .PRIVATE }, fd, 0);
+    if (linux.errno(addr) != .SUCCESS) return false;
+    defer _ = linux.munmap(@ptrFromInt(addr), size);
+    const bytes = @as([*]const u8, @ptrFromInt(addr))[0..size];
+    for (parts) |part| {
+        if (part.len == 0 or std.mem.indexOf(u8, bytes, part) == null) return false;
+    }
+    return true;
+}
+
+/// `text` without the lines from the line that starts with `begin` up to and
+/// including the line that starts with `end` (leading whitespace ignored).
+pub fn dropBlock(a: std.mem.Allocator, text: []const u8, begin: []const u8, end: []const u8) []const u8 {
+    if (std.mem.indexOf(u8, text, begin) == null) return text;
+    var out: std.ArrayList(u8) = .empty;
+    var inside = false;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    var first = true;
+    while (lines.next()) |line| {
+        const trimmed = std.mem.trimStart(u8, line, " \t");
+        if (!inside and std.mem.startsWith(u8, trimmed, begin)) {
+            inside = true;
+            continue;
+        }
+        if (inside) {
+            if (std.mem.startsWith(u8, trimmed, end)) inside = false;
+            continue;
+        }
+        if (!first) out.append(a, '\n') catch return text;
+        first = false;
+        out.appendSlice(a, line) catch return text;
+    }
+    return out.items;
 }
 
 // ---- provisioning ----------------------------------------------------------
@@ -525,6 +759,108 @@ test "scanNiri reports a syntax error on an unbalanced block" {
     var scan: Scan = .{};
     scanNiriConfig(a, &scan, "binds {\n    Mod+R { spawn \"x\"; \n");
     try std.testing.expect(scan.parse_error);
+}
+
+test "scanNiri reads the binds of the stock niri configuration" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const text =
+        \\// "/-" comments out the following node.
+        \\/-output "eDP-1" { mode "1920x1080"; }
+        \\binds {
+        \\    Mod+Shift+Slash { show-hotkey-overlay; }
+        \\    Mod+T hotkey-overlay-title="Open a Terminal: alacritty" { spawn "alacritty"; }
+        \\    Super+Alt+L hotkey-overlay-title="Lock the Screen: swaylock" { spawn "swaylock"; }
+        \\    Mod+O repeat=false { toggle-overview; }
+        \\    Mod+Q repeat=false { close-window; }
+        \\    /-Mod+X { spawn "never"; }
+        \\    XF86AudioMute allow-when-locked=true { spawn-sh "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"; }
+        \\}
+    ;
+    var binds: std.ArrayList(NiriBind) = .empty;
+    try std.testing.expect(scanNiri(a, text, &binds));
+    try std.testing.expectEqual(@as(usize, 6), binds.items.len);
+    try std.testing.expectEqualStrings("alacritty", binds.items[1].cmd);
+    try std.testing.expectEqualStrings("Mod+Q repeat=false { close-window; }", text[binds.items[4].start..binds.items[4].end]);
+    var scan: Scan = .{ .config_exists = true };
+    scanNiriConfig(a, &scan, text);
+    try std.testing.expect(!scan.parse_error);
+    try std.testing.expectEqual(@as(usize, 0), scan.conflict_count);
+    try std.testing.expect(scan.stateOf(.close_win).bound);
+    try std.testing.expect(!scan.stateOf(.close_win).remapped);
+    try std.testing.expectEqualStrings("SUPER + O", scan.stateOf(.overview).combo);
+    try std.testing.expectEqualStrings("SUPER + T", scan.stateOf(.terminal).combo);
+    try std.testing.expect(scan.stateOf(.terminal).remapped);
+}
+
+test "noteAction prefers a later bind on the canonical combo" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var scan: Scan = .{};
+    noteAction(a, &scan, .close_win, "SUPER + C");
+    noteAction(a, &scan, .close_win, "SUPER + Q");
+    noteAction(a, &scan, .close_win, "SUPER + W");
+    try std.testing.expectEqualStrings("SUPER + Q", scan.stateOf(.close_win).combo);
+    try std.testing.expect(!scan.stateOf(.close_win).remapped);
+}
+
+test "dropBlock removes the marked lines" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const text = "a\n// >>> calico\nb\n  // <<< calico\nc\n";
+    try std.testing.expectEqualStrings("a\nc\n", dropBlock(a, text, "// >>> calico", "// <<< calico"));
+    try std.testing.expectEqualStrings("a\n", dropBlock(a, "a\n", "// >>> calico", "// <<< calico"));
+}
+
+test "configArg reads an explicit configuration path" {
+    try std.testing.expectEqualStrings("/etc/niri.kdl", configArg("niri\x00-c\x00/etc/niri.kdl\x00").?);
+    try std.testing.expectEqualStrings("/x.lua", configArg("Hyprland\x00--config\x00/x.lua").?);
+    try std.testing.expectEqualStrings("y.lua", configArg("Hyprland\x00--config=y.lua\x00").?);
+    try std.testing.expect(configArg("niri\x00--session\x00") == null);
+    try std.testing.expect(configArg("niri\x00-c\x00") == null);
+    try std.testing.expect(configArg("Hyprland") == null);
+}
+
+test "shellVerb reads bare and path forms of the shell command" {
+    try std.testing.expectEqualStrings("launcher toggle", shellVerb("calico-shell launcher toggle").?);
+    try std.testing.expectEqualStrings("settings", shellVerb("/nix/store/xx/bin/calico-shell settings").?);
+    try std.testing.expectEqualStrings("clipboard toggle", shellVerb("calico-shell \"clipboard toggle\"").?);
+    try std.testing.expect(shellVerb("ghostty") == null);
+}
+
+test "scanNiriChunks: a later include file replaces a bind, one file conflicts" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const stock = "binds {\n    Mod+E { spawn \"/nix/store/x/bin/calico-shell\" \"edit\" \"toggle\"; }\n    Mod+Q { close-window; }\n}\n";
+    const session = "binds {\n    Mod+E { spawn \"luciole\"; }\n}\n";
+    var scan: Scan = .{ .config_exists = true };
+    scanNiriChunks(a, &scan, &.{ .{ .text = stock, .file = 1 }, .{ .text = session, .file = 0 } });
+    try std.testing.expectEqual(@as(usize, 0), scan.conflict_count);
+    try std.testing.expect(!scan.stateOf(.edit_mode).bound);
+    try std.testing.expect(scan.stateOf(.close_win).bound);
+    var forward: Scan = .{ .config_exists = true };
+    scanNiriChunks(a, &forward, &.{ .{ .text = session, .file = 0 }, .{ .text = stock, .file = 1 } });
+    try std.testing.expect(forward.stateOf(.edit_mode).bound);
+    var twice: Scan = .{};
+    scanNiriChunks(a, &twice, &.{ .{ .text = stock, .file = 0 }, .{ .text = session, .file = 0 } });
+    try std.testing.expectEqual(@as(usize, 1), twice.conflict_count);
+}
+
+test "programContains compares the bytes of the program file" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var pbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = pbuf[0..try tmp.dir.realPath(std.testing.io, &pbuf)];
+    var fbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = std.fmt.bufPrint(&fbuf, "{s}/prog", .{dir}) catch unreachable;
+    try std.testing.expect(files.writeAtomic(path, "\x7fELF head\x00stock text\x00tail"));
+    try std.testing.expect(programContains(path, &.{ "stock text", "head" }));
+    try std.testing.expect(!programContains(path, &.{ "stock text", "edited" }));
+    try std.testing.expect(!programContains(path, &.{""}));
 }
 
 test "provisionIfFresh writes only without a file" {

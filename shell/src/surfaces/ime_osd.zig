@@ -1,10 +1,11 @@
 // Copyright (c) 2026 Calico contributors
 // SPDX-License-Identifier: LicenseRef-Calico
 //! The input method switch indicator: a glass card in the center of the
-//! focused output. It shows the glyph and the name of the new input method
-//! and one dot for each input method of the fcitx5 group. It fades out
-//! 1 s after the last change. The surface is destroyed 2 s after it is
-//! hidden. services/ime_switch.zig decides when it shows.
+//! focused output. It shows the icon (without an icon file: the text badge)
+//! and the name of the new input method, and one dot for each input method
+//! of the fcitx5 group. It fades out 1 s after the last change. The surface
+//! is destroyed 2 s after it is hidden. services/ime_switch.zig decides when
+//! it shows.
 const std = @import("std");
 const config = @import("../core/config.zig");
 const theme = @import("../theme.zig");
@@ -22,6 +23,7 @@ const tag_root = ui_mod.tag("ime_osd.root", 0);
 const w: f32 = 208;
 const h: f32 = 148;
 const tile: f32 = 60;
+const icon_side: f32 = 40;
 const max_dots = 8;
 pub const visible_ms = 1000;
 
@@ -57,6 +59,11 @@ pub const ImeOsd = struct {
         o.hidden = true;
         if (o.surface) |s| s.destroy();
         o.surface = null;
+    }
+
+    /// Draw the visible card again. The hide time does not change.
+    pub fn refresh(o: *ImeOsd) void {
+        if (o.visible()) o.surface.?.invalidate();
     }
 
     pub fn show(o: *ImeOsd) void {
@@ -156,7 +163,19 @@ fn build(context: *anyopaque, ui: *Ui) void {
     }
     const t: Rect = .{ .x = r.x + (w - tile) / 2, .y = r.y + 20, .w = tile, .h = tile };
     ui.box(0, t, 18, theme.alpha(theme.accent, 0.22));
-    ui.fitted(ui_mod.insetXY(t, 6, 0), kp.shortBadge(), 26, theme.text_primary, .bold, .center);
+    const logo = o.shell.icons.drawImLogo(
+        &o.shell.tray.overrides,
+        o.shell.gpa,
+        ui,
+        kp.imIcon(),
+        kp.current_im.slice(),
+        ui_mod.centered(t, icon_side, icon_side),
+        theme.text_primary,
+    );
+    // No icon file: the text badge.
+    if (!logo) {
+        ui.fitted(ui_mod.insetXY(t, 6, 0), kp.shortBadge(), 26, theme.text_primary, .bold, .center);
+    }
     const name_r: Rect = .{ .x = r.x + 16, .y = t.y + tile + 10, .w = w - 32, .h = 22 };
     ui.fitted(name_r, imName(kp), theme.body, theme.text_primary, .medium, .center);
     const n = @min(kp.im_n, max_dots);

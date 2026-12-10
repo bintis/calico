@@ -9,6 +9,14 @@
 //! Keep the entries sorted by key inside each area.
 const Text = @import("../core/i18n.zig").Text;
 
+// ---- bar menu ----------------------------------------------------------------
+
+pub const @"bar_menu.bar_settings" = Text{ .en = "Bar Settings", .zh = "顶栏设置" };
+pub const @"bar_menu.dock_settings" = Text{ .en = "Dock Settings", .zh = "程序坞设置" };
+pub const @"bar_menu.edit" = Text{ .en = "Edit Bar", .zh = "编辑顶栏" };
+pub const @"bar_menu.islands" = Text{ .en = "Island Capsules", .zh = "分段胶囊" };
+pub const @"bar_menu.show_desktop" = Text{ .en = "Show Desktop", .zh = "显示桌面" };
+
 // ---- clipboard -------------------------------------------------------------
 
 pub const @"clipboard.clear" = Text{ .en = "Clear", .zh = "清空" };
@@ -56,6 +64,7 @@ pub const @"common.calico_settings" = Text{
     .en = "Calico Settings",
     .zh = "Calico 设置",
 };
+pub const @"common.task_manager" = Text{ .en = "Task Manager", .zh = "任务管理器" };
 
 // ---- desktop ---------------------------------------------------------------
 
@@ -128,6 +137,11 @@ pub const @"desktop.view" = Text{ .en = "View", .zh = "查看" };
 
 pub const @"dock.library" = Text{ .en = "App Library", .zh = "应用库" };
 
+// ---- weather ---------------------------------------------------------------
+
+pub const @"weather.no_data" = Text{ .en = "No data", .zh = "暂无数据" };
+pub const @"weather.no_place" = Text{ .en = "Set location", .zh = "设置位置" };
+
 // ---- edit ------------------------------------------------------------------
 
 pub const @"edit.accept" = Text{ .en = "Done", .zh = "完成" };
@@ -171,24 +185,28 @@ pub const @"edit.tab_widgets" = Text{ .en = "+ Widgets", .zh = "+ 小组件" };
 // ---- guide -----------------------------------------------------------------
 
 pub const @"guide.banner_conflicts" = Text{
-    .en = "Some keys are bound more than once in your compositor config. Calico reads your config and never changes it; fix the duplicates in your config file.",
-    .zh = "你的窗口管理器配置中有重复绑定的按键。Calico 只读取配置、不做修改；请在配置文件中处理冲突。",
+    .en = "Some keys are bound twice in your compositor config. Fix the duplicates in that file.",
+    .zh = "窗口管理器配置中有按键被重复绑定。请在该配置文件中处理。",
 };
 pub const @"guide.banner_missing" = Text{
-    .en = "No compositor configuration found. The canonical Calico keybindings were written for you.",
-    .zh = "没有找到窗口管理器配置文件，已为你写入 Calico 推荐键位。",
+    .en = "No compositor config was found. Calico wrote a new one with its recommended keys.",
+    .zh = "没有找到窗口管理器配置。Calico 已写入一个含推荐键位的新文件。",
 };
 pub const @"guide.banner_parse" = Text{
-    .en = "The compositor configuration could not be parsed. Calico shows no keys for it and never changes it.",
-    .zh = "无法解析窗口管理器配置文件。Calico 不会修改它，键位显示可能不准确。",
+    .en = "Calico cannot parse your compositor config. It shows no keys and does not change it.",
+    .zh = "无法解析窗口管理器配置。Calico 不显示其键位，也不修改它。",
 };
 pub const @"guide.banner_provisioned" = Text{
-    .en = "The canonical Calico keybindings are in place. Your previous file is backed up next to it (*.calico-backup).",
-    .zh = "已写入 Calico 推荐键位。原文件备份在同目录（*.calico-backup）。",
+    .en = "Calico keys were added to your compositor config. Other keys stay. Backup: *.calico-backup",
+    .zh = "已把 Calico 键位写入配置，其他键位不变。备份：*.calico-backup",
+};
+pub const @"guide.banner_session" = Text{
+    .en = "The compositor uses the config file of its command line. The guide only reads that file.",
+    .zh = "窗口管理器使用命令行指定的配置文件。引导只读取该文件。",
 };
 pub const @"guide.banner_unbound_all" = Text{
-    .en = "None of the Calico keys are bound in your compositor config. You can write the recommended configuration (your file is backed up first).",
-    .zh = "你的窗口管理器配置中没有绑定任何 Calico 快捷键。可以写入推荐配置（会先备份你的文件）。",
+    .en = "No Calico keys are bound. Add them to your config (with a backup; other keys stay).",
+    .zh = "配置中没有 Calico 快捷键。可以写入推荐键位（先备份，其他键位不变）。",
 };
 pub const @"guide.banner_write" = Text{ .en = "Write recommended keys", .zh = "写入推荐键位" };
 pub const @"guide.btn_close" = Text{ .en = "Close", .zh = "暂不显示" };
@@ -230,7 +248,7 @@ pub const @"guide.card_term_sub" = Text{
     .zh = "点击可直接启动终端程序",
 };
 pub const @"guide.key_unbound" = Text{ .en = "Not bound", .zh = "未绑定" };
-pub const @"guide.pre_beside" = Text{ .en = "Beside Dock", .zh = "Dock 并排风" };
+pub const @"guide.pre_beside" = Text{ .en = "Split Taskbar", .zh = "分离式任务栏" };
 pub const @"guide.pre_nested" = Text{ .en = "Nested Glass", .zh = "嵌套毛玻璃" };
 pub const @"guide.pre_niri" = Text{ .en = "Niri Bento", .zh = "Niri 分岛流" };
 pub const @"guide.pre_umbriel" = Text{ .en = "Umbriel Minimal", .zh = "Umbriel 极简" };

@@ -277,6 +277,7 @@ pub const Lock = struct {
         l.readDisplayName(); lock_login.load(l, self_user);
         sh.popup.close(); sh.launcher.destroyNow(); sh.clipboard_ui.close();
         sh.context_menu.close(); sh.traymenu.close(); sh.ws_hover.close();
+        sh.preview.destroyNow();
         sh.edit_mode.close(false);
         for (sh.surfaces.items) |sf| if (sf.lock_surface == null) sf.closeCanvas();
         sh.icons.dropCache(); sh.trimMemory(); l.loadImages(true);

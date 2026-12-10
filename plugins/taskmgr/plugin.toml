@@ -1,11 +1,14 @@
 # Taskmgr: the task manager window of the shell. A click on the applet opens
-# the window (one instance per session; a second start shows the message of
-# the open instance). The window has the layout of the Windows Task Manager:
+# the window (one instance per session; a second start raises the open
+# window). The window has the layout of the Windows Task Manager:
 # processes as a tree of the Apps and the Background processes, performance,
 # app history, startup apps, users, details and services.
 name = "任务管理器"
 kind = "applet"
-zone = "right"
+# The bar icon is off by default. The menus of the bar, the Dock and the
+# desktop open the window. "zone_was" is the default of earlier releases.
+zone = "off"
+zone_was = "right"
 enabled = true
 interval_ms = 0
 icon = "cpu"

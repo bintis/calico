@@ -75,7 +75,7 @@ const cards = [_]CardSpec{
         .sub_key = "surfaces.guide.card_launcher_sub",
         .icon = .apps,
         .act = .launcher,
-        .keys = .{ "Super + D", "Super + R", "Super + Space", "Super" },
+        .keys = .{ "Super + D", "Super + R", "Super + R", "Super" },
     },
     .{
         .title_key = "surfaces.guide.card_term",
@@ -96,14 +96,14 @@ const cards = [_]CardSpec{
         .sub_key = "surfaces.guide.card_overview_sub",
         .icon = .grid,
         .act = .overview,
-        .keys = .{ "Super + O", "Super + S", "Super + Tab", "Super + W" },
+        .keys = .{ "Super + O", "Super + S", "Super + S", "Super + W" },
     },
     .{
         .title_key = "surfaces.guide.card_close",
         .sub_key = "surfaces.guide.card_close_sub",
         .icon = .close,
         .act = .close_win,
-        .keys = .{ "Super + Q", "Super + Q", "Super + C", "Super + Q" },
+        .keys = .{ "Super + Q", "Super + Q", "Super + Q", "Super + Q" },
     },
     .{
         .title_key = "surfaces.guide.card_edit",
@@ -124,7 +124,7 @@ const cards = [_]CardSpec{
         .sub_key = "surfaces.guide.card_settings_sub",
         .icon = .settings,
         .act = .settings,
-        .keys = .{ "Super + ,", "Super + I", "Super + ,", "Super + ," },
+        .keys = .{ "Super + ,", "Super + I", "Super + I", "Super + ," },
     },
 };
 
@@ -162,7 +162,7 @@ const presets = [_]PresetSpec{
     .{
         .title_key = "surfaces.guide.pre_beside",
         .bar_islands = "true",
-        .island_look = "\"separate\"",
+        .island_look = "\"nested\"",
         .beside_dock = "true",
         .dock_en = "true",
         .switcher = "\"cover_flow\"",
@@ -378,6 +378,7 @@ pub const Guide = struct {
 
     fn scanBound(g: *const Guide, comp_idx: usize, card_idx: usize) bool {
         if (@as(i8, @intCast(comp_idx)) != g.runningComp()) return true;
+        if (!keyscan.supported(g.shell.comp.driver)) return true;
         return g.scan.stateOf(canonicalAction(cards[card_idx].act)).bound;
     }
 
@@ -585,7 +586,7 @@ fn build(ctx: *anyopaque, ui: *Ui) void {
 }
 
 /// The banner message of the scan, or null when nothing needs attention.
-const Banner = enum { provisioned, missing, parse, conflicts, unbound_all };
+const Banner = enum { provisioned, missing, parse, conflicts, unbound_all, session };
 
 fn bannerText(b: Banner) []const u8 {
     return switch (b) {
@@ -594,6 +595,7 @@ fn bannerText(b: Banner) []const u8 {
         .parse => i18n.t("surfaces.guide.banner_parse"),
         .conflicts => i18n.t("surfaces.guide.banner_conflicts"),
         .unbound_all => i18n.t("surfaces.guide.banner_unbound_all"),
+        .session => i18n.t("surfaces.guide.banner_session"),
     };
 }
 
@@ -601,7 +603,8 @@ fn bannerKey(g: *const Guide) ?Banner {
     const rc = g.runningComp();
     if (rc < 0) return null;
     if (!keyscan.supported(g.shell.comp.driver)) return null;
-    if (g.provision_note == .provisioned) return .provisioned;
+    if (g.provision_note == .merged or keyscan.startup == .merged) return .provisioned;
+    if (keyscan.startup == .provisioned and !g.scan.explicit_config) return .missing;
     if (!g.scan.config_exists) return .missing;
     if (g.scan.parse_error) return .parse;
     if (g.scan.conflict_count > 0) return .conflicts;
@@ -609,17 +612,21 @@ fn bannerKey(g: *const Guide) ?Banner {
     for (0..n_cards) |ci| {
         if (!g.scan.stateOf(canonicalAction(cards[ci].act)).bound) unbound += 1;
     }
+    // The compositor reads the file of its command line: the guide does not
+    // write it, so an unbound key only gets a note.
+    if (g.scan.explicit_config) return if (unbound > 0) .session else null;
     if (unbound == n_cards) return .unbound_all;
     return null;
 }
 
-/// The write button shows only when a configuration file exists (the write
-/// then goes over the user file, with a backup). A missing configuration is
-/// already provisioned at startup.
+/// The write button shows only when the default user file exists and parses
+/// (the write then merges the Calico keys into it, with a backup). A missing
+/// configuration is already provisioned at startup. A compositor that reads
+/// the file of its command line gets no button.
 fn showProvisionBtn(g: *const Guide) bool {
     if (g.runningComp() < 0) return false;
     if (!keyscan.supported(g.shell.comp.driver)) return false;
-    return g.scan.config_exists;
+    return g.scan.config_exists and !g.scan.explicit_config and !g.scan.parse_error;
 }
 
 fn drawSegTabs(ui: *Ui, x: f32, y: f32, w: f32, h: f32, sel: u8) void {
@@ -729,6 +736,10 @@ fn drawCard(g: *const Guide, ui: *Ui, cr: Rect, ci: usize, comptime spec: CardSp
 
 fn applyPreset(sh: *Shell, pi: usize) void {
     const p = presets[pi];
+    // The islands beside the Dock are the taskbar: the Dock stays in view (its default
+    // with these islands). An old autohide key would hide the clock with the Dock.
+    const beside = std.mem.eql(u8, p.beside_dock, "true");
+    if (beside) _ = sh.config.save("dock", "autohide", null);
     sh.config.setKey("bar", "islands", p.bar_islands);
     sh.config.setKey("bar", "island_look", p.island_look);
     sh.config.setKey("bar", "beside_dock", p.beside_dock);
@@ -822,7 +833,7 @@ fn event(ctx: *anyopaque, s: *Surface, ev: surface_mod.Event) void {
                 var arena_st: std.heap.ArenaAllocator = .init(g.shell.gpa);
                 defer arena_st.deinit();
                 if (keyscan.provisionOver(arena_st.allocator(), g.shell.comp.driver, exe)) {
-                    g.provision_note = .provisioned;
+                    g.provision_note = .merged;
                     g.rescan();
                 }
                 s.invalidate();
@@ -893,5 +904,7 @@ fn formatKeySym(sym: u32, ctrl: bool, shift: bool) []const u8 {
 test "guide compositor profiles provide valid defaults" {
     try std.testing.expectEqualStrings("Super + D", cards[0].keys[0]);
     try std.testing.expectEqualStrings("Super + R", cards[0].keys[1]);
-    try std.testing.expectEqualStrings("Super + Space", cards[0].keys[2]);
+    try std.testing.expectEqualStrings("Super + R", cards[0].keys[2]);
+    try std.testing.expectEqualStrings("Super + S", cards[3].keys[2]);
+    try std.testing.expectEqualStrings("Super + I", cards[7].keys[2]);
 }

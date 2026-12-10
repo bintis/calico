@@ -249,6 +249,18 @@ pub fn renderLuaWithExe(
         \\
     , .{ is_float, is_float });
 
+    // The windows of the shell that stay small in every layout mode: the
+    // task manager floats centered like the Windows task manager, it does
+    // not tile in any workspace mode.
+    try w.writeAll(
+        \\if calicoTaskmgrFloat == nil then
+        \\    calicoTaskmgrFloat = hl.window_rule({ name = "calico-taskmgr-float",
+    ++ " match = { class = \"^com\\\\.calico\\\\.Taskmgr$\" }, float = true, " ++
+        "center = true })\n" ++
+        \\end
+        \\
+    );
+
     // Layer rules for Calico surfaces. With native_blur Hyprland blurs them by
     // alpha (threshold above the drop shadow alpha); else the shell sends blur
     // regions and the rules only turn the layer animation off.
@@ -609,6 +621,11 @@ test "renderLua produces valid Hyprland Lua for scroll, tile and float" {
         u8,
         out,
         "calicoFloatingRule:set_enabled(false)",
+    ) != null);
+    try std.testing.expect(std.mem.indexOf(
+        u8,
+        out,
+        "calicoTaskmgrFloat = hl.window_rule({ name = ",
     ) != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "scale               = 1.75") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "bitdepth            = 10") != null);
