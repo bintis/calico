@@ -559,7 +559,10 @@ pub fn build(ui: *Ui, b: *Bar, clock_text: []const u8) void {
     }
 
     if (open != .none) if (Page.barItem(open)) |id| {
-        const r = if (b.active_slot) |as| b.slot_rects[as] else b.anchor(@fromBackingInt(@intCast(id)));
+        const r = if (b.active_slot) |as|
+            b.slot_rects[as]
+        else
+            b.anchor(@fromBackingInt(@intCast(id)));
         if (r.w > 0 and b.shell.popup.output == b.output) {
             ui.box(0, r, theme.controlRadius(r.h), theme.hover);
         }

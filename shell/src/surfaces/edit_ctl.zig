@@ -41,6 +41,9 @@ fn islandArg(cfg: *const Config, tok: ?[]const u8) ?u8 {
     return @intCast(n);
 }
 
+const select_usage =
+    "usage: edit select none|all|bar|dock|widget N...|island N...|plugin N...";
+
 /// The commands "calicoctl edit ..." of this file. The reply "ok" comes from
 /// the caller.
 pub fn command(em: *EditMode, sub: []const u8, rest: []const u8, w: *std.Io.Writer) Cmd {
@@ -103,7 +106,7 @@ pub fn command(em: *EditMode, sub: []const u8, rest: []const u8, w: *std.Io.Writ
         return fail(w, "no section has this name");
     } else if (eql(u8, sub, "select")) {
         const what = it.next() orelse
-            return fail(w, "usage: edit select none|all|bar|dock|widget N...|island N...|plugin N...");
+            return fail(w, select_usage);
         if (eql(u8, what, "none")) {
             st.clear();
             em.selected = null;
@@ -145,7 +148,7 @@ pub fn command(em: *EditMode, sub: []const u8, rest: []const u8, w: *std.Io.Writ
             // More indexes add islands to the selection.
             while (islandArg(&next, it.next())) |more| st.islands |= obj.bit(more);
             obj.captureOrig(em);
-        } else return fail(w, "usage: edit select none|all|bar|dock|widget N...|island N...|plugin N...");
+        } else return fail(w, select_usage);
         _ = obj.redraw(em);
         return .ok;
     } else if (eql(u8, sub, "island")) {
@@ -225,7 +228,8 @@ pub fn command(em: *EditMode, sub: []const u8, rest: []const u8, w: *std.Io.Writ
         const mode = for (modes, 0..) |m, i| {
             if (eql(u8, m, arg)) break i;
         } else return fail(w, "unknown align mode");
-        if (!obj.alignSel(em, &next, @intCast(mode))) return fail(w, "the selection has too few items");
+        if (!obj.alignSel(em, &next, @intCast(mode)))
+            return fail(w, "the selection has too few items");
         em.applyMut(next, true);
         return .ok;
     } else if (eql(u8, sub, "nudge")) {
@@ -268,6 +272,7 @@ pub fn writeState(em: *const EditMode, w: *std.Io.Writer) void {
         }
         const row_fmt = "island {d} zone={s} x={d:.0} y={d:.0} h={d:.0} w={d:.0} " ++
             "accent={} applets={d}\n";
-        w.print(row_fmt, .{ i, zone, r.x, r.y, r.h, r.w, isl.accent, obj.slotCount(cfg, i) }) catch {};
+        const n = obj.slotCount(cfg, i);
+        w.print(row_fmt, .{ i, zone, r.x, r.y, r.h, r.w, isl.accent, n }) catch {};
     }
 }

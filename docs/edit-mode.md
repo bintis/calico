@@ -39,10 +39,10 @@ The text uses a Simplified Technical English style (ASD-STE100-style, no formal 
 - The Studio bar is at the top. It has six pages, the grid switch, and the buttons Redo, Undo, Reset, Cancel and Done.
 - The pages are: Add, Appearance, Bar, Dock, Desktop, All.
 - The page "All" has one chip for each section of `shell.toml`. It shows a control for each key of the section. This page is the global layer: a new key of the configuration shows there with no more code.
-- A text key (text, path, list, optional number) has a text field. A click starts the edit. Enter applies the text. Esc discards it. The text is the value as in `shell.toml`, for example `["a.desktop", "b.desktop"]` for the pins. A red edge shows that the parser refused the text.
+- A text key (text, path, list, optional number) has a text field. A click starts the edit. Enter applies the text. Esc discards it. The text is the value as in `shell.toml`, for example `["a.desktop", "b.desktop"]` for the pins. A red edge shows that the parser refused the text. Left, Right, Home, End and a click move the cursor. Ctrl+V puts the newest text of the clipboard history at the cursor. The window of the input method opens at the cursor.
 - A color key has a palette and a hex field (`#RRGGBB`).
 - Each key, each enum value and each section has a text in English and in Chinese (`locales/settings.zig` where a text exists, `key.*`, `val.*` and `sec.*` in `locales/surfaces.zig` for the others).
-- The desktop shows a frame on each object: each widget, each plugin widget, each island (in the bar or floating), the bar and the Dock.
+- The desktop shows a frame on each object: each widget, each plugin widget, each island (in the bar or floating), the bar and the Dock. An island in the bar with no visible applet shows a placeholder frame at its place in its zone. The placeholder is 56 pixels wide.
 - A press on an object selects it. A press on the bar or the Dock opens its page.
 - A Dock that hides stays in view while the Studio is open.
 - The inspector opens for a selected widget or island. It is at the side of the screen that has no selected item.
@@ -60,11 +60,11 @@ The text uses a Simplified Technical English style (ASD-STE100-style, no formal 
 | Drag an island onto the bar | A line shows the new place. On release the island goes into the bar, in the zone and at the position of the line. An island in the bar moves to a new position in the same way. |
 | Drag the grip at the inner edge of the bar | The bar changes its height. The grip shows when the bar is the selection. Not available when the islands are beside the Dock. |
 | Drag the bar or the Dock to a screen edge | The bar or the Dock moves to that edge. The room between the islands of the bar selects the bar. |
-| Drag on the empty desktop | A band selects all widgets and floating islands that it touches. |
+| Drag on the empty desktop | A band selects all widgets, plugin widgets and floating islands that it touches. |
 | Drag one item of a multiple selection | All selected items move together. |
 | Arrow keys | The selection moves 1 pixel. With Shift: 10 pixels. With the grid on: one grid step. |
-| Delete or Backspace | The Studio removes the selected widgets and islands. |
-| Ctrl+A | Selects all widgets and floating islands. |
+| Delete or Backspace | The Studio removes the selected widgets and islands. A plugin widget stays. |
+| Ctrl+A | Selects all widgets, plugin widgets and floating islands. |
 | Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y | Undo, redo. |
 | Esc, Enter | Cancel, done. |
 
@@ -91,14 +91,14 @@ All commands are `calico-shell edit ...` (or `calicoctl edit ...`). The table in
 
 | Command | Function |
 |---|---|
-| `state` | Prints the state: open, page, undo and redo, grid, selection, and one line for each island with zone, x, y, h, w. For an island in the bar the rectangle is the bounds of its applets. |
+| `state` | Prints the state: open, page, undo and redo, grid, selection, and one line for each island with zone, x, y, h, w, accent and number of applets. The selection has the fields `selected` (number of items), `main` (`none`, `island`, `bar` or `dock`) and one bit mask for each kind: `plugins_mask`, `widgets_mask`, `islands_mask`. For an island in the bar the rectangle is the bounds of its applets, or the placeholder. |
 | `open`, `close`, `cancel`, `toggle` | Enter, done, cancel. |
 | `undo`, `redo`, `reset` | History. |
 | `popover NAME` | Opens a page: `none`, `widgets`, `appearance`, `bar`, `dock`, `arrange`, `all`, `inspect`. |
 | `set SECTION.KEY VALUE` | Changes a key of `shell.toml` in the session, with undo. The parser is that of the file (`config.apply`). The file changes only on done. |
 | `grid on\|off\|STEP` | The snap grid. |
 | `section NAME` | Opens the page "All" at a section of `shell.toml`. |
-| `select none\|all\|bar\|dock\|widget N...\|island N...` | The selection. |
+| `select none\|all\|bar\|dock\|widget N...\|island N...\|plugin N...` | The selection. An island in the bar can be in the selection. |
 | `island add ZONE [X Y]` | Adds an island. ZONE: `float`, `left`, `center`, `right`. The reply is `island N`. |
 | `island place N X Y [H]`, `island zone N ZONE` | Position, height and zone of an island. |
 | `island slot N KIND [ARG]`, `island accent N on\|off`, `island remove N` | Applets, accent, removal. |
@@ -146,8 +146,6 @@ All commands are `calico-shell edit ...` (or `calicoctl edit ...`). The table in
 
 ## 10. Open items
 
-- An island in the bar with no visible applet has no rectangle. The page "Bar" and the control socket edit it.
 - When the user makes the first floating island from a preset layout, the layout becomes a layout of the user. The Studio keeps the bar where it is (`beside_dock` gets its current value).
 - During a drag the island surface follows the frame with a delay of one frame.
-- A text field has no cursor movement, no paste and no input method. It edits the end of the text.
-- Plugin widgets and islands in the bar are not part of a multiple selection.
+- Align and the arrow keys move widgets, plugin widgets and floating islands. They do not move an island in the bar. A drag moves an island in the bar.

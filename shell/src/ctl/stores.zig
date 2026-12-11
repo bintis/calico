@@ -194,12 +194,14 @@ fn binds(s: *Shell, a: Allocator, sub: []const u8, arg: []const u8, w: *Writer) 
     }
     const sep = std.mem.indexOf(u8, arg, " = ");
     const raw = if (sep) |i| arg[0..i] else arg;
-    const combo = hb.normalize(a, raw) catch return fail(w, "invalid combo \"{s}\"" ++ binds_usage, .{raw});
+    const combo = hb.normalize(a, raw) catch
+        return fail(w, "invalid combo \"{s}\"" ++ binds_usage, .{raw});
     const next: []const hb.Entry = blk: {
         if (eql(u8, sub, "set")) {
             const input = if (sep) |i| std.mem.trim(u8, arg[i + 3 ..], " ") else "";
             if (input.len == 0) return fail(w, "usage: calicoctl binds set COMBO = ACTION", .{});
-            const act = hb.actionFromInput(a, input) catch return fail(w, "invalid action" ++ binds_usage, .{});
+            const act = hb.actionFromInput(a, input) catch
+                return fail(w, "invalid action" ++ binds_usage, .{});
             break :blk hb.setEntry(a, st.entries, .{ .combo = combo, .action = act }) catch return;
         }
         const i = for (st.set.binds.items, 0..) |*b, i| {

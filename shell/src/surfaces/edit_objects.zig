@@ -232,7 +232,8 @@ fn emptyRect(em: *const EditMode, cfg: *const Config, idx: usize, strip: Rect) R
             gaps += 1;
             continue;
         };
-        r = .{ .x = near.x + near.w + 8 + gaps * (empty_w + 8), .y = near.y, .w = empty_w, .h = near.h };
+        const x = near.x + near.w + 8 + gaps * (empty_w + 8);
+        r = .{ .x = x, .y = near.y, .w = empty_w, .h = near.h };
         found = true;
     }
     i = idx + 1;
@@ -769,7 +770,8 @@ pub fn release(em: *EditMode) void {
         }
     }
     for (em.shell.plugins.slice(), 0..) |*p, i| {
-        if (p.isWidget() and intersects(band, plugRect(em, i, size))) st.plugins |= @intCast(bit(i));
+        if (!p.isWidget()) continue;
+        if (intersects(band, plugRect(em, i, size))) st.plugins |= @intCast(bit(i));
     }
     if (cfg.bar.custom_layout) {
         const strip = barStrip(em, size);

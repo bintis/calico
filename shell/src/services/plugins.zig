@@ -398,14 +398,15 @@ pub const Manager = struct {
             }
             const key = it.next() orelse return errW(w, "missing key");
             const value = std.mem.trim(u8, it.rest(), " ");
-            const o = p.options.find(key) orelse return errW(w, "unknown option\nusage: calicoctl plugins options ID");
+            const usage = "\nusage: calicoctl plugins options ID";
+            const o = p.options.find(key) orelse return errW(w, "unknown option" ++ usage);
             const valid = switch (o.kind) {
                 .toggle => eql(u8, value, "true") or eql(u8, value, "false"),
                 .choice => for (0..o.choiceCount()) |i| {
                     if (eql(u8, o.choiceAt(i).?.value, value)) break true;
                 } else false,
             };
-            if (!valid) return errW(w, "invalid value\nusage: calicoctl plugins options ID");
+            if (!valid) return errW(w, "invalid value" ++ usage);
             p.options.set(key, value);
             _ = saveManifest(p);
             var cmd_buf: [2048]u8 = undefined;

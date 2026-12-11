@@ -599,12 +599,15 @@ pub const Live = struct {
             l.generation, l.path(&buffer) orelse "-", l.file_found, l.errors, l.error_line, l.error_message, l.fd >= 0,
         }) catch {};
         const pins = cfg.pins();
+        const hide = @tagName(cfg.dock.hideMode(bar_dock.active(l.shell)));
+        const icon_size = if (cfg.desktop.icon_size) |v| @tagName(v) else "menu";
+        const sort = if (cfg.desktop.sort) |v| @tagName(v) else "menu";
         w.print("config dock.enabled={} dock.autohide={s} dock.magnify={} dock.icon_size={d} dock.pins={d} bar.clock_seconds={} desktop.icons={} desktop.icon_size={s} desktop.sort={s}\n", .{
-            cfg.dock.enabled,                                  @tagName(cfg.dock.hideMode(bar_dock.active(l.shell))),
-            cfg.dock.magnify,                                  cfg.dock.icon_size,
-            pins.n,                                            cfg.bar.clock_seconds,
-            cfg.desktop.icons,                                 if (cfg.desktop.icon_size) |v| @tagName(v) else "menu",
-            if (cfg.desktop.sort) |v| @tagName(v) else "menu",
+            cfg.dock.enabled,  hide,
+            cfg.dock.magnify,  cfg.dock.icon_size,
+            pins.n,            cfg.bar.clock_seconds,
+            cfg.desktop.icons, icon_size,
+            sort,
         }) catch {};
         w.print("config notifications.dnd={} notifications.timeout_ms={d} lock_after_ms={d} screen_off_after_ms={d} reduce_motion={} applied_realtime_ms={d} apply_delay_us={d}\n", .{
             l.shell.notes.dnd,    cfg.notifications.timeout_ms, l.shell.lock.options.lock_after_ms, l.shell.lock.options.screen_off_after_ms,

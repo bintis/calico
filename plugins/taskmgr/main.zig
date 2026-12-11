@@ -1364,7 +1364,8 @@ fn runIpc(s: *Session, cmd: []const u8, out: []u8) []const u8 {
         const sp = std.mem.indexOfScalar(u8, arg, ' ') orelse return usage;
         var text: [4096]u8 = undefined;
         const line = saved.setKey(a, arg[0..sp], std.mem.trim(u8, arg[sp..], " "), &text) orelse
-            return "error: bad key or value of taskmgr.toml\nusage: calicoctl taskmgr set KEY VALUE\n";
+            return "error: bad key or value of taskmgr.toml\n" ++
+                "usage: calicoctl taskmgr set KEY VALUE\n";
         s.setSpeed(a.update_speed);
         return std.fmt.bufPrint(out, "ok {s}\n", .{line}) catch "ok\n";
     } else return "error: unknown command\n";
