@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-Calico
 .{
     .name = .calico_shell,
-    .version = "0.1.0",
+    .version = "0.1.1",
     .fingerprint = 0xd3aa86f82b9c965d,
     .minimum_zig_version = "0.17.1",
     .dependencies = .{

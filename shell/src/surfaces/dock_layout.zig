@@ -8,7 +8,7 @@ const std = @import("std");
 /// The gap between two items.
 pub const gap: f32 = 6;
 
-pub const Kind = enum { app, minimized, library, capsule, workspaces };
+pub const Kind = enum { app, minimized, library, capsule, workspaces, prev, next };
 
 /// The room of the separator before an item, after the item `prev`. 0: no separator.
 /// The Dock has two sides, as on a Mac, and one separator between them. The left side
@@ -16,7 +16,7 @@ pub const Kind = enum { app, minimized, library, capsule, workspaces };
 /// holds the minimized windows and the library button at the end.
 pub fn sepRoom(prev: ?Kind, kind: Kind) f32 {
     const p = prev orelse return 0;
-    const left = p == .app or p == .capsule or p == .workspaces;
+    const left = p == .app or p == .capsule or p == .workspaces or p == .next;
     const right = kind == .minimized or kind == .library;
     return if (left and right) 2 * gap + 1 else 0;
 }

@@ -184,6 +184,12 @@ pub const Bar = struct {
     /// Beside the Dock: how much each side (left, right) is one island with the
     /// Dock, 0 to 1. The Dock reads it for its own ends (dock.zig).
     fuse: [2]f32 = .{ 0, 0 },
+    /// The last time the pointer was on the bar or the Dock (bar_beside.zig fuse_keep_ms).
+    fuse_seen_ns: u64 = 0,
+    /// A side (left, right) is one object with the Dock: its joint stays (lockFuse).
+    fuse_lock: [2]bool = .{ false, false },
+    /// The linear progress of `fuse` in time, 0 to 1 (bar_beside.zig fuse_ms).
+    fuse_t: [2]f32 = .{ 0, 0 },
     /// The canvas of the last build beside the Dock. A new canvas has a new scene.
     last_canvas: ?*zui.Canvas = null,
     /// The pointer is on the bar surface.

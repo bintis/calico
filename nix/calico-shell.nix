@@ -32,7 +32,7 @@
 
 stdenv.mkDerivation {
   pname = "calico-shell";
-  version = "0.1.0";
+  version = "0.1.1";
 
   # The source has shell/ and plugins/. The compositor drivers are Zig modules
   # in plugins/<id>/ (shell/build.zig reads ../plugins/<id>/driver.zig).

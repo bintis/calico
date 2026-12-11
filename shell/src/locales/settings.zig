@@ -456,6 +456,14 @@ pub const @"dock.previews_sub" = Text{
 };
 pub const @"dock.show" = Text{ .en = "Show the dock", .zh = "显示程序坞" };
 pub const @"dock.style_bar" = Text{ .en = "Full width", .zh = "通栏" };
+pub const @"dock.labels" = Text{ .en = "Applications", .zh = "应用显示" };
+pub const @"dock.labels_sub" = Text{
+    .en = "Names show only in a Dock at the bottom or the top.",
+    .zh = "名字只在底部或顶部的 Dock 中显示。",
+};
+pub const @"dock.labels_icon" = Text{ .en = "Icon", .zh = "图标" };
+pub const @"dock.labels_both" = Text{ .en = "Icon and name", .zh = "图标和名字" };
+pub const @"dock.labels_name" = Text{ .en = "Name", .zh = "名字" };
 pub const @"dock.style_glass" = Text{ .en = "Glass", .zh = "玻璃" };
 pub const @"dock.style_none" = Text{ .en = "No frame", .zh = "无框" };
 

@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: LicenseRef-Calico
 //! Procedural desktop folder & document icons and label pills shared by the
 //! desktop surface, reusing squircle chrome from services/appicons.zig.
+// The layout of this file is by hand. zig fmt skips the file (no "zig fmt: on").
+// zig fmt: off
 const std = @import("std");
 const c = @import("c");
 const linux = std.os.linux;
@@ -217,36 +219,6 @@ pub fn drawLabel(ui: *Ui, r: Rect, value: []const u8, size: f32) void {
     ui.label(r, value, size, theme.text_primary, .medium, .center);
 }
 
-fn folderWireframe(fx: f32, fy: f32, fw: f32, fh: f32, tab_ratio: f32, slope: f32) [8]zui.Command {
-    const tab_w = fw * tab_ratio;
-    const tab_h = fh * 0.19;
-    return .{
-        .{ .move = .{ fx, fy + tab_h } },
-        .{ .line = .{ fx, fy } },
-        .{ .line = .{ fx + tab_w, fy } },
-        .{ .line = .{ fx + tab_w + tab_h * slope, fy + tab_h } },
-        .{ .line = .{ fx + fw, fy + tab_h } },
-        .{ .line = .{ fx + fw, fy + fh } },
-        .{ .line = .{ fx, fy + fh } },
-        .close,
-    };
-}
-
-fn docWireframe(fx: f32, fy: f32, fw: f32, fh: f32) [9]zui.Command {
-    const fold = fw * 0.34;
-    return .{
-        .{ .move = .{ fx, fy } },
-        .{ .line = .{ fx + fw - fold, fy } },
-        .{ .line = .{ fx + fw, fy + fold } },
-        .{ .line = .{ fx + fw, fy + fh } },
-        .{ .line = .{ fx, fy + fh } },
-        .close,
-        .{ .move = .{ fx + fw - fold, fy } },
-        .{ .line = .{ fx + fw - fold, fy + fold } },
-        .{ .line = .{ fx + fw, fy + fold } },
-    };
-}
-
 fn arcCmd(cx: f32, cy: f32, r: f32, from: f32, to: f32) zui.Command {
     return .{ .arc = .{
         .center = .{ cx, cy }, .radius = r, .from = from, .to = to, .clockwise = true,
@@ -269,13 +241,6 @@ fn gradBox(ui: *Ui, r: Rect, rad: [4]f32, stops: []const zui.Stop, ew: f32, ec: 
         .radii = rad,
         .fill = .{ .gradient = .{ .linear = .{ .angle_degrees = 180, .stops = stops } } },
         .edge = if (ew > 0) .{ .color = ec, .width = ew } else null,
-    } });
-}
-
-fn strokePath(ui: *Ui, cmds: []const zui.Command, w: f32, col: zui.Color) void {
-    ui.scene.item(0, .{ .path = .{
-        .commands = cmds,
-        .stroke = .{ .width = w, .color = col, .join = .round, .cap = .round },
     } });
 }
 

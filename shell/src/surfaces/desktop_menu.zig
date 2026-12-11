@@ -6,7 +6,7 @@ const i18n = @import("../core/i18n.zig");
 const menu_mod = @import("menu.zig");
 const desktop = @import("desktop.zig");
 const Desktop = desktop.Desktop;
-const onMenu = desktop.onMenu;
+const live_config = @import("../core/live_config.zig");
 const runner = @import("../services/runner.zig");
 const proc = @import("../core/proc.zig");
 const user_cmds = @import("../core/user_cmds.zig");
@@ -352,4 +352,57 @@ pub fn openMenu(d: *Desktop, at: [2]f32, on_icon: bool) void {
         };
         openWith(d, at, out, &list, false);
     }
+}
+
+fn onMenu(context: *anyopaque, id: u32) void {
+    const d = desktop.desktopOf(context);
+    switch (id) {
+        1 => d.createNewItem(i18n.t("surfaces.common.new_folder"), "", true),
+        51 => d.createNewItem(i18n.t("surfaces.desktop.default_text"), ".txt", false),
+        52 => d.createNewItem(i18n.t("surfaces.desktop.default_note"), ".md", false),
+        2 => d.openTerminal(false),
+        4 => {
+            d.shared.scan();
+            d.shared.readSource();
+            d.shared.invalidateAll();
+        },
+        5 => d.pasteClipboard(),
+        6 => d.shell.clipboard_ui.open(d.output),
+        7 => d.openDesktopFolder(),
+        8 => _ = live_config.openSettingsPage("displays"),
+        9 => _ = live_config.openSettingsPage("appearance"),
+        14 => _ = live_config.openSettings(),
+        id_taskmgr => _ = taskmgr.open(d.shell, d.output),
+        15, id_widget_edit => d.shell.edit_mode.open(d.output),
+        id_widget_settings => _ = live_config.openSettingsPage("plugins"),
+        id_widget_disable, id_widget_remove => runWidget(d, id),
+        11...13 => {
+            d.sort = @fromBackingInt(@intCast(id - 11));
+            d.autoArrange();
+        },
+        21...23 => {
+            d.size_mode = @fromBackingInt(@intCast(id - 21));
+            d.autoArrange();
+        },
+        24 => d.toggleShowIcons(),
+        25 => d.autoArrange(),
+        31 => d.openSelected(),
+        32, 33 => for (d.placed.items) |p| {
+            const e = d.entryOf(p);
+            if (!d.isSelected(e.name)) continue;
+            if (id == 32) d.showInFiles(e) else d.startEdit(e.name);
+            break;
+        },
+        34 => d.trashSelected(),
+        35 => d.copySelection(.cut),
+        36 => d.copySelection(.copy),
+        37 => d.copySelection(.paths),
+        38 => d.duplicateSelected(),
+        39 => d.openTerminal(true),
+        40 => runSelected(d),
+        id_user...id_user + 9 => runUser(d, id),
+        else => {},
+    }
+    d.surface.invalidate();
+    d.armFreezeIfIdle();
 }

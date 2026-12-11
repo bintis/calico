@@ -1220,6 +1220,18 @@ pub fn dock(a: *App, f: *Form) void {
         &st_l,
         @backingInt(cfg.dock.style),
     );
+    const lb_l = model_mod.texts(&.{
+        "settings.dock.labels_icon",
+        "settings.dock.labels_both",
+        "settings.dock.labels_name",
+    });
+    f.segRow(
+        chb(.dock_labels),
+        i18n.t("settings.dock.labels"),
+        i18n.t("settings.dock.labels_sub"),
+        &lb_l,
+        @intFromEnum(cfg.dock.labels),
+    );
     const ah_l = model_mod.texts(&.{
         "settings.dock.autohide_overlap",
         "settings.common.always",

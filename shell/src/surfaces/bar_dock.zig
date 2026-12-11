@@ -210,6 +210,7 @@ pub fn pointer(b: *Bar, in: bool) void {
     if (b.pointer_in == in) return;
     b.pointer_in = in;
     syncHold(b);
+    b.surface.invalidate();
 }
 
 /// The bar goes away. The Dock is free again.

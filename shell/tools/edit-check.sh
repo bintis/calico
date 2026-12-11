@@ -18,6 +18,13 @@ step() { sleep 0.7; edit state >"$OUT/state-$1.txt"; shot "$1"; }
 isl() { sed -n "s/^island $2 .* $3=\\([-0-9]*\\).*/\\1/p" "$OUT/state-$1.txt"; }
 # zone STATE INDEX: the zone of an island in a state file.
 zone() { sed -n "s/^island $2 zone=\\([a-z]*\\).*/\\1/p" "$OUT/state-$1.txt"; }
+# lay STATE: the kind of the bar layout in a state file (preset or user).
+lay() { sed -n 's/.* layout=\([a-z]*\) .*/\1/p' "$OUT/state-$1.txt"; }
+# layer_xy NAMESPACE: one "x,y" line for each layer surface of the namespace.
+layer_xy() {
+  "$HYPRCTL" -j layers | "$JQ" -r --arg ns "$1" \
+    '.[].levels[][] | select(.namespace==$ns) | "\(.x),\(.y)"'
+}
 # drag X0 Y0 X1 Y1: press at the first point, move in steps to the second point.
 # The button stays down: "input up" ends the drag.
 drag() {
@@ -31,7 +38,7 @@ differ() { [ "$1" != "$2" ]; }
 edit_main() {
   session_start || return 1
   spawn "$BIN" --exit-after 600000 >"$OUT/shell.log" 2>&1
-  local pid=$! toml="$OUT/config/calico-shell/shell.toml" before a b x y w h p n row
+  local pid=$! toml="$OUT/config/calico-shell/shell.toml" before a b x y w h p n row d e mode0
   wait_for 50 test -S "$RUN/calico-shell.sock" || { echo "abort: no shell socket"; cat "$OUT/shell.log"; return 1; }
   sleep 2
   before=$(md5sum <"$toml")
@@ -52,6 +59,10 @@ edit_main() {
   edit island slot "$b" volume >/dev/null
   edit select none >/dev/null; step 03-two-islands
   check "two floating islands are in the layout" same "$(grep -c 'zone=float' "$OUT/state-03-two-islands.txt")" 2
+  # A floating island does not change the kind of the layout (a preset stays
+  # a preset).
+  mode0=$(lay 01-open)
+  check "a floating island keeps the layout kind ($mode0)" same "$(lay 03-two-islands)" "${mode0:-none}"
   check "island $a is at 300,300" same "$(isl 03-two-islands "$a" x),$(isl 03-two-islands "$a" y)" "300,300"
   check "a floating island has a surface" test -n "$(layer_rect calico-island)"
   layer_rect calico-island >"$OUT/layer-island.txt"
@@ -69,7 +80,12 @@ edit_main() {
   w=$(isl 04-inspect-island "$b" w); h=$(isl 04-inspect-island "$b" h)
   move $((x + w / 2)) $((y + h / 2)); sleep 0.2; input down; sleep 0.1
   for p in 1 2 3 4 5 6; do move $((x + w / 2 + p * 40)) $((y + h / 2 + p * 25)); sleep 0.05; done
-  shot 05-drag-guides; input up; step 05-dragged
+  shot 05-drag-guides
+  # The button is down. The surface is at the place of the frame.
+  layer_xy calico-island >"$OUT/layer-drag.txt"; edit state >"$OUT/state-05-drag.txt"
+  check "the surface of the island is at its frame during the drag" grep -qx \
+    "$(isl 05-drag "$b" x),$(isl 05-drag "$b" y)" "$OUT/layer-drag.txt"
+  input up; step 05-dragged
   check "the pointer drag moved island $b" differ \
     "$(isl 05-dragged "$b" x),$(isl 05-dragged "$b" y)" "$x,$y"
   check "the grid is on" grep -q "grid=on grid_step=32" "$OUT/state-05-dragged.txt"
@@ -100,21 +116,29 @@ edit_main() {
 
   # An island in the bar is an object. A press selects it. A drag out of the bar
   # makes it a floating island. A drop on the bar puts it back.
-  edit select none >/dev/null; step 09-docked
-  x=$(isl 09-docked 0 x); y=$(isl 09-docked 0 y); w=$(isl 09-docked 0 w); h=$(isl 09-docked 0 h)
+  # An island in the bar starts a layout of the user. The floating islands
+  # keep their index.
+  edit select none >/dev/null
+  d=$(edit island add left | sed -n 's/^island //p'); edit island slot "$d" clock >/dev/null
+  step 09-docked
+  check "an island in the bar starts a layout of the user" same "$(lay 09-docked)" user
+  check "the floating islands keep their index" same \
+    "$(zone 09-docked "$a"),$(zone 09-docked "$b")" "float,float"
+  l0=$(grep -c 'zone=left' "$OUT/state-09-docked.txt")
+  x=$(isl 09-docked "$d" x); y=$(isl 09-docked "$d" y); w=$(isl 09-docked "$d" w); h=$(isl 09-docked "$d" h)
   check "an island in the bar has a rectangle" test "${w:-0}" -gt 0
   click $((x + w / 2)) $((y + h / 2)); step 09-docked-pick
-  check "a press selects the island in the bar" grep -q "selected=1 main=island .*islands_mask=1\$" \
+  check "a press selects the island in the bar" grep -q "selected=1 main=island .*islands_mask=$((1 << d))\$" \
     "$OUT/state-09-docked-pick.txt"
   drag $((x + w / 2)) $((y + h / 2)) $((x + w / 2 + 360)) $((y - 760)); input up; step 09-undocked
-  check "a drag out of the bar makes the island float" same "$(zone 09-undocked 0)" float
-  x=$(isl 09-undocked 0 x); y=$(isl 09-undocked 0 y); w=$(isl 09-undocked 0 w); h=$(isl 09-undocked 0 h)
+  check "a drag out of the bar makes the island float" same "$(zone 09-undocked "$d")" float
+  x=$(isl 09-undocked "$d" x); y=$(isl 09-undocked "$d" y); w=$(isl 09-undocked "$d" w); h=$(isl 09-undocked "$d" h)
   drag $((x + w / 2)) $((y + h / 2)) 220 $((LAYOUT_H - 30)); shot 09-drop-indicator; input up; step 09-docked-again
   check "a drop on the bar puts the island into the left zone" same \
-    "$(grep -c 'zone=left' "$OUT/state-09-docked-again.txt"),$(grep -c 'zone=float' "$OUT/state-09-docked-again.txt")" "1,2"
+    "$(grep -c 'zone=left' "$OUT/state-09-docked-again.txt"),$(grep -c 'zone=float' "$OUT/state-09-docked-again.txt")" "$l0,2"
   # The island is now the last island of the layout. Undo gives the first order again.
   edit undo >/dev/null; edit undo >/dev/null; step 09-order-restored
-  check "undo restores the order of the islands" same "$(zone 09-order-restored 0)" left
+  check "undo restores the order of the islands" same "$(zone 09-order-restored "$d")" left
 
   # A text field of the page "All": a click starts the edit, Enter applies the text.
   edit section profile >/dev/null; step 10-section-profile
@@ -141,8 +165,9 @@ edit_main() {
   edit undo >/dev/null; edit popover none >/dev/null
 
   # Islands in the bar are part of a multiple selection.
-  edit select island 0 1 >/dev/null; step 10-docked-multi
-  check "two islands in the bar are in the selection" grep -q "selected=2 .*islands_mask=3\$" \
+  e=$(sed -n 's/^island \([0-9]*\) zone=[lcr].*/\1/p' "$OUT/state-09-order-restored.txt" | head -1)
+  edit select island "$d" "$e" >/dev/null; step 10-docked-multi
+  check "two islands in the bar are in the selection" grep -q "selected=2 .*islands_mask=$(((1 << d) | (1 << e)))\$" \
     "$OUT/state-10-docked-multi.txt"
   edit select none >/dev/null
 
@@ -217,6 +242,9 @@ edit_main() {
   edit close >/dev/null; sleep 1.2; shot 14-done
   grep -n "layout" "$toml" >"$OUT/layout-after.txt"
   check "done writes the floating island to shell.toml" grep -q 'F@520,300' "$toml"
+  if [ "$mode0" = preset ]; then
+    check "done keeps the preset layout" grep -q 'layout = "\* | F@520,300' "$toml"
+  fi
   check "done writes a key of another section" grep -q 'timeout_ms = 4000' "$toml"
   check "done writes a color" grep -qi 'custom_bg = "#202030"' "$toml"
   check "done writes no field of the layout as a key" same "$(grep -cE '^(custom_layout|island_count|slot_count)' "$toml")" 0

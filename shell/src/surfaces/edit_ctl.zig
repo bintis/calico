@@ -37,7 +37,7 @@ fn zoneOf(tok: ?[]const u8) ?config.BarZone {
 
 fn islandArg(cfg: *const Config, tok: ?[]const u8) ?u8 {
     const n = int(tok) orelse return null;
-    if (!cfg.bar.custom_layout or n < 0 or n >= cfg.bar.island_count) return null;
+    if (n < 0 or n >= cfg.bar.island_count) return null;
     return @intCast(n);
 }
 
@@ -252,14 +252,14 @@ pub fn writeState(em: *const EditMode, w: *std.Io.Writer) void {
     const cfg = &em.shell.config.current;
     const st = &em.obj;
     const can_redo = if (em.hist) |h| h.cur + 1 < h.len else false;
-    const fmt = "edit redo={} grid={s} grid_step={d} selected={d} main={s} " ++
+    const layout = if (cfg.bar.custom_layout) "user" else "preset";
+    const fmt = "edit redo={} layout={s} grid={s} grid_step={d} selected={d} main={s} " ++
         "plugins_mask={d} widgets_mask={d} islands_mask={d}\n";
     w.print(fmt, .{
-        can_redo,      if (st.grid_on) "on" else "off", st.grid_step,
-        obj.count(em), @tagName(st.main),               st.plugins,
-        obj.wMask(em), obj.iMask(em),
+        can_redo,     layout,        if (st.grid_on) "on" else "off",
+        st.grid_step, obj.count(em), @tagName(st.main),
+        st.plugins,   obj.wMask(em), obj.iMask(em),
     }) catch {};
-    if (!cfg.bar.custom_layout) return;
     const size = obj.outSize(em);
     const strip = obj.barStrip(em, size);
     for (cfg.bar.islands_def[0..cfg.bar.island_count], 0..) |*isl, i| {

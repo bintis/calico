@@ -235,7 +235,7 @@ pub const Live = struct {
             text = config.setValue(a, text, "bar", k, null) catch text;
         }
         if (!cur.bar.layoutEql(&before.bar)) {
-            if (!cur.bar.custom_layout) {
+            if (!cur.bar.hasLayout()) {
                 text = config.setValue(a, text, "bar", "layout", null) catch text;
             } else {
                 var lbuf: [1024]u8 = undefined;
@@ -437,6 +437,7 @@ pub const Live = struct {
             l.syncDocks(od.icon_size != nd.icon_size or od.position != nd.position or od.margin != nd.margin);
         } else if (od.autohide != nd.autohide or od.magnify != nd.magnify or
             od.style != nd.style or od.radius != nd.radius or od.opacity != nd.opacity or
+            od.labels != nd.labels or
             od.show_library != nd.show_library or od.collapse_apps != nd.collapse_apps or
             !optEql(od.pins, nd.pins))
         {

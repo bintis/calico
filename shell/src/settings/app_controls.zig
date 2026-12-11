@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Calico contributors
 // SPDX-License-Identifier: LicenseRef-Calico
-//! The click handler of the settings controls (buttons and toggles of every page).
+//! The click handlers of the settings controls (buttons, toggles and color palette).
 //! It was moved out of app.zig to keep that file under the line limit.
 const std = @import("std");
 const config = @import("../core/config.zig");
@@ -16,13 +16,16 @@ const caps_gate = @import("caps_gate.zig");
 const plugins_mod = @import("../services/plugins.zig");
 const kimpanel_mod = @import("../services/kimpanel.zig");
 const tray_mod = @import("../services/tray.zig");
+const theme = @import("../theme.zig");
+const wallpaper_mod = @import("../services/wallpaper.zig");
+const desktop_icons = @import("../surfaces/desktop_icons.zig");
+const cp = @import("color_picker.zig");
 const app = @import("app.zig");
 const App = app.App;
 const Control = app.Control;
 const version = app.version;
 const hyprBool = app.hyprBool;
 const printStatus = app.printStatus;
-const addIconSetFromInput = app.addIconSetFromInput;
 
 pub fn clickControl(a: *App, ctrl: Control, cfg: config.Config) void {
     const m = &a.model;
@@ -310,4 +313,142 @@ pub fn clickControl(a: *App, ctrl: Control, cfg: config.Config) void {
         .adv_cfg_reload => a.sendShell("config reload"),
         else => {},
     }
+}
+
+pub fn addIconSetFromInput(a: *App, raw: []const u8) void {
+    if (raw.len == 0) return;
+    var nm = raw;
+    var src: ?[]const u8 = null;
+    if (std.mem.indexOfScalar(u8, raw, ':')) |sep| {
+        nm = std.mem.trim(u8, raw[0..sep], " \t");
+        src = std.mem.trim(u8, raw[sep + 1 ..], " \t");
+    }
+    if (desktop_icons.addIconSet(null, nm, src)) {
+        a.icon_sets = desktop_icons.listIconSets(null);
+        a.model.setString("desktop", "icon_set", nm);
+        a.edit_len = 0;
+    }
+}
+
+pub fn currentPickerHex(a: *const App) u24 {
+    if (a.model.page == .desktop) return a.color_picker.desktop_hex;
+    const ap = a.model.cfg.appearance;
+    const ds = theme.deriveCustomShades(ap.custom_bg);
+    return switch (a.color_picker.target) {
+        .bg => ap.custom_bg,
+        .accent => ap.custom_accent,
+        .card => if (ap.custom_auto_shade) ds.card else ap.custom_card,
+        .text => if (ap.custom_auto_shade) ds.text else ap.custom_text,
+    };
+}
+
+pub fn previewCustomColor(a: *App, hex: u24) void {
+    var ap = a.model.cfg.appearance;
+    ap.theme = .custom;
+    switch (a.color_picker.target) {
+        .bg => ap.custom_bg = hex,
+        .accent => ap.custom_accent = hex,
+        .card => {
+            ap.custom_card = hex;
+            ap.custom_auto_shade = false;
+        },
+        .text => {
+            ap.custom_text = hex;
+            ap.custom_auto_shade = false;
+        },
+    }
+    theme.applyAppearance(ap, wallpaper_mod.loadCachedPalette(a.gpa));
+    a.window.options.background = theme.window_bg;
+    a.window.invalidate();
+}
+
+pub fn applyCustomColor(a: *App, tgt: cp.ColorTarget, hex: u24) void {
+    const m = &a.model;
+    if (m.cfg.appearance.theme != .custom) m.setChoice("appearance", "theme", "custom");
+    switch (tgt) {
+        .bg => {
+            m.setHexColor("appearance", "custom_bg", hex);
+            if (m.cfg.appearance.custom_auto_shade) {
+                const ds = theme.deriveCustomShades(hex);
+                m.setHexColor("appearance", "custom_card", ds.card);
+                m.setHexColor("appearance", "custom_text", ds.text);
+            }
+        },
+        .accent => m.setHexColor("appearance", "custom_accent", hex),
+        .card => {
+            m.setBool("appearance", "custom_auto_shade", false);
+            m.setHexColor("appearance", "custom_card", hex);
+        },
+        .text => {
+            m.setBool("appearance", "custom_auto_shade", false);
+            m.setHexColor("appearance", "custom_text", hex);
+        },
+    }
+    a.applyThemeAndFont();
+    if (tgt == .accent and m.cfg.hyprland.border_preset == .accent) a.applyCompositor();
+}
+
+pub fn applyDesktopSolidColor(a: *App, hex: u24) void {
+    a.color_picker.desktop_hex = hex;
+    a.color_picker.desktop_is_solid = true;
+    if (a.model.cfg.desktop.dynamic_wallpaper) {
+        a.model.setBool("desktop", "dynamic_wallpaper", false);
+    }
+    var tmp: std.heap.ArenaAllocator = .init(a.gpa);
+    defer tmp.deinit();
+    _ = wallpaper_mod.storeColor(tmp.allocator(), hex);
+}
+
+pub fn handlePaletteClick(a: *App, id: u32) bool {
+    if (id >= cp.id_bg_quick and id < cp.id_bg_quick + cp.bg_quick_swatches.len) {
+        a.color_picker.target = .bg;
+        applyCustomColor(a, .bg, cp.bg_quick_swatches[id - cp.id_bg_quick]);
+        return true;
+    }
+    if (id == cp.id_bg_toggle) {
+        a.color_picker.open_appearance = !a.color_picker.open_appearance;
+        return true;
+    }
+    if (id == cp.id_accent_custom) {
+        a.color_picker.target = .accent;
+        a.color_picker.open_appearance = true;
+        if (a.model.cfg.appearance.theme != .custom) {
+            a.model.setChoice("appearance", "theme", "custom");
+            a.applyThemeAndFont();
+        }
+        return true;
+    }
+    if (id >= cp.id_desk_quick and id < cp.id_desk_quick + cp.bg_quick_swatches.len) {
+        applyDesktopSolidColor(a, cp.bg_quick_swatches[id - cp.id_desk_quick]);
+        return true;
+    }
+    if (id == cp.id_desk_toggle) {
+        a.color_picker.open_desktop = !a.color_picker.open_desktop;
+        return true;
+    }
+    if (id >= cp.id_target and id < cp.id_target + 4) {
+        a.color_picker.target = @fromBackingInt(@intCast(@as(u8, @intCast(id - cp.id_target))));
+        return true;
+    }
+    if (id == cp.id_auto_shade) {
+        const next = !a.model.cfg.appearance.custom_auto_shade;
+        a.model.setBool("appearance", "custom_auto_shade", next);
+        if (next) {
+            const ds = theme.deriveCustomShades(a.model.cfg.appearance.custom_bg);
+            a.model.setHexColor("appearance", "custom_card", ds.card);
+            a.model.setHexColor("appearance", "custom_text", ds.text);
+        }
+        a.applyThemeAndFont();
+        return true;
+    }
+    if (id >= cp.id_swatch_grid and id < cp.id_swatch_grid + cp.cosmic_swatches.len) {
+        const hex = cp.cosmic_swatches[id - cp.id_swatch_grid];
+        if (a.model.page == .desktop) {
+            applyDesktopSolidColor(a, hex);
+        } else {
+            applyCustomColor(a, a.color_picker.target, hex);
+        }
+        return true;
+    }
+    return false;
 }

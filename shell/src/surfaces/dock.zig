@@ -37,7 +37,14 @@ const default_list = config.Pins.fromList(&default_pins);
 
 pub const pad: f32 = 8;
 const gap = dock_layout.gap;
-pub const max_items = 24;
+pub const max_items = 64;
+/// The names of the applications ([dock] labels): the size, the room at their ends,
+/// and the largest width.
+const label_size: f32 = 13;
+const label_pad: f32 = 10;
+const label_max: f32 = 140;
+/// The largest part of the output that the Dock takes before it shows pages.
+const page_share: f32 = 0.55;
 /// Thickness of the edge strip that reveals a hidden dock again.
 const handle: f32 = 4;
 const grace_ms = 1000;
@@ -261,6 +268,8 @@ fn spring(stiffness: f32, damping: f32) zui.Curve {
 
 /// The Dock comes first and settles softly. The islands follow it. They leave
 /// first, and the Dock follows them. No hide motion goes past its end.
+/// The time of the show motion of the Dock (dock_springs.show).
+const reveal_ms: u64 = 320;
 const dock_springs: Springs = .{ .show = spring(320, 29), .hide = spring(170, 26.2) };
 pub const island_springs: Springs = .{ .show = spring(210, 24), .hide = spring(230, 30.4) };
 
@@ -273,6 +282,8 @@ const Item = struct {
     windows: u8 = 0,
     focused: bool = false,
     pinned: bool = false,
+    /// The width of the name (labels), measured in collect.
+    label_w: f32 = 0,
 };
 
 pub const Dock = struct {
@@ -315,6 +326,17 @@ pub const Dock = struct {
     ask: f32 = 0,
     /// The length that the capsule lends to the islands now (collect).
     lent: f32 = 0,
+    /// The page of the applications that the Dock shows, and the number of pages (paginate).
+    page: usize = 0,
+    page_n: usize = 1,
+    /// The glass of the last build that a fused bar keeps (Bar.fuse_lock): its start
+    /// from the center of the surface, and its length.
+    lock_dx: f32 = 0,
+    lock_w: f32 = 0,
+    /// The scale of the last build, for the width of the names (labels).
+    scale: f32 = 1,
+    /// The time when the Dock started to show. The islands fuse after the show (revealing).
+    shown_ns: u64 = 0,
     last_canvas: ?*zui.Canvas = null,
     surface_span: u32 = 0,
     /// The main capsule, when the islands of the bar are beside the Dock.
@@ -400,6 +422,12 @@ pub const Dock = struct {
         return switch (d.items[i].kind) {
             .capsule => d.capsule.len,
             .workspaces => d.ws.len,
+            .prev, .next => d.g.icon / 2,
+            .app, .minimized => switch (d.labelMode()) {
+                .icon => d.g.icon,
+                .icon_name => d.g.icon + 2 * label_pad + d.items[i].label_w,
+                .name => @max(d.g.icon, 2 * label_pad + d.items[i].label_w),
+            },
             else => d.g.icon,
         };
     }
@@ -436,7 +464,8 @@ pub const Dock = struct {
             cur += d.sepBefore(i);
             const len = d.itemLen(i);
             const kind = d.items[i].kind;
-            const big = grows and kind != .capsule and kind != .workspaces;
+            const app = kind == .app or kind == .minimized;
+            const big = grows and (kind == .library or (app and d.labelMode() == .icon));
             sizes[i] = if (big) d.sizeAt(cur + d.g.icon / 2) else len;
             extra += sizes[i] - len;
             cur += len + gap;
@@ -444,9 +473,26 @@ pub const Dock = struct {
         return extra;
     }
 
+    /// The labels of the applications. A Dock at the left or the right shows icons only.
+    fn labelMode(d: *const Dock) config.DockLabels {
+        const along = d.position == .bottom or d.position == .top;
+        return if (along) d.shell.config.current.dock.labels else .icon;
+    }
+
+    /// The name that an item of an application shows (labels and the tip).
+    fn labelOf(it: *const Item) []const u8 {
+        if (it.kind == .minimized) return it.title;
+        return if (it.app) |a| a.name else it.class;
+    }
+
+    /// The largest extra length of the magnified icons.
+    fn magExtra(d: *const Dock) f32 {
+        return if (d.shell.config.current.dock.magnify) 3.2 * (d.g.icon_max - d.g.icon) else 0;
+    }
+
     fn desiredSpan(d: *const Dock) u32 {
-        const mag_extra: f32 = if (d.shell.config.current.dock.magnify) 3.2 * (d.g.icon_max - d.g.icon) else 0;
-        const raw: f32 = @max(d.baseLength(), dock_row.length(d)) + mag_extra + 120;
+        const len = @max(d.baseLength(), dock_row.length(d));
+        const raw: f32 = len + d.magExtra() + 120;
         const raw_u: u32 = @intFromFloat(@ceil(raw));
         const quantized: u32 = @max(@as(u32, 448), ((raw_u + 127) / 128) * 128);
         const out = d.output.logicalSize(d.shell);
@@ -624,6 +670,7 @@ pub const Dock = struct {
 
     fn setHidden(d: *Dock, hide: bool, reopened: bool) void {
         const was = d.hidden;
+        if (was and !hide) d.shown_ns = loop.nowNs();
         d.hidden = hide;
         d.slide(d.surface, dock_tag, was, hide, reopened, dock_springs);
         if (d.hidden) {
@@ -631,6 +678,11 @@ pub const Dock = struct {
         } else {
             d.hide_timer.cancel();
         }
+    }
+
+    /// The Dock plays its show motion now. The islands of the bar fuse only after it.
+    pub fn revealing(d: *const Dock) bool {
+        return loop.nowNs() -| d.shown_ns < reveal_ms * std.time.ns_per_ms;
     }
 
     /// Temporarily reveal an auto-hidden Dock so Genie minimize/restore funnels
@@ -740,6 +792,53 @@ pub const Dock = struct {
             d.capsule.len = if (d.ask > 0) @min(natural, d.g.icon) else natural;
             d.lent = natural - d.capsule.len;
         }
+        if (d.labelMode() != .icon) for (d.items[0..d.item_n]) |*it| {
+            if (it.kind != .app and it.kind != .minimized) continue;
+            const w = sh.text.width(labelOf(it), label_size, .medium, d.scale);
+            it.label_w = @min(label_max, @ceil(w));
+        };
+        d.paginate(body_end);
+    }
+
+    /// Too many applications for the room: the Dock grows to `page_share` of the
+    /// output, then shows the applications in pages, with an arrow at each end.
+    fn paginate(d: *Dock, lo: usize) void {
+        d.page_n = 1;
+        if (d.row.on or d.item_n <= lo) return;
+        const max_len = d.output.logicalSize(d.shell)[0] * page_share;
+        const len = d.itemsLength();
+        if (len <= max_len) return;
+        const lib = @intFromBool(d.items[d.item_n - 1].kind == .library);
+        const hi = d.item_n - lib;
+        const all = hi - lo;
+        // The mean length of an application (with labels the lengths are not the same).
+        var apps_len: f32 = 0;
+        for (lo..hi) |k| apps_len += d.itemLen(k) + gap;
+        const step = apps_len / @as(f32, @floatFromInt(all));
+        const rest = len - apps_len + 2 * (d.g.icon / 2 + gap);
+        const per: usize = @max(1, @as(usize, @intFromFloat(@max(0, (max_len - rest) / step))));
+        if (per >= all) return;
+        d.page_n = (all + per - 1) / per;
+        d.page = @min(d.page, d.page_n - 1);
+        const first = lo + d.page * per;
+        const n = @min(per, hi - first);
+        var keep: [max_items]Item = undefined;
+        for (0..n) |k| keep[k] = d.items[first + k];
+        const library = d.items[d.item_n - 1];
+        d.item_n = lo;
+        d.add(.{ .kind = .prev });
+        for (keep[0..n]) |it| d.add(it);
+        d.add(.{ .kind = .next });
+        if (lib == 1) d.add(library);
+        d.body_n = d.item_n;
+    }
+
+    /// An arrow of the pages: the next or the previous page, round.
+    fn turnPage(d: *Dock, forward: bool) void {
+        if (d.page_n < 2) return;
+        d.page = if (forward) (d.page + 1) % d.page_n else (d.page + d.page_n - 1) % d.page_n;
+        d.collect();
+        d.surface.invalidate();
     }
 
     /// An island beside the Dock needs `ask` more units of room on one side.
@@ -1049,6 +1148,7 @@ fn build(context: *anyopaque, ui: *Ui) void {
     const height = d.g.height;
     const edge_m = edgeMargin(dock_cfg.style == .full, d.g);
     sh.apps.load();
+    d.scale = ui.scale;
     const capsule = dock_capsule.collect(ui, d);
     dock_ws.measure(ui, d);
     d.collect();
@@ -1079,8 +1179,22 @@ fn build(context: *anyopaque, ui: *Ui) void {
     var sizes: [max_items]f32 = undefined;
     const extra = d.growSizes(&sizes, 0, d.body_n, axis0, !d.row.on);
     const content_len = base_len + extra;
-    const glass_len = if (dock_cfg.style == .full) axis_total else content_len + grow;
-    const glass_start = if (dock_cfg.style == .full) 0 else axis0 - extra / 2 - grow / 2;
+    // A Dock fused with an island of the bar keeps its length while the icons grow:
+    // the panels follow its ends one frame later, so a change of length opens a gap.
+    const hold = if (d.output.bar) |b| @max(b.fuse[0], b.fuse[1]) * d.magExtra() else 0;
+    const span_x = @max(extra, hold);
+    var glass_len = if (dock_cfg.style == .full) axis_total else base_len + span_x + grow;
+    var glass_start = if (dock_cfg.style == .full) 0 else axis0 - span_x / 2 - grow / 2;
+    // A side of the bar is one island with the Dock (Bar.fuse_lock): the glass keeps
+    // its place and length, and only the icons move in it.
+    const locked = if (d.output.bar) |b| b.fuse_lock[0] or b.fuse_lock[1] else false;
+    if (locked and d.lock_w > 0 and !d.hidden) {
+        glass_start = axis_total / 2 + d.lock_dx;
+        glass_len = d.lock_w;
+    } else {
+        d.lock_dx = glass_start - axis_total / 2;
+        d.lock_w = glass_len;
+    }
     const glass = dockRect(d.position, glass_start, glass_len, edge_m, height, ui.width, ui.height);
     const base_glass = dockRect(d.position, axis0, base_len, edge_m, height, ui.width, ui.height);
     const old_x = d.rect.x;
@@ -1111,7 +1225,7 @@ fn build(context: *anyopaque, ui: *Ui) void {
 
     // The length changes: the items are at their last places, and the body cuts them.
     // The cut has room across the body for the large icons.
-    const cut = grow != 0;
+    const cut = grow != 0 or locked;
     if (cut) ui.push(0, .{ .clip = .{ .rect = if (vertical)
         .{ .x = glass.x - 200, .y = glass.y, .w = glass.w + 400, .h = glass.h }
     else
@@ -1169,7 +1283,10 @@ pub fn drawItems(d: *Dock, ui: *Ui, run: Run) void {
         const s = run.sizes[i];
         run.centers[i] = cur + s / 2;
         // The main capsule and the workspace indicator are only in a horizontal Dock.
-        const r: Rect = if (it.kind == .capsule or it.kind == .workspaces) .{
+        const app = it.kind == .app or it.kind == .minimized;
+        // With labels an application is a long item, as the capsule.
+        const wide = app and d.labelMode() != .icon;
+        const r: Rect = if (wide or (!app and it.kind != .library)) .{
             .x = cur,
             .y = glass.y + pad,
             .w = s,
@@ -1207,6 +1324,11 @@ pub fn drawItems(d: *Dock, ui: *Ui, run: Run) void {
         switch (it.kind) {
             .capsule => dock_capsule.draw(ui, d, run.capsule, r, id),
             .workspaces => dock_ws.draw(ui, d, r),
+            .prev, .next => {
+                const icon_k: ui_mod.Icon = if (it.kind == .prev) .chevron_left else .chevron_right;
+                const col = if (ui.hover == id) theme.text_primary else theme.text_secondary;
+                ui.icon(ui_mod.centered(r, 16, 16), icon_k, col);
+            },
             .library => {
                 // Nine round boxes: a path icon needs a new atlas raster at each magnify size.
                 const g = s * 0.14;
@@ -1221,11 +1343,19 @@ pub fn drawItems(d: *Dock, ui: *Ui, run: Run) void {
                     sh.launcher.store.effectiveIcon(a.id, a.icon)
                 else
                     it.class;
-                const label = if (it.app) |a| a.name else it.class;
+                const label = Dock.labelOf(&it);
+                const mode = d.labelMode();
+                if (wide) drawLabel(ui, r, label, mode, ui.hover == id or it.focused);
+                // With the icon and the name, the icon is at the start of the item.
+                const k = icon * 0.8;
+                const at: Rect = .{ .x = r.x + label_pad / 2, .y = r.y, .w = k, .h = r.h };
+                const ir: Rect = if (wide) ui_mod.centered(at, k, k) else r;
+                const is = ir.w;
                 const max_logical = @floor(128.0 / @max(1.0, ui.scale));
                 const raster_w: f32 = @min(if (dock_cfg.magnify) d.g.icon_max else icon, max_logical);
-                sh.icons.drawAt(ui, name, r, raster_w, label);
-                if (it.kind == .minimized) ui.boxEdge(0, .{ .x = r.x + s - 14, .y = r.y + s - 14, .w = 12, .h = 12 }, 6, theme.glass_l3, theme.outline);
+                if (mode != .name or !wide) sh.icons.drawAt(ui, name, ir, raster_w, label);
+                const badge: Rect = .{ .x = ir.x + is - 14, .y = ir.y + is - 14, .w = 12, .h = 12 };
+                if (it.kind == .minimized) ui.boxEdge(0, badge, 6, theme.glass_l3, theme.outline);
             },
         }
         ui.pop();
@@ -1258,6 +1388,15 @@ pub fn drawItems(d: *Dock, ui: *Ui, run: Run) void {
     }
 }
 
+/// The plate and the name of a long item of an application ([dock] labels).
+fn drawLabel(ui: *Ui, r: Rect, label: []const u8, mode: config.DockLabels, hot: bool) void {
+    if (hot) ui.box(0, r, @min(12, r.h / 2), theme.hover);
+    const x = r.x + if (mode == .icon_name) label_pad + r.h * 0.8 else label_pad;
+    const t: Rect = .{ .x = x, .y = r.y, .w = @max(0, r.x + r.w - label_pad / 2 - x), .h = r.h };
+    const al: ui_mod.Align = if (mode == .name) .center else .start;
+    ui.fitted(t, label, label_size, theme.text_primary, .medium, al);
+}
+
 /// The tip with the name of the hovered item `i` of `run`. The capsule has no tip, and
 /// a window preview shows the name itself.
 pub fn drawTip(d: *Dock, ui: *Ui, run: Run, i: usize) void {
@@ -1265,12 +1404,14 @@ pub fn drawTip(d: *Dock, ui: *Ui, run: Run, i: usize) void {
     const height = d.g.height;
     const glass = run.glass;
     const kind = d.items[i].kind;
-    if (kind == .capsule or kind == .workspaces or sh.preview.covers(d, i)) return;
+    if (kind == .capsule or kind == .workspaces or kind == .prev or kind == .next) return;
+    // A name on the item needs no tip.
+    if ((kind == .app or kind == .minimized) and d.labelMode() != .icon) return;
+    if (sh.preview.covers(d, i)) return;
     const it = d.items[i];
     const label = switch (it.kind) {
-        .library, .capsule, .workspaces => i18n.t("surfaces.dock.library"),
-        .minimized => it.title,
-        .app => if (it.app) |a| a.name else it.class,
+        .library, .capsule, .workspaces, .prev, .next => i18n.t("surfaces.dock.library"),
+        .app, .minimized => Dock.labelOf(&it),
     };
     const tw = @min(ui.textWidth(label, theme.footnote, .medium), 320) + 20;
     const cx = run.centers[i];
@@ -1322,6 +1463,7 @@ fn event(context: *anyopaque, s: *Surface, ev: surface_mod.Event) void {
             d.pointer_axis = null;
             d.inside = false;
             d.grace.after(grace_ms);
+            if (d.output.bar) |b| b.surface.invalidate();
             s.invalidate();
         },
         .hover => |hid| sh.preview.dockHover(d, hid),
@@ -1347,12 +1489,13 @@ fn event(context: *anyopaque, s: *Surface, ev: surface_mod.Event) void {
             if (r.button == .right) {
                 switch (it.kind) {
                     .app, .minimized => d.openContextMenu(i),
-                    .library, .capsule, .workspaces => bar_menu.openDock(d, r.at),
+                    .library, .capsule, .workspaces, .prev, .next => bar_menu.openDock(d, r.at),
                 }
                 return;
             }
             switch (it.kind) {
                 .library => sh.openLibrary(d.output),
+                .prev, .next => d.turnPage(it.kind == .next),
                 .capsule => dock_capsule.click(d, d.item_rects[i], r.at[0]),
                 // The gap between two workspace cells.
                 .workspaces => {},

@@ -244,7 +244,7 @@ pub const Shared = struct {
         return .{ .shell = sh.shell };
     }
 
-    fn invalidateAll(sh: *Shared) void {
+    pub fn invalidateAll(sh: *Shared) void {
         var it = sh.eachDesktop();
         while (it.next()) |d| {
             d.freeze_timer.cancel();
@@ -253,7 +253,7 @@ pub const Shared = struct {
     }
 
     /// Read the wallpaper source; a change starts a new wallpaper everywhere.
-    fn readSource(sh: *Shared) void {
+    pub fn readSource(sh: *Shared) void {
         var tmp: std.heap.ArenaAllocator = .init(sh.gpa);
         defer tmp.deinit();
         sh.setSource(wallpaper.readSource(tmp.allocator()));
@@ -279,7 +279,7 @@ pub const Shared = struct {
         sh.invalidateAll();
     }
 
-    fn scan(sh: *Shared) void {
+    pub fn scan(sh: *Shared) void {
         sh.entries.clearRetainingCapacity();
         _ = sh.arena.reset(.retain_capacity);
         sh.scan_gen +%= 1;
@@ -771,7 +771,7 @@ pub const Desktop = struct {
         } else _ = proc.launch(&.{ "xdg-open", e.path });
     }
 
-    fn openSelected(d: *Desktop) void {
+    pub fn openSelected(d: *Desktop) void {
         var n: usize = 0;
         for (d.placed.items) |p| {
             const e = d.entryOf(p);
@@ -782,7 +782,7 @@ pub const Desktop = struct {
         }
     }
 
-    fn trashSelected(d: *Desktop) void {
+    pub fn trashSelected(d: *Desktop) void {
         var tmp: std.heap.ArenaAllocator = .init(d.shell.gpa);
         defer tmp.deinit();
         const root = trash.root(tmp.allocator()) orelse return;
@@ -800,7 +800,7 @@ pub const Desktop = struct {
         if (d.positions.count() > 0) d.save();
     }
 
-    fn createNewItem(d: *Desktop, base: []const u8, ext: []const u8, is_dir: bool) void {
+    pub fn createNewItem(d: *Desktop, base: []const u8, ext: []const u8, is_dir: bool) void {
         const dir = d.shared.dir orelse return;
         var name_buf: [96]u8 = undefined;
         var path_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -842,7 +842,7 @@ pub const Desktop = struct {
         }
     }
 
-    fn openTerminal(d: *Desktop, in_selected: bool) void {
+    pub fn openTerminal(d: *Desktop, in_selected: bool) void {
         var dir: []const u8 = d.shared.dir orelse return;
         if (in_selected) for (d.placed.items) |p| {
             const e = d.entryOf(p);
@@ -854,12 +854,12 @@ pub const Desktop = struct {
         _ = proc.launch(&.{ "/bin/sh", "-c", sh_cmd, "sh", dir });
     }
 
-    fn openDesktopFolder(d: *Desktop) void {
+    pub fn openDesktopFolder(d: *Desktop) void {
         const dir = d.shared.dir orelse return;
         _ = proc.launch(&.{ "xdg-open", dir });
     }
 
-    fn copySelection(d: *Desktop, mode: enum { copy, cut, paths }) void {
+    pub fn copySelection(d: *Desktop, mode: enum { copy, cut, paths }) void {
         var tmp: std.heap.ArenaAllocator = .init(d.shell.gpa);
         defer tmp.deinit();
         const a = tmp.allocator();
@@ -882,7 +882,7 @@ pub const Desktop = struct {
         d.surface.invalidate();
     }
 
-    fn duplicateSelected(d: *Desktop) void {
+    pub fn duplicateSelected(d: *Desktop) void {
         const dir = d.shared.dir orelse return;
         var tmp: std.heap.ArenaAllocator = .init(d.shell.gpa);
         defer tmp.deinit();
@@ -910,7 +910,7 @@ pub const Desktop = struct {
         }
     }
 
-    fn pasteClipboard(d: *Desktop) void {
+    pub fn pasteClipboard(d: *Desktop) void {
         const dir = d.shared.dir orelse return;
         var tmp: std.heap.ArenaAllocator = .init(d.shell.gpa);
         defer tmp.deinit();
@@ -958,21 +958,21 @@ pub const Desktop = struct {
         return count;
     }
 
-    fn toggleShowIcons(d: *Desktop) void {
+    pub fn toggleShowIcons(d: *Desktop) void {
         const next = !d.shell.config.current.desktop.icons;
         d.shell.config.current.desktop.icons = next;
         _ = d.shell.config.save("desktop", "icons", if (next) "true" else "false");
         applyConfig(d.shell, d.shell.config.current.desktop);
     }
 
-    fn autoArrange(d: *Desktop) void {
+    pub fn autoArrange(d: *Desktop) void {
         d.clearPositions();
         d.save();
         d.layout_dirty = true;
         d.surface.invalidate();
     }
 
-    fn showInFiles(d: *Desktop, e: *const Entry) void {
+    pub fn showInFiles(d: *Desktop, e: *const Entry) void {
         var buffer: [std.fs.max_path_bytes * 3 + 16]u8 = undefined;
         var w: std.Io.Writer = .fixed(&buffer);
         w.writeAll("file://") catch return;
@@ -983,7 +983,7 @@ pub const Desktop = struct {
         _ = proc.launch(&.{ "/bin/sh", "-c", script, "sh", w.buffered(), dir });
     }
 
-    fn startEdit(d: *Desktop, name: []const u8) void {
+    pub fn startEdit(d: *Desktop, name: []const u8) void {
         if (name.len > 255) return;
         var e: Edit = .{ .name_len = name.len, .len = name.len };
         @memcpy(e.name[0..name.len], name);
@@ -1273,7 +1273,7 @@ pub const Desktop = struct {
         return d.isDynamic() and !d.hasDynamicOverlay() and !d.idleBusy() and d.trim == 0;
     }
 
-    fn armFreezeIfIdle(d: *Desktop) void {
+    pub fn armFreezeIfIdle(d: *Desktop) void {
         if (d.canSuspendHidden() and !d.freeze_timer.armed and d.surface.canvas != null) {
             d.freeze_timer.after(600);
         }
@@ -1321,7 +1321,7 @@ const SortContext = struct {
     }
 };
 
-fn desktopOf(context: *anyopaque) *Desktop {
+pub fn desktopOf(context: *anyopaque) *Desktop {
     return @ptrCast(@alignCast(context));
 }
 
@@ -1360,59 +1360,6 @@ fn onFreeze(context: *anyopaque) void {
     if (d.surface.canvas == null or !d.canSuspendHidden()) return;
     if (d.surface.dirty or d.surface.more or d.surface.waiting) return d.freeze_timer.after(600);
     d.surface.suspendHidden();
-}
-
-pub fn onMenu(context: *anyopaque, id: u32) void {
-    const d = desktopOf(context);
-    switch (id) {
-        1 => d.createNewItem(i18n.t("surfaces.common.new_folder"), "", true),
-        51 => d.createNewItem(i18n.t("surfaces.desktop.default_text"), ".txt", false),
-        52 => d.createNewItem(i18n.t("surfaces.desktop.default_note"), ".md", false),
-        2 => d.openTerminal(false),
-        4 => {
-            d.shared.scan();
-            d.shared.readSource();
-            d.shared.invalidateAll();
-        },
-        5 => d.pasteClipboard(),
-        6 => d.shell.clipboard_ui.open(d.output),
-        7 => d.openDesktopFolder(),
-        8 => _ = live_config.openSettingsPage("displays"),
-        9 => _ = live_config.openSettingsPage("appearance"),
-        14 => _ = live_config.openSettings(),
-        desktop_menu.id_taskmgr => _ = taskmgr.open(d.shell, d.output),
-        15, desktop_menu.id_widget_edit => d.shell.edit_mode.open(d.output),
-        desktop_menu.id_widget_settings => _ = live_config.openSettingsPage("plugins"),
-        desktop_menu.id_widget_disable, desktop_menu.id_widget_remove => desktop_menu.runWidget(d, id),
-        11...13 => {
-            d.sort = @fromBackingInt(@intCast(id - 11));
-            d.autoArrange();
-        },
-        21...23 => {
-            d.size_mode = @fromBackingInt(@intCast(id - 21));
-            d.autoArrange();
-        },
-        24 => d.toggleShowIcons(),
-        25 => d.autoArrange(),
-        31 => d.openSelected(),
-        32, 33 => for (d.placed.items) |p| {
-            const e = d.entryOf(p);
-            if (!d.isSelected(e.name)) continue;
-            if (id == 32) d.showInFiles(e) else d.startEdit(e.name);
-            break;
-        },
-        34 => d.trashSelected(),
-        35 => d.copySelection(.cut),
-        36 => d.copySelection(.copy),
-        37 => d.copySelection(.paths),
-        38 => d.duplicateSelected(),
-        39 => d.openTerminal(true),
-        40 => desktop_menu.runSelected(d),
-        desktop_menu.id_user...desktop_menu.id_user + 9 => desktop_menu.runUser(d, id),
-        else => {},
-    }
-    d.surface.invalidate();
-    d.armFreezeIfIdle();
 }
 
 /// Placeholder of "change wallpaper" (the center wallpaper page comes

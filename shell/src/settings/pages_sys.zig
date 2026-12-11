@@ -16,7 +16,6 @@ const center_settings = @import("../center/settings.zig");
 const center_devices = @import("../center/devices.zig");
 const center_layout = @import("../center/layout.zig");
 const audio_mod = @import("../services/audio.zig");
-const kimpanel_mod = @import("../services/kimpanel.zig");
 const sysmon = @import("../services/sysmon.zig");
 const model_mod = @import("model.zig");
 const widgets = @import("widgets.zig");

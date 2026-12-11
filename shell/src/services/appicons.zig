@@ -1094,40 +1094,6 @@ pub fn categoryIcon(name: []const u8, label: []const u8) ?ui_mod.Icon {
     return null;
 }
 
-fn jewelFor(name: []const u8, label: []const u8, cat: ?ui_mod.Icon) Jewel {
-    const idx: ?usize = if (cat) |ic| switch (ic) {
-        .terminal => 5,
-        .globe => 0,
-        .folder => 3,
-        .sliders => 6,
-        .music, .play => 4,
-        .settings => 2,
-        .file => 7,
-        .bell => 1,
-        .trash => 4,
-        .calculator => 6,
-        else => null,
-    } else null;
-    if (idx) |i| return aero_jewels[i];
-    const h = std.hash.Wyhash.hash(11, if (label.len > 0) label else name);
-    return aero_jewels[h % aero_jewels.len];
-}
-
-fn neonFor(name: []const u8, label: []const u8, cat: ?ui_mod.Icon) NeonPair {
-    const idx: ?usize = if (cat) |ic| switch (ic) {
-        .terminal, .settings => 0,
-        .globe => 5,
-        .folder => 3,
-        .sliders => 1,
-        .music, .play => 2,
-        .file, .bell => 4,
-        else => null,
-    } else null;
-    if (idx) |i| return neon_colors[i];
-    const h = std.hash.Wyhash.hash(29, if (label.len > 0) label else name);
-    return neon_colors[h % neon_colors.len];
-}
-
 fn firstGlyph(buf: *[4]u8, label: []const u8, name: []const u8) []const u8 {
     var src = if (label.len > 0) label else name;
     while (src.len > 0 and (src[0] == ' ' or src[0] == '.' or src[0] == '/')) src = src[1..];
@@ -1264,26 +1230,6 @@ fn drawShadowGlyph(
     const g = firstGlyph(&gbuf, label, name);
     ui.label(.{ .x = r.x, .y = r.y + dy, .w = r.w, .h = r.h }, g, sz, sh, .bold, .center);
     ui.label(r, g, sz, fg, .bold, .center);
-}
-
-fn drawRadialGlow(
-    ui: *Ui,
-    r: Rect,
-    rad: f32,
-    pad_px: f32,
-    ctr: [2]f32,
-    gr: [2]f32,
-    hex: u24,
-    a: f32,
-) void {
-    ui.scene.item(0, .{ .box = .{
-        .rect = ui_mod.inset(r, pad_px),
-        .radii = @splat(@max(@as(f32, 0), rad - pad_px)),
-        .fill = .{ .gradient = .{ .radial = .{ .center = ctr, .radius = gr, .stops = &.{
-            .{ .color = theme.rgb(hex, a), .position = 0 },
-            .{ .color = theme.rgb(hex, 0), .position = 1 },
-        } } } },
-    } });
 }
 
 pub fn tile(ui: *Ui, r: Rect, label: []const u8) void {

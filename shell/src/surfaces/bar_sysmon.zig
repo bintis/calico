@@ -47,7 +47,15 @@ pub const Anim = struct {
 
 /// The sizes of the bar beside the Dock (bar_beside.Metrics).
 /// abs: the values are amounts ([resources] absolute_values).
-pub const Sizes = struct { icon: f32, glyph: f32, t1: f32, t2: f32, abs: bool = false };
+/// hw: the width of the top row of a full column with the longest note (headWidth).
+pub const Sizes = struct { icon: f32, glyph: f32, t1: f32, t2: f32, abs: bool = false, hw: f32 };
+
+/// Notes such as "VRAM 100%" and "99.9/128G" are not cut.
+pub fn headWidth(ui: *Ui, t2: f32) f32 {
+    const vram = ui.textWidth("VRAM 100%", t2, .medium);
+    const note = @max(vram, ui.textWidth("99.9/128G", t2, .medium));
+    return @ceil(30 + @round(t2 * 0.95) + ui.textWidth("GPU", t2, .medium) + note);
+}
 
 /// Move the cell for one build. hot: the pointer is on the cell. Returns true
 /// while something moves, so the bar builds one more frame.
@@ -112,7 +120,7 @@ fn smallCol(ui: *Ui, s: Sizes) f32 {
 }
 
 fn fullCol(s: Sizes) f32 {
-    return @round(s.icon * 2.4);
+    return @max(@round(s.icon * 2.4), s.hw);
 }
 
 /// The width of the small view and of the full view.
@@ -391,7 +399,7 @@ test "the small view is gone before the columns come, one after the other" {
 }
 
 test "a small room keeps the network column and leaves out the GPU column" {
-    const s: Sizes = .{ .icon = 52, .glyph = 22, .t1 = 16, .t2 = 12 };
+    const s: Sizes = .{ .icon = 52, .glyph = 22, .t1 = 16, .t2 = 12, .hw = 0 };
     const wide = fullLayout(s, 1000, true);
     try std.testing.expect(wide.gpu);
     try std.testing.expectEqual(fullCol(s), wide.fw);

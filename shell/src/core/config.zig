@@ -30,6 +30,8 @@ pub const file_header = "# Calico settings. The settings app (calico-shell setti
 
 pub const Autohide = enum { overlap, always, never };
 pub const DockPosition = enum(u8) { bottom, left, right, top };
+/// How the Dock shows an application: the icon, the icon and the name, or the name.
+pub const DockLabels = enum { icon, icon_name, name };
 pub const DockStyle = enum(u8) { glass, pill, full, minimal };
 pub const WidgetKind = enum(u8) { clock, calendar };
 pub const DeskSize = enum { large, medium, small };
@@ -397,6 +399,8 @@ pub const Config = struct {
         icon_size: u16 = 52,
         position: DockPosition = .bottom,
         style: DockStyle = .glass,
+        /// The labels of the applications. Only a Dock at the bottom or the top shows them.
+        labels: DockLabels = .icon,
         radius: u16 = 22,
         margin: u16 = 8,
         opacity: u16 = 100,

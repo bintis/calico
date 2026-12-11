@@ -346,6 +346,20 @@ fn iconBtn(ui: *Ui, id: u32, r: Rect, icon: ui_mod.Icon, on: bool, col: anytype)
     ui.icon(ui_mod.centered(r, 12, 12), icon, if (on) col else theme.text_tertiary);
 }
 
+/// True when the control edits only a floating island. A preset layout holds only
+/// floating islands, and stays a preset.
+fn keepsPreset(em: *const EditMode, bm: *const config.Config.Bar, id: u32) bool {
+    if (id == id_isl_add_f) return true;
+    for ([_]u32{ id_isl_del, id_isl_acc }) |first| {
+        if (id >= first and id < first + bm.island_count) return true;
+    }
+    for ([_]u32{ id_sl_del, id_sl_up, id_sl_dn }) |first| {
+        if (id >= first and id < first + bm.slot_count) return true;
+    }
+    const add = id >= id_add_kind and id < id_add_plug + 32;
+    return add and em.bar_target_isl < bm.island_count;
+}
+
 pub fn handleClick(em: *EditMode, id: u32, next: *config.Config) bool {
     const bm = &next.bar;
     if (id == id_mode_std) {
@@ -372,13 +386,13 @@ pub fn handleClick(em: *EditMode, id: u32, next: *config.Config) bool {
     }
     // Each other control edits a layout of the user.
     if (id < base or id >= id_add_plug + 32) return false;
-    bm.ensureCustom(next.barBeside());
+    if (!keepsPreset(em, bm, id)) bm.ensureCustom(next.barBeside());
     if (id == id_mode_free) return true;
     if (id >= id_isl_add_l and id <= id_isl_add_f) {
         const zs = [_]config.BarZone{ .left, .center, .right, .off };
         const z = zs[id - id_isl_add_l];
         const ni = if (z == .off)
-            bm.addFloat(next.barBeside(), 120, 160)
+            bm.addFloat(120, 160)
         else
             bm.addIsland(z, false, "");
         if (ni) |n| em.bar_target_isl = n;

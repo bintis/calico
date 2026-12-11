@@ -306,6 +306,7 @@ const label_map = [_][2][]const u8{
     .{ "dock.show_library", "settings.dock.library" },
     .{ "dock.previews", "settings.dock.previews" },
     .{ "dock.collapse_apps", "settings.dock.collapse_apps" },
+    .{ "dock.labels", "settings.dock.labels" },
     .{ "desktop.icons", "settings.desktop.icons_show" },
     .{ "desktop.icon_size", "surfaces.edit.icon_size" },
     .{ "desktop.sort", "settings.desktop.sort" },

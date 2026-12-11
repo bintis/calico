@@ -63,6 +63,11 @@ const fuse_gap: f32 = 0;
 /// A side that is one island with the Dock stays one while its content is at
 /// most this much narrower than its room (hysteresis, see fit).
 const fuse_hold: f32 = 24;
+const fuse_keep_ms: u64 = 500;
+/// A side with less free room than this fuses with the Dock. Both sides use the same rule.
+const fuse_near: f32 = 32;
+/// The time of the merge of a side with the Dock, and of the split.
+const fuse_ms: f32 = 420;
 /// No limit for the width of the system monitor cell.
 const no_cap: f32 = 1e6;
 /// The time constant of the width of a panel.
@@ -749,6 +754,7 @@ const Ctx = struct {
             .t1 = m.t1,
             .t2 = m.t2,
             .abs = sh.sysmon.absolute,
+            .hw = bar_sysmon.headWidth(ui, m.t2),
         };
         if (c.dry) return bar_sysmon.width(a, ui, s, c.sysmon_cap);
         const id = c.b.hitId(.resources);
@@ -998,14 +1004,16 @@ const Ctx = struct {
         var s = c.collect(right, nest);
         // The room that this side needs beyond the room of a Dock with its full
         // length. The Dock lends it first (lendRoom).
-        s.need = @max(0, s.width() - (span - c.lent / 2));
+        // A fused side has the gap too, so it asks the Dock only for the rest.
+        s.need = @max(0, s.width() - (span + bar_dock.dock_gap - fuse_gap - c.lent / 2));
         // Too little room: the side first becomes one island with the Dock and
         // takes the gap to the Dock body. Only then units leave it. A side that is
         // one island already stays one while it is almost as wide (fuse_hold), so
         // a text that changes its width does not open and close the joint.
         const was = c.b.fuse[@intFromBool(right)] > 0.5;
-        const crowded = c.dock != null and
-            (s.width() > span or (was and s.width() > span - fuse_hold));
+        // A side that is one island with the Dock stays one (Bar.fuse_lock).
+        const crowded = c.dock != null and (c.b.fuse_lock[@intFromBool(right)] or
+            s.width() > span - fuse_near or (was and s.width() > span - fuse_near - fuse_hold));
         const fit_w = if (crowded) span + bar_dock.dock_gap - fuse_gap else span;
         // An open system monitor cell takes only the free room of the side, so a
         // long Dock never pushes the panel out (bar_sysmon.width).
@@ -1174,6 +1182,9 @@ const Ctx = struct {
             // A full side: the inner panel fills all the room up to the Dock body
             // and flows into it, also when units left the side.
             const want = if (inner and s.full) room - fuse_gap else p.w;
+            // A side that is one island already follows the Dock at once: a width
+            // that moves in some frames opens a gap to the Dock.
+            if (inner and s.full and c.b.fuse[@intFromBool(right)] >= 1) c.b.panel_w[p.key] = want;
             const w = @min(c.shown(p.key, want), room);
             if (w < 2 * c.end) continue;
             const x = if (right) edge - w else edge;
@@ -1201,6 +1212,18 @@ const Ctx = struct {
         }
     }
 };
+
+/// A side that is one island with the Dock is one object: the joint does not open
+/// while the pointer is on the bar or the Dock, and for fuse_keep_ms after it left.
+/// Only the content moves inside. Then the side measures its room again.
+fn lockFuse(ui: *Ui, b: *Bar, shown: bool) void {
+    const on = b.pointer_in or if (b.output.dock) |d| d.inside else false;
+    if (on) b.fuse_seen_ns = ui.now_ns;
+    const busy = on or ui.now_ns -| b.fuse_seen_ns < fuse_keep_ms * std.time.ns_per_ms;
+    for (&b.fuse_lock, b.fuse_t) |*lock, t| lock.* = shown and busy and (lock.* or t >= 1);
+    // The count down ends in a build.
+    if ((b.fuse_lock[0] or b.fuse_lock[1]) and !on) ui.retry = true;
+}
 
 pub fn build(ui: *Ui, b: *Bar) void {
     const sh = b.shell;
@@ -1247,15 +1270,24 @@ pub fn build(ui: *Ui, b: *Bar) void {
     // A full side fuses with the Dock (body). The Dock draws its fused ends
     // from Bar.fuse too, so it builds again while the value moves.
     const fuse_old = b.fuse;
+    // A Dock that comes back plays its show motion first. Then the sides fuse.
+    const shows = if (b.output.dock) |d| d.revealing() else false;
+    if (shows) ui.retry = true;
     for ([2]bool{ left.full, right.full }, 0..) |full, i| {
-        const want: f32 = if (full and c.dock != null) 100 else 0;
-        const now = ui_mod.approach(b.fuse[i] * 100, want, c.dt_ms, 70);
-        b.fuse[i] = (if (c.snap) want else now) / 100;
-        if (b.fuse[i] * 100 != want) ui.retry = true;
+        // The merge takes fuse_ms; smoothstep eases both ends.
+        const want: f32 = if (full and c.dock != null and !shows) 1 else 0;
+        const step: f32 = if (c.snap) 1 else c.dt_ms / fuse_ms;
+        const t = &b.fuse_t[i];
+        t.* = if (want > t.*) @min(want, t.* + step) else @max(want, t.* - step);
+        b.fuse[i] = t.* * t.* * (3 - 2 * t.*);
+        if (t.* != want) ui.retry = true;
     }
     if (!std.meta.eql(fuse_old, b.fuse)) if (b.output.dock) |d| d.surface.invalidate();
-    // Borrow room from the Dock first: its capsule gets short (Dock.askRoom).
-    if (b.output.dock) |d| d.askRoom(@max(left.need, right.need));
+    lockFuse(ui, b, c.dock != null);
+    // Borrow room from the Dock first: its capsule gets short (Dock.askRoom). A locked
+    // joint keeps the Dock as it is.
+    const locked = b.fuse_lock[0] or b.fuse_lock[1];
+    if (b.output.dock) |d| if (!locked) d.askRoom(@max(left.need, right.need));
     c.drawSide(&left, false, z.left_lo, z.left_hi);
     c.drawSide(&right, true, z.right_lo, z.right_hi);
     c.forget();

@@ -117,19 +117,30 @@ pub const Store = struct {
         };
     }
 
+    /// Moves the surface of an island now. The Desktop Studio calls this when it
+    /// draws the frame of the island: the surface and the frame move in the same
+    /// frame. The next build of the bar measures the same place.
+    pub fn moveTo(st: *Store, o: *Output, island: u8, x: i32, y: i32) void {
+        const it = st.find(o, island) orelse return;
+        if (it.geo.x == x and it.geo.y == y) return;
+        it.geo.x = x;
+        it.geo.y = y;
+        if (it.surface) |s| s.setMargin(it.surfaceConfig().margin, true);
+    }
+
     /// The bar calls this in each build, with its own Ui: the text widths are
     /// those of the bar. A change of the geometry starts `sync` after the build.
     pub fn measure(st: *Store, ui: *Ui, b: *Bar, clock_text: []const u8) void {
         const bar_cfg = &st.shell.config.current.bar;
         var segs: [16]bar_pill.Segment = undefined;
         var n: usize = 0;
-        if (bar_cfg.custom_layout) n = bar_pill.floatSegments(ui, b, clock_text, &segs);
+        if (bar_cfg.island_count > 0) n = bar_pill.floatSegments(ui, b, clock_text, &segs);
         st.clock.set(clock_text);
         var dirty = false;
         for (&st.items) |*it| {
             if (it.output == b.output) it.seen = false;
         }
-        const count = if (bar_cfg.custom_layout) bar_cfg.island_count else 0;
+        const count = bar_cfg.island_count;
         for (bar_cfg.islands_def[0..count], 0..) |*isl, ii| {
             if (!isl.floating()) continue;
             const idx: u8 = @intCast(ii);

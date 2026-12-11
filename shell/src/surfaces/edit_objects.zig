@@ -147,13 +147,13 @@ fn sanitize(em: *EditMode, cfg: *const Config) void {
     if (em.selected) |i| {
         if (i >= wn) em.selected = null;
     }
-    st.islands &= if (cfg.bar.custom_layout) bit(cfg.bar.island_count) - 1 else 0;
+    st.islands &= bit(cfg.bar.island_count) - 1;
     var keep: u32 = 0;
     for (em.shell.plugins.slice(), 0..) |*p, i| {
         if (p.isWidget()) keep |= bit(i);
     }
     st.plugins &= @intCast(keep);
-    const main_ok = cfg.bar.custom_layout and st.island < cfg.bar.island_count;
+    const main_ok = st.island < cfg.bar.island_count;
     if (st.main == .island and !main_ok) st.main = .none;
 }
 
@@ -299,8 +299,12 @@ fn dropAt(em: *const EditMode, cfg: *const Config, strip: Rect, at: [2]f32, self
 /// Puts island `idx` into the bar at the place of `drop`.
 fn applyDrop(em: *EditMode, next: *Config, idx: u8, drop: Drop) void {
     if (idx >= next.bar.island_count) return;
+    // An island in the bar needs a layout of the user. The islands of a preset
+    // come after the floating islands: a place at the end stays at the end.
+    const last = drop.before >= next.bar.island_count;
+    next.bar.ensureCustom(next.barBeside());
     next.bar.islands_def[idx].zone = drop.zone;
-    var to: u8 = @min(drop.before, next.bar.island_count);
+    var to: u8 = if (last) next.bar.island_count else drop.before;
     if (to > idx) to -= 1;
     if (to != idx) next.bar.moveIsland(idx, to);
     em.obj.clear();
@@ -433,7 +437,7 @@ pub fn drawOverlay(em: *EditMode, ui: *Ui) void {
     if (o.dock) |d| {
         if (!d.hidden) frame(ui, d.screenRect(ui.width, ui.height), id_dock, st.main == .dock);
     }
-    if (cfg.bar.custom_layout) {
+    if (cfg.bar.island_count > 0) {
         const mask = iMask(em);
         const strip = barStrip(em, size);
         for (0..cfg.bar.island_count) |i| {
@@ -451,6 +455,9 @@ pub fn drawOverlay(em: *EditMode, ui: *Ui) void {
                 continue;
             }
             const r = islandRect(em, cfg, i);
+            // The surface moves in the frame that shows this frame.
+            const isl = cfg.bar.islands_def[i];
+            em.shell.floats.moveTo(o, @intCast(i), isl.x, isl.y);
             const sel = mask & bit(i) != 0;
             frame(ui, r, id_isl + @as(u32, @intCast(i)), sel);
             if (!sel or @popCount(mask) != 1) continue;
@@ -773,7 +780,7 @@ pub fn release(em: *EditMode) void {
         if (!p.isWidget()) continue;
         if (intersects(band, plugRect(em, i, size))) st.plugins |= @intCast(bit(i));
     }
-    if (cfg.bar.custom_layout) {
+    if (cfg.bar.island_count > 0) {
         const strip = barStrip(em, size);
         for (0..cfg.bar.island_count) |i| {
             const r = if (cfg.bar.islands_def[i].floating())
@@ -802,7 +809,7 @@ pub fn selectAll(em: *EditMode) void {
     for (em.shell.plugins.slice(), 0..) |*p, i| {
         if (p.isWidget()) st.plugins |= @intCast(bit(i));
     }
-    if (cfg.bar.custom_layout) {
+    if (cfg.bar.island_count > 0) {
         for (0..cfg.bar.island_count) |i| {
             if (cfg.bar.islands_def[i].floating()) st.islands |= bit(i);
         }
@@ -993,14 +1000,10 @@ fn floatCount(cfg: *const Config) usize {
 /// Adds a floating island with a clock. `at` null: a free place near the center.
 pub fn addFloat(em: *EditMode, next: *Config, at: ?[2]i32) ?u8 {
     const size = outSize(em);
-    // A layout of the user has the bar at the top by default. Keep the bar where
-    // it is now.
-    if (next.bar.beside_dock == null) next.bar.beside_dock = next.barBeside();
-    next.bar.ensureCustom(next.barBeside());
     const n: f32 = @floatFromInt(floatCount(next));
     const x: f32 = if (at) |p| @floatFromInt(p[0]) else @round(size[0] / 2 - 60 + n * 24);
     const y: f32 = if (at) |p| @floatFromInt(p[1]) else @round(size[1] * 0.3 + n * 48);
-    const idx = next.bar.addFloat(next.barBeside(), 0, 0) orelse return null;
+    const idx = next.bar.addFloat(0, 0) orelse return null;
     placeIsland(next, idx, .{ .x = x, .y = y }, size);
     _ = next.bar.addSlot(idx, .clock, "");
     em.obj.clear();
@@ -1014,6 +1017,8 @@ pub fn addFloat(em: *EditMode, next: *Config, at: ?[2]i32) ?u8 {
 
 pub fn setZone(next: *Config, idx: u8, zone: config.BarZone) void {
     if (idx >= next.bar.island_count) return;
+    // An island in the bar needs a layout of the user.
+    if (zone != .off) next.bar.ensureCustom(next.barBeside());
     const isl = next.bar.islands_def[idx];
     const fresh = zone == .off and isl.x == 0 and isl.y == 0;
     next.bar.placeIsland(idx, zone, if (fresh) 120 else isl.x, if (fresh) 160 else isl.y, isl.h);
@@ -1125,7 +1130,7 @@ const dock_keys = schema.list(&.{
     "dock.enabled",          "dock.position",         "dock.style",
     "dock.icon_size",        "dock.radius",           "dock.margin",
     "dock.opacity",          "dock.autohide",         "dock.magnify",
-    "dock.show_library",     "dock.previews",         "dock.collapse_apps",
+    "dock.show_library",     "dock.previews",         "dock.collapse_apps",   "dock.labels",
     "hyprland.genie_effect", "hyprland.genie_target",
 });
 const bar_keys = schema.list(&.{

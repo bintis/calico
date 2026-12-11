@@ -212,6 +212,8 @@ pub const Bar = struct {
     custom_end: ShapeEnd = .mirror,
     icon_override: bool = true,
     icon_override_dir: FixedPath = .{},
+    /// False: the bar shows the preset layout. The islands of `islands_def` are then
+    /// all floating.
     custom_layout: bool = false,
     islands_def: [max_islands]BarIsland = @splat(.{}),
     island_count: u8 = 0,
@@ -263,13 +265,13 @@ pub const Bar = struct {
 
     pub fn resolvedLayout(b: *const Bar, beside: bool) LayoutSpec {
         var out: LayoutSpec = .{};
-        if (b.custom_layout) {
-            out.island_count = @min(b.island_count, max_islands);
-            out.slot_count = @min(b.slot_count, max_slots);
-            for (0..out.island_count) |i| out.islands[i] = b.islands_def[i];
-            for (0..out.slot_count) |i| out.slots[i] = b.slots[i];
-            return out;
-        }
+        // The layout of the user. A preset has its floating islands first: the
+        // index of an island stays when the user starts a layout.
+        out.island_count = @min(b.island_count, max_islands);
+        out.slot_count = @min(b.slot_count, max_slots);
+        for (0..out.island_count) |i| out.islands[i] = b.islands_def[i];
+        for (0..out.slot_count) |i| out.slots[i] = b.slots[i];
+        if (b.custom_layout) return out;
         if (beside) buildBesideLayout(b, &out) else buildLegacyLayout(b, &out);
         return out;
     }
@@ -288,11 +290,24 @@ pub const Bar = struct {
     }
 
     pub fn resetLayout(b: *Bar) void {
+        // The floating islands are not part of the bar: they stay.
+        var keep: LayoutSpec = .{};
+        for (b.islands_def[0..b.island_count], 0..) |isl, i| {
+            if (!isl.floating()) continue;
+            for (b.slots[0..b.slot_count]) |sl| {
+                if (sl.island != i) continue;
+                keep.slots[keep.slot_count] = sl;
+                keep.slots[keep.slot_count].island = keep.island_count;
+                keep.slot_count += 1;
+            }
+            keep.islands[keep.island_count] = isl;
+            keep.island_count += 1;
+        }
         b.custom_layout = false;
-        b.island_count = 0;
-        b.slot_count = 0;
-        b.islands_def = @splat(.{});
-        b.slots = @splat(.{});
+        b.island_count = keep.island_count;
+        b.slot_count = keep.slot_count;
+        b.islands_def = keep.islands;
+        b.slots = keep.slots;
         inline for (comptime std.enums.values(BarApplet)) |a| {
             @field(b, "item_" ++ @tagName(a)) = null;
         }
@@ -310,9 +325,13 @@ pub const Bar = struct {
         return idx;
     }
 
-    /// Adds a floating island at (x, y) of the output.
-    pub fn addFloat(b: *Bar, beside: bool, x: i16, y: i16) ?u8 {
-        b.ensureCustom(beside);
+    /// A preset holds only floating islands. An edit past them starts a layout of the user.
+    fn ownFor(b: *Bar, idx: usize, count: usize) void {
+        if (idx >= count) b.ensureCustom(false);
+    }
+
+    /// Adds a floating island at (x, y) of the output. A preset layout stays a preset.
+    pub fn addFloat(b: *Bar, x: i16, y: i16) ?u8 {
         if (b.island_count >= max_islands) return null;
         const idx = b.island_count;
         b.islands_def[idx] = .{ .zone = .off, .x = x, .y = y };
@@ -324,6 +343,7 @@ pub const Bar = struct {
     /// Another zone: the island goes back into the bar.
     pub fn placeIsland(b: *Bar, idx: u8, zone: BarZone, x: i16, y: i16, h: u16) void {
         if (idx >= b.island_count) return;
+        if (zone != .off) b.ensureCustom(false);
         const isl = &b.islands_def[idx];
         isl.zone = zone;
         isl.x = x;
@@ -332,7 +352,7 @@ pub const Bar = struct {
     }
 
     pub fn removeIsland(b: *Bar, idx: u8) void {
-        b.ensureCustom(false);
+        b.ownFor(idx, b.island_count);
         if (idx >= b.island_count) return;
         var dst: u8 = 0;
         for (0..b.slot_count) |si| {
@@ -355,7 +375,7 @@ pub const Bar = struct {
     }
 
     pub fn moveIsland(b: *Bar, from: u8, to: u8) void {
-        b.ensureCustom(false);
+        b.ownFor(@max(from, to), b.island_count);
         if (from >= b.island_count or to >= b.island_count or from == to) return;
         const moved = b.islands_def[from];
         if (from < to) {
@@ -379,7 +399,7 @@ pub const Bar = struct {
     }
 
     pub fn addSlot(b: *Bar, island: u8, kind: AppletKind, arg: []const u8) ?u8 {
-        b.ensureCustom(false);
+        b.ownFor(island, b.island_count);
         if (island >= b.island_count or b.slot_count >= max_slots) return null;
         const idx = b.slot_count;
         b.slots[idx] = .{ .kind = kind, .island = island };
@@ -389,7 +409,7 @@ pub const Bar = struct {
     }
 
     pub fn removeSlot(b: *Bar, slot_idx: u8) void {
-        b.ensureCustom(false);
+        b.ownFor(slot_idx, b.slot_count);
         if (slot_idx >= b.slot_count) return;
         var i: usize = slot_idx;
         while (i + 1 < b.slot_count) : (i += 1) b.slots[i] = b.slots[i + 1];
@@ -397,7 +417,7 @@ pub const Bar = struct {
     }
 
     pub fn moveSlotInIsland(b: *Bar, slot_idx: u8, delta: i8) void {
-        b.ensureCustom(false);
+        b.ownFor(slot_idx, b.slot_count);
         if (slot_idx >= b.slot_count or delta == 0) return;
         const isl = b.slots[slot_idx].island;
         var peer: ?u8 = null;
@@ -426,7 +446,6 @@ pub const Bar = struct {
 
     pub fn layoutEql(a: *const Bar, b: *const Bar) bool {
         if (a.custom_layout != b.custom_layout) return false;
-        if (!a.custom_layout) return true;
         if (a.island_count != b.island_count or a.slot_count != b.slot_count) return false;
         for (0..a.island_count) |i| if (!a.islands_def[i].eql(&b.islands_def[i])) return false;
         for (0..a.slot_count) |i| if (!a.slots[i].eql(&b.slots[i])) return false;
@@ -435,6 +454,12 @@ pub const Bar = struct {
 
     pub fn formatLayout(b: *const Bar, buf: []u8) []const u8 {
         return formatLayoutImpl(b, buf);
+    }
+
+    /// True when the key `layout` has a text: a layout of the user, or the floating
+    /// islands of a preset.
+    pub fn hasLayout(b: *const Bar) bool {
+        return b.custom_layout or b.island_count > 0;
     }
 
     pub fn hasSlotKind(b: *const Bar, kind: AppletKind, beside: bool) bool {
@@ -552,6 +577,7 @@ pub fn parseLayout(b: *Bar, raw: []const u8) bool {
     var island_n: u8 = 0;
     var slots: [max_slots]BarSlot = @splat(.{});
     var slot_n: u8 = 0;
+    var preset = false;
     const text = std.mem.trim(u8, raw, " \t\r\n");
     if (text.len == 0) {
         b.custom_layout = true;
@@ -563,6 +589,11 @@ pub fn parseLayout(b: *Bar, raw: []const u8) bool {
     while (segs.next()) |seg_raw| {
         const seg = std.mem.trim(u8, seg_raw, " \t");
         if (seg.len == 0) continue;
+        // "*": the bar shows the preset. The islands of the text float.
+        if (std.mem.eql(u8, seg, "*")) {
+            preset = true;
+            continue;
+        }
         if (island_n >= max_islands) return false;
         const colon = std.mem.indexOfScalar(u8, seg, ':') orelse return false;
         const head = std.mem.trim(u8, seg[0..colon], " \t");
@@ -614,7 +645,10 @@ pub fn parseLayout(b: *Bar, raw: []const u8) bool {
         }
         island_n += 1;
     }
-    b.custom_layout = true;
+    for (islands[0..island_n]) |isl| {
+        if (preset and !isl.floating()) return false;
+    }
+    b.custom_layout = !preset;
     b.island_count = island_n;
     b.slot_count = slot_n;
     b.islands_def = islands;
@@ -629,8 +663,10 @@ pub fn formatLayout(b: *const Bar, buf: []u8) []const u8 {
 fn formatLayoutImpl(b: *const Bar, buf: []u8) []const u8 {
     var w: std.Io.Writer = .fixed(buf);
     const n_isl = @min(b.island_count, max_islands);
+    const preset = !b.custom_layout and n_isl > 0;
+    if (preset) w.writeByte('*') catch {};
     for (0..n_isl) |ii| {
-        if (ii > 0) w.writeAll(" | ") catch break;
+        if (ii > 0 or preset) w.writeAll(" | ") catch break;
         const isl = &b.islands_def[ii];
         w.writeByte(zoneChar(isl.zone)) catch break;
         if (isl.accent) w.writeByte('!') catch break;
@@ -682,7 +718,7 @@ test "bar layout DSL keeps the place of a floating island" {
     try std.testing.expect(parseLayout(&b, "L:clock | F!@120,300,48(Pad):media,volume"));
     try std.testing.expect(b.islands_def[1].floating() and b.islands_def[1].accent);
     try std.testing.expectEqual(@as(i16, 300), b.islands_def[1].y);
-    const f = b.addFloat(false, 40, 80).?;
+    const f = b.addFloat(40, 80).?;
     b.placeIsland(f, .off, 44, 88, 900);
     try std.testing.expectEqual(max_island_h, b.islands_def[f].h);
     var buf: [256]u8 = undefined;
@@ -693,6 +729,26 @@ test "bar layout DSL keeps the place of a floating island" {
     var c: Bar = .{};
     try std.testing.expect(parseLayout(&c, formatLayout(&b, &buf)));
     try std.testing.expect(b.layoutEql(&c));
+}
+
+test "a floating island keeps the preset layout" {
+    var b: Bar = .{};
+    const f = b.addFloat(40, 80).?;
+    _ = b.addSlot(f, .clock, "");
+    try std.testing.expect(!b.custom_layout);
+    var buf: [256]u8 = undefined;
+    try std.testing.expectEqualStrings("* | F@40,80,0:clock", formatLayout(&b, &buf));
+    var c: Bar = .{};
+    try std.testing.expect(parseLayout(&c, formatLayout(&b, &buf)));
+    try std.testing.expect(!c.custom_layout and c.layoutEql(&b));
+    try std.testing.expect(!parseLayout(&c, "* | L:clock"));
+    // A layout of the user: the islands of the preset follow, the index stays.
+    const n = b.resolvedLayout(false).island_count;
+    b.ensureCustom(false);
+    try std.testing.expect(b.custom_layout and b.island_count == n and n > 1);
+    try std.testing.expect(b.islands_def[f].floating());
+    b.resetLayout();
+    try std.testing.expect(!b.custom_layout and b.island_count == 1 and b.slot_count == 1);
 }
 
 test "beside the Dock the default is weather at the left and status at the right" {

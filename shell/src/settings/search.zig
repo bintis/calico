@@ -81,6 +81,7 @@ const catalog = [_]CatalogEntry{
     item(.dock, "settings.page.dock", "dock pin magnify autohide"),
     item(.dock, "settings.dock.previews", "dock bar window preview thumbnail hover"),
     item(.dock, "settings.dock.collapse_apps", "dock collapse apps row center capsule island"),
+    item(.dock, "settings.dock.labels", "dock labels names icon text taskbar"),
     item(.launcher, "settings.launcher.view", "launcher launchpad grid list"),
     item(.desktop, "settings.desktop.edit", "desktop wallpaper video edit icons"),
     item(.displays, "settings.page.displays", "display monitor resolution scale vrr hdr"),

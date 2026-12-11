@@ -30,7 +30,6 @@ const Icons = @import("../services/appicons.zig").Icons;
 const audio_mod = @import("../services/audio.zig");
 const net_mod = @import("../services/net.zig");
 const wallpaper_mod = @import("../services/wallpaper.zig");
-const kimpanel_mod = @import("../services/kimpanel.zig");
 const fcitx_themes = @import("../services/fcitx_themes.zig");
 const portal_mod = @import("../services/portal.zig");
 const plugins_mod = @import("../services/plugins.zig");
@@ -233,6 +232,7 @@ pub const Choice = enum(u8) {
     bar_item_show_desktop,
     dock_position,
     dock_style,
+    dock_labels,
     autohide,
     desktop_size,
     desktop_sort,
@@ -760,17 +760,17 @@ pub const App = struct {
                         .custom_text => .text,
                         else => unreachable,
                     };
-                    applyCustomColor(a, tgt, hex);
+                    app_controls.applyCustomColor(a, tgt, hex);
                 }
             },
             .desktop_solid_hex => {
-                if (config.parseHexColor(val)) |hex| applyDesktopSolidColor(a, hex);
+                if (config.parseHexColor(val)) |hex| app_controls.applyDesktopSolidColor(a, hex);
             },
             .profile_name => a.model.setString("profile", "display_name", val),
             .profile_avatar => a.model.setString("profile", "avatar_path", val),
             .profile_github => a.model.setString("profile", "github", val),
             .dynamic_path => a.model.setString("desktop", "dynamic_path", val),
-            .icon_set_name => addIconSetFromInput(a, val),
+            .icon_set_name => app_controls.addIconSetFromInput(a, val),
             .plugin_url => pages_plugins.installFromInput(a, val),
             .script_terminal => a.model.setString("desktop", "terminal", val),
             .ime_rule_app, .rule_text => caps_gate.rules.commitField(a, f, val),
@@ -1491,9 +1491,9 @@ fn event(context: *anyopaque, w: *Window, ev: window_mod.Event) void {
             if (p.id >= id_stream_slider and p.id < id_stream_slider + a.audio.stream_n)
                 return dragStreamSlider(a, p.id - id_stream_slider, p.at[0]);
             const for_desk = a.model.page == .desktop;
-            if (a.color_picker.beginDrag(p.id, p.at, currentPickerHex(a), for_desk)) {
+            if (a.color_picker.beginDrag(p.id, p.at, app_controls.currentPickerHex(a), for_desk)) {
                 if (!for_desk) {
-                    previewCustomColor(a, a.color_picker.preview_hex);
+                    app_controls.previewCustomColor(a, a.color_picker.preview_hex);
                 } else w.invalidate();
                 return;
             }
@@ -1510,7 +1510,7 @@ fn event(context: *anyopaque, w: *Window, ev: window_mod.Event) void {
             } else if (a.color_picker.drag_mode != .none) {
                 a.color_picker.updateDrag(at);
                 if (!a.color_picker.drag_for_desktop) {
-                    previewCustomColor(a, a.color_picker.preview_hex);
+                    app_controls.previewCustomColor(a, a.color_picker.preview_hex);
                 } else w.invalidate();
             } else if (a.display.dragging != null) {
                 if (a.display.moveDrag(at)) w.invalidate();
@@ -1533,8 +1533,8 @@ fn event(context: *anyopaque, w: *Window, ev: window_mod.Event) void {
                 a.side.vscroll.sbar.active = false;
             } else if (a.color_picker.endDrag()) |res| {
                 if (res.for_desktop) {
-                    applyDesktopSolidColor(a, res.hex);
-                } else applyCustomColor(a, a.color_picker.target, res.hex);
+                    app_controls.applyDesktopSolidColor(a, res.hex);
+                } else app_controls.applyCustomColor(a, a.color_picker.target, res.hex);
             } else if (a.display.dragging != null) {
                 _ = a.display.endDrag();
             } else if (a.drag_capsule) |from| {
@@ -1659,7 +1659,7 @@ fn click(a: *App, id: u32) void {
         if (m.cfg.hyprland.border_preset == .accent) a.applyCompositor();
         return;
     }
-    if (handlePaletteClick(a, id)) return;
+    if (app_controls.handlePaletteClick(a, id)) return;
     if (id >= id_custom_preset and id < id_custom_preset + custom_presets.len) {
         const idx = id - id_custom_preset;
         const cp = custom_presets[idx];
@@ -1865,6 +1865,7 @@ fn clickChoice(a: *App, choice: Choice, seg: usize) void {
         .{ Choice.capsule_mode, "bar", "capsule_mode", config.CapsuleMode, false },
         .{ Choice.dock_position, "dock", "position", config.DockPosition, false },
         .{ Choice.dock_style, "dock", "style", config.DockStyle, false },
+        .{ Choice.dock_labels, "dock", "labels", config.DockLabels, false },
         .{ Choice.autohide, "dock", "autohide", config.Autohide, false },
         .{ Choice.desktop_size, "desktop", "icon_size", config.DeskSize, false },
         .{ Choice.desktop_sort, "desktop", "sort", config.DeskSort, false },
@@ -1994,142 +1995,3 @@ fn clickChoice(a: *App, choice: Choice, seg: usize) void {
 }
 
 const clickControl = app_controls.clickControl;
-
-pub fn addIconSetFromInput(a: *App, raw: []const u8) void {
-    if (raw.len == 0) return;
-    var nm = raw;
-    var src: ?[]const u8 = null;
-    if (std.mem.indexOfScalar(u8, raw, ':')) |sep| {
-        nm = std.mem.trim(u8, raw[0..sep], " \t");
-        src = std.mem.trim(u8, raw[sep + 1 ..], " \t");
-    }
-    if (desktop_icons.addIconSet(null, nm, src)) {
-        a.icon_sets = desktop_icons.listIconSets(null);
-        a.model.setString("desktop", "icon_set", nm);
-        a.edit_len = 0;
-    }
-}
-
-fn currentPickerHex(a: *const App) u24 {
-    if (a.model.page == .desktop) return a.color_picker.desktop_hex;
-    const ap = a.model.cfg.appearance;
-    const ds = theme.deriveCustomShades(ap.custom_bg);
-    return switch (a.color_picker.target) {
-        .bg => ap.custom_bg,
-        .accent => ap.custom_accent,
-        .card => if (ap.custom_auto_shade) ds.card else ap.custom_card,
-        .text => if (ap.custom_auto_shade) ds.text else ap.custom_text,
-    };
-}
-
-fn previewCustomColor(a: *App, hex: u24) void {
-    var ap = a.model.cfg.appearance;
-    ap.theme = .custom;
-    switch (a.color_picker.target) {
-        .bg => ap.custom_bg = hex,
-        .accent => ap.custom_accent = hex,
-        .card => {
-            ap.custom_card = hex;
-            ap.custom_auto_shade = false;
-        },
-        .text => {
-            ap.custom_text = hex;
-            ap.custom_auto_shade = false;
-        },
-    }
-    theme.applyAppearance(ap, wallpaper_mod.loadCachedPalette(a.gpa));
-    a.window.options.background = theme.window_bg;
-    a.window.invalidate();
-}
-
-fn applyCustomColor(a: *App, tgt: color_picker.ColorTarget, hex: u24) void {
-    const m = &a.model;
-    if (m.cfg.appearance.theme != .custom) m.setChoice("appearance", "theme", "custom");
-    switch (tgt) {
-        .bg => {
-            m.setHexColor("appearance", "custom_bg", hex);
-            if (m.cfg.appearance.custom_auto_shade) {
-                const ds = theme.deriveCustomShades(hex);
-                m.setHexColor("appearance", "custom_card", ds.card);
-                m.setHexColor("appearance", "custom_text", ds.text);
-            }
-        },
-        .accent => m.setHexColor("appearance", "custom_accent", hex),
-        .card => {
-            m.setBool("appearance", "custom_auto_shade", false);
-            m.setHexColor("appearance", "custom_card", hex);
-        },
-        .text => {
-            m.setBool("appearance", "custom_auto_shade", false);
-            m.setHexColor("appearance", "custom_text", hex);
-        },
-    }
-    a.applyThemeAndFont();
-    if (tgt == .accent and m.cfg.hyprland.border_preset == .accent) a.applyCompositor();
-}
-
-fn applyDesktopSolidColor(a: *App, hex: u24) void {
-    a.color_picker.desktop_hex = hex;
-    a.color_picker.desktop_is_solid = true;
-    if (a.model.cfg.desktop.dynamic_wallpaper) {
-        a.model.setBool("desktop", "dynamic_wallpaper", false);
-    }
-    var tmp: std.heap.ArenaAllocator = .init(a.gpa);
-    defer tmp.deinit();
-    _ = wallpaper_mod.storeColor(tmp.allocator(), hex);
-}
-
-fn handlePaletteClick(a: *App, id: u32) bool {
-    const cp = color_picker;
-    if (id >= cp.id_bg_quick and id < cp.id_bg_quick + cp.bg_quick_swatches.len) {
-        a.color_picker.target = .bg;
-        applyCustomColor(a, .bg, cp.bg_quick_swatches[id - cp.id_bg_quick]);
-        return true;
-    }
-    if (id == cp.id_bg_toggle) {
-        a.color_picker.open_appearance = !a.color_picker.open_appearance;
-        return true;
-    }
-    if (id == cp.id_accent_custom) {
-        a.color_picker.target = .accent;
-        a.color_picker.open_appearance = true;
-        if (a.model.cfg.appearance.theme != .custom) {
-            a.model.setChoice("appearance", "theme", "custom");
-            a.applyThemeAndFont();
-        }
-        return true;
-    }
-    if (id >= cp.id_desk_quick and id < cp.id_desk_quick + cp.bg_quick_swatches.len) {
-        applyDesktopSolidColor(a, cp.bg_quick_swatches[id - cp.id_desk_quick]);
-        return true;
-    }
-    if (id == cp.id_desk_toggle) {
-        a.color_picker.open_desktop = !a.color_picker.open_desktop;
-        return true;
-    }
-    if (id >= cp.id_target and id < cp.id_target + 4) {
-        a.color_picker.target = @fromBackingInt(@intCast(@as(u8, @intCast(id - cp.id_target))));
-        return true;
-    }
-    if (id == cp.id_auto_shade) {
-        const next = !a.model.cfg.appearance.custom_auto_shade;
-        a.model.setBool("appearance", "custom_auto_shade", next);
-        if (next) {
-            const ds = theme.deriveCustomShades(a.model.cfg.appearance.custom_bg);
-            a.model.setHexColor("appearance", "custom_card", ds.card);
-            a.model.setHexColor("appearance", "custom_text", ds.text);
-        }
-        a.applyThemeAndFont();
-        return true;
-    }
-    if (id >= cp.id_swatch_grid and id < cp.id_swatch_grid + cp.cosmic_swatches.len) {
-        const hex = cp.cosmic_swatches[id - cp.id_swatch_grid];
-        if (a.model.page == .desktop) {
-            applyDesktopSolidColor(a, hex);
-        } else {
-            applyCustomColor(a, a.color_picker.target, hex);
-        }
-        return true;
-    }
-    return false;
-}

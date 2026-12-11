@@ -80,8 +80,11 @@ A floating island is an island of the bar layout that is not in the bar. The use
 
 - Schema: `config.BarIsland` has the new fields `x`, `y` (top left corner on the output, logical pixels) and `h` (height; 0 gives the default height). An island with zone `off` floats.
 - File: the layout text of `[bar] layout` has the new zone letter `F` with the position: `F@x,y,h`. Example: `layout = "L:launcher | R:tray,clock | F!@120,300,48(Pad):media,volume"`.
-- Compatibility: a layout with no `F` island reads and writes as before. An old shell version refuses a layout that has an `F` island and uses its default layout.
+- Preset: a bar with no layout of the user shows the preset layout. Floating islands do not change this. The Config then holds only the floating islands (`custom_layout` is false), and the layout text starts with `*`: `layout = "* | F@520,300,0:weather,workspaces"`. The bar reads its applets from the preset keys as before.
+- A layout of the user starts when the user edits an island in the bar: add an island to a zone, drop a floating island on the bar, or change an island of the preset. The floating islands keep their index: `Bar.resolvedLayout` puts them before the islands of the preset. The button "Preset zones" of the page "Bar" removes the islands in the bar and keeps the floating islands.
+- Compatibility: a layout with no `F` island reads and writes as before. An old shell version refuses a layout that has an `F` island or a `*`, and uses its default layout.
 - Rendering: each floating island has a small layer surface (namespace `calico-island`, layer top). The bar measures the islands in its build. The applets, their state and their click code are those of the bar (`bar_pill.drawFloat`, `bar.event`). There is no second applet code.
+- Position: the Studio moves the surface when it draws the frame of the island (`island_float.Store.moveTo`, called from `edit_objects.drawOverlay`). The surface and the frame change in the same frame. The build of the bar changes only the size of the surface.
 - A popup of an applet opens at the edge of the bar, at the x position of the island.
 - Limits: at most 8 floating island surfaces. An island with no applet shows an empty capsule. Floating islands need the bar to be on.
 
@@ -91,7 +94,7 @@ All commands are `calico-shell edit ...` (or `calicoctl edit ...`). The table in
 
 | Command | Function |
 |---|---|
-| `state` | Prints the state: open, page, undo and redo, grid, selection, and one line for each island with zone, x, y, h, w, accent and number of applets. The selection has the fields `selected` (number of items), `main` (`none`, `island`, `bar` or `dock`) and one bit mask for each kind: `plugins_mask`, `widgets_mask`, `islands_mask`. For an island in the bar the rectangle is the bounds of its applets, or the placeholder. |
+| `state` | Prints the state: open, page, undo and redo, `layout` (`preset` or `user`), grid, selection, and one line for each island with zone, x, y, h, w, accent and number of applets. The selection has the fields `selected` (number of items), `main` (`none`, `island`, `bar` or `dock`) and one bit mask for each kind: `plugins_mask`, `widgets_mask`, `islands_mask`. For an island in the bar the rectangle is the bounds of its applets, or the placeholder. |
 | `open`, `close`, `cancel`, `toggle` | Enter, done, cancel. |
 | `undo`, `redo`, `reset` | History. |
 | `popover NAME` | Opens a page: `none`, `widgets`, `appearance`, `bar`, `dock`, `arrange`, `all`, `inspect`. |
@@ -142,10 +145,8 @@ All commands are `calico-shell edit ...` (or `calicoctl edit ...`). The table in
 ## 9. Checks
 
 - Unit tests: `cd shell && nix develop .. -c zig build test --summary all`. New tests: the layout text of a floating island (`core/config_bar.zig`), the generic controls (`surfaces/edit_schema.zig`).
-- Headless check: `cd shell && tools/edit-check.sh <pkg>/bin/calico-shell <outdir>`. The check opens each page, adds two floating islands, moves one with the control socket and one with the pointer on the grid, aligns them, does undo, redo, reset, cancel and done, and reads `shell.toml` again. `EDIT_CONFIG=<file>` uses a copy of a configuration file.
+- Headless check: `cd shell && tools/edit-check.sh <pkg>/bin/calico-shell <outdir>`. The check opens each page, adds two floating islands, moves one with the control socket and one with the pointer on the grid, aligns them, does undo, redo, reset, cancel and done, and reads `shell.toml` again. `EDIT_CONFIG=<file>` uses a copy of a configuration file. The check also reads the layout kind (a floating island keeps the preset), the position of the island surface during a drag, and the `*` in the file after Done.
 
 ## 10. Open items
 
-- When the user makes the first floating island from a preset layout, the layout becomes a layout of the user. The Studio keeps the bar where it is (`beside_dock` gets its current value).
-- During a drag the island surface follows the frame with a delay of one frame.
 - Align and the arrow keys move widgets, plugin widgets and floating islands. They do not move an island in the bar. A drag moves an island in the bar.

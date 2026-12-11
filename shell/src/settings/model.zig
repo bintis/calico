@@ -255,7 +255,7 @@ pub const Model = struct {
     }
 
     pub fn setBarLayout(m: *Model, b: *const config.Config.Bar) void {
-        if (!b.custom_layout) return m.clearBarLayout();
+        if (!b.hasLayout()) return m.clearBarLayout();
         // A layout that starts beside the Dock needs the key to stay there.
         if (b.beside_dock) |on| {
             if (m.cfg.bar.beside_dock == null) m.setBool("bar", "beside_dock", on);
