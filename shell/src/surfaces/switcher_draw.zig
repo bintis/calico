@@ -46,7 +46,9 @@ fn thumbKey(ui: *Ui, address: []const u8, slot: u1) []const u8 {
 
 fn syncThumb(sw: *Switcher, ui: *Ui, e: *Entry) void {
     const cap = &sw.shell.capture;
-    if (cap.take(e.address)) |t| {
+    // A card with no thumbnail uses the cached one while the fresh capture loads.
+    const new = e.shown == null and e.pending == null;
+    if (cap.take(e.address) orelse if (new) cap.cached(e.address) else null) |t| {
         const slot: u1 = if (e.shown) |s| s ^ 1 else 0;
         const key = thumbKey(ui, e.address, slot);
         if (t.pixels) |px| {
@@ -397,7 +399,10 @@ fn drawDesktop(sw: *Switcher, ui: *Ui, box: Rect) void {
     ui.shadow(r, 4, theme.rgb(0, 0.40), 10, 3);
     if (sw.desk_pic_ready and ui.canvas.pictureUse("sw:desk") != null) {
         ui.scene.item(0, .{ .picture = .{
-            .key = "sw:desk", .rect = r, .fit = .cover, .radii = @splat(4),
+            .key = "sw:desk",
+            .rect = r,
+            .fit = .cover,
+            .radii = @splat(4),
         } });
     } else {
         if (sw.desk_pic_ready) ui.retry = true;
@@ -556,7 +561,11 @@ fn buildFlip(sw: *Switcher, ui: *Ui) void {
         var uploads: usize = 0;
         if (sw.selected < sw.n and sw.entries[sw.selected].kind == .window) {
             const st_sel = sw_mod.syncPage(
-                sw, ui, &sw.entries[sw.selected], sw.selected, true,
+                sw,
+                ui,
+                &sw.entries[sw.selected],
+                sw.selected,
+                true,
             );
             if (st_sel == .uploaded) uploads += 1;
         }
@@ -640,13 +649,28 @@ fn drawFlipItem(
         if (e.page_cols > 1 or e.page_rows > 1) {
             if (is_refl) {
                 flip.drawReflectionTiled(
-                    ui, e.pages, e.page_cols, e.page_rows, e.page_size, e.page_tile,
-                    prep.cols, alpha, prep.lk.tone, prep.lift_y,
+                    ui,
+                    e.pages,
+                    e.page_cols,
+                    e.page_rows,
+                    e.page_size,
+                    e.page_tile,
+                    prep.cols,
+                    alpha,
+                    prep.lk.tone,
+                    prep.lift_y,
                 );
             } else {
                 flip.drawStripsTiled(
-                    ui, e.pages, e.page_cols, e.page_rows, e.page_size, e.page_tile,
-                    prep.cols, alpha, prep.lk.tone,
+                    ui,
+                    e.pages,
+                    e.page_cols,
+                    e.page_rows,
+                    e.page_size,
+                    e.page_tile,
+                    prep.cols,
+                    alpha,
+                    prep.lk.tone,
                 );
             }
         } else if (e.pages[0]) |pg| {

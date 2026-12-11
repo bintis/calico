@@ -57,12 +57,23 @@ pub fn decodeAtLeast(gpa: std.mem.Allocator, bytes: []const u8, min_w: u32, min_
 fn svg(gpa: std.mem.Allocator, bytes: []const u8, target_w: u32) !Image {
     if (bytes.len == 0 or bytes.len > std.math.maxInt(c_int)) return error.Svg;
     const doc = c.plutosvg_document_load_from_data(
-        bytes.ptr, @intCast(bytes.len), -1, -1, null, null,
+        bytes.ptr,
+        @intCast(bytes.len),
+        -1,
+        -1,
+        null,
+        null,
     ) orelse return error.Svg;
     defer c.plutosvg_document_destroy(doc);
     const side: c_int = @intCast(@max(1, target_w));
     const surf = c.plutosvg_document_render_to_surface(
-        doc, null, side, -1, null, null, null,
+        doc,
+        null,
+        side,
+        -1,
+        null,
+        null,
+        null,
     ) orelse return error.Svg;
     defer c.plutovg_surface_destroy(surf);
     const data = c.plutovg_surface_get_data(surf);
@@ -174,8 +185,11 @@ pub fn shrink(gpa: std.mem.Allocator, src: Image, target_w: u32) !Image {
 /// Resolve and decode a user's avatar (custom path, ~/.face, ~/.face.icon,
 /// AccountsService) into an owned premultiplied RGBA Image.
 pub fn loadUserAvatar(
-    gpa: std.mem.Allocator, custom_raw: []const u8, user: []const u8,
-    home_override: []const u8, max_side: u32,
+    gpa: std.mem.Allocator,
+    custom_raw: []const u8,
+    user: []const u8,
+    home_override: []const u8,
+    max_side: u32,
 ) ?Image {
     const custom = std.mem.trim(u8, custom_raw, " \t");
     const home = if (home_override.len > 0) home_override else proc.env("HOME", "");
@@ -192,7 +206,7 @@ pub fn loadUserAvatar(
             if (decode(gpa, bytes, max_side)) |img| return img else |_| {};
     }
     const fallbacks = [_][2][]const u8{
-        .{ home, "/.face" }, .{ home, "/.face.icon" },
+        .{ home, "/.face" },                                                    .{ home, "/.face.icon" },
         .{ if (user.len > 0) "/var/lib/AccountsService/icons/" else "", user },
     };
     for (fallbacks) |fb| {
@@ -204,45 +218,92 @@ pub fn loadUserAvatar(
     return null;
 }
 
+/// The box of the pixels with alpha `min_alpha` or more: x0, y0, x1, y1 (x1 and y1 are
+/// exclusive). Null when no pixel has this alpha.
+pub fn opaqueBox(img: Image, min_alpha: u8) ?[4]u32 {
+    var b: [4]u32 = .{ img.width, img.height, 0, 0 };
+    for (0..img.height) |y| {
+        for (0..img.width) |x| {
+            if (img.pixels[(y * img.width + x) * 4 + 3] < min_alpha) continue;
+            const ux: u32 = @intCast(x);
+            const uy: u32 = @intCast(y);
+            b = .{ @min(b[0], ux), @min(b[1], uy), @max(b[2], ux + 1), @max(b[3], uy + 1) };
+        }
+    }
+    if (b[2] <= b[0] or b[3] <= b[1]) return null;
+    return b;
+}
+
+/// The tone of the pixels with alpha `min_alpha` or more. Alpha weights each pixel.
+pub const Tone = struct {
+    chroma: f32,
+    lum: f32,
+    /// The variance of the luminance.
+    lum_var: f32,
+    /// The parts of the weight with chroma above 0.2, luminance below 0.42, above 0.58.
+    vivid: f32,
+    dark: f32,
+    light: f32,
+};
+
+/// Scan the tone of a premultiplied icon. Null when no pixel has enough alpha.
+pub fn toneOf(img: Image, min_alpha: u8) ?Tone {
+    const count: usize = @as(usize, img.width) * img.height;
+    if (count == 0 or img.pixels.len < count * 4) return null;
+    var w_sum: f32 = 0;
+    var c_sum: f32 = 0;
+    var l_sum: f32 = 0;
+    var l2_sum: f32 = 0;
+    var vivid: f32 = 0;
+    var dark: f32 = 0;
+    var light: f32 = 0;
+    for (0..count) |i| {
+        const p = img.pixels[i * 4 ..][0..4];
+        if (p[3] < min_alpha) continue;
+        const af: f32 = @as(f32, @floatFromInt(p[3])) / 255.0;
+        const inv: f32 = 1.0 / @as(f32, @floatFromInt(p[3]));
+        const r = @min(1.0, @as(f32, @floatFromInt(p[0])) * inv);
+        const g = @min(1.0, @as(f32, @floatFromInt(p[1])) * inv);
+        const b = @min(1.0, @as(f32, @floatFromInt(p[2])) * inv);
+        const chroma = @max(r, @max(g, b)) - @min(r, @min(g, b));
+        const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        w_sum += af;
+        c_sum += chroma * af;
+        l_sum += lum * af;
+        l2_sum += lum * lum * af;
+        if (chroma > 0.2) vivid += af;
+        if (lum < 0.42) dark += af;
+        if (lum > 0.58) light += af;
+    }
+    if (w_sum <= 0.01) return null;
+    const mean_l = l_sum / w_sum;
+    return .{
+        .chroma = c_sum / w_sum,
+        .lum = mean_l,
+        .lum_var = @max(0, l2_sum / w_sum - mean_l * mean_l),
+        .vivid = vivid / w_sum,
+        .dark = dark / w_sum,
+        .light = light / w_sum,
+    };
+}
+
 /// Detect monochrome/near-monochrome tray icons whose luminance blends into
 /// the current bar theme (e.g. white/pale silhouettes on a light bar, or dark
 /// symbolic icons on a dark bar). Colorful brand icons and two-tone icons are
 /// left untouched.
 pub fn needsTrayRecolor(img: Image, is_light: bool) bool {
-    const count: usize = @as(usize, img.width) * img.height;
-    if (count == 0 or img.pixels.len < count * 4) return false;
-    var w_sum: f32 = 0;
-    var l_sum: f32 = 0;
-    var c_sum: f32 = 0;
-    var vivid_w: f32 = 0;
-    var dark_w: f32 = 0;
-    var light_w: f32 = 0;
-    for (0..count) |i| {
-        const off = i * 4;
-        const a = img.pixels[off + 3];
-        if (a < 20) continue;
-        const af: f32 = @as(f32, @floatFromInt(a)) / 255.0;
-        const inv_a: f32 = 1.0 / @as(f32, @floatFromInt(a));
-        const r = @min(@as(f32, 1.0), @as(f32, @floatFromInt(img.pixels[off])) * inv_a);
-        const g = @min(@as(f32, 1.0), @as(f32, @floatFromInt(img.pixels[off + 1])) * inv_a);
-        const b = @min(@as(f32, 1.0), @as(f32, @floatFromInt(img.pixels[off + 2])) * inv_a);
-        const cmax = @max(r, @max(g, b));
-        const cmin = @min(r, @min(g, b));
-        const chroma = cmax - cmin;
-        const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-        w_sum += af;
-        l_sum += lum * af;
-        c_sum += chroma * af;
-        if (chroma > 0.28) vivid_w += af;
-        if (lum < 0.42) dark_w += af;
-        if (lum > 0.58) light_w += af;
-    }
-    if (w_sum <= 0.01) return false;
-    const mean_c = c_sum / w_sum;
-    const mean_l = l_sum / w_sum;
-    if (mean_c >= 0.18 or (vivid_w / w_sum) >= 0.08) return false;
-    if (is_light) return mean_l > 0.68 and (dark_w / w_sum) < 0.06;
-    return mean_l < 0.34 and (light_w / w_sum) < 0.06;
+    const t = toneOf(img, 20) orelse return false;
+    if (t.chroma >= 0.18 or t.vivid >= 0.08) return false;
+    if (is_light) return t.lum > 0.68 and t.dark < 0.06;
+    return t.lum < 0.34 and t.light < 0.06;
+}
+
+/// True when a premultiplied icon is one flat tone: no color and no light/dark detail
+/// inside the shape. Such an icon is a silhouette, and a tint to the bar ink keeps its
+/// meaning. An icon with detail stays as is.
+pub fn isMono(img: Image) bool {
+    const t = toneOf(img, 41) orelse return false;
+    return t.chroma < 0.08 and @sqrt(t.lum_var) < 0.15;
 }
 
 /// Recolor a premultiplied RGBA8 tray icon into `ink` while preserving its
@@ -264,7 +325,6 @@ pub fn recolorTray(gpa: std.mem.Allocator, src: Image, ink: [4]f32) !Image {
     }
     return .{ .width = src.width, .height = src.height, .pixels = out };
 }
-
 
 test "decodePngPath streams a PNG file and matches the in-memory decode" {
     const gpa = std.testing.allocator;
@@ -346,8 +406,8 @@ test "tray contrast recoloring adapts monochrome icons without touching brand ic
 
     // Colorful brand icon (Chrome-like): never recolored.
     var color_px = [_]u8{
-        230, 50, 40, 255, 40, 180, 70, 255,
-        50, 120, 240, 255, 245, 200, 30, 255,
+        230, 50,  40,  255, 40,  180, 70, 255,
+        50,  120, 240, 255, 245, 200, 30, 255,
     };
     const color: Image = .{ .width = 2, .height = 2, .pixels = &color_px };
     try std.testing.expect(!needsTrayRecolor(color, true));

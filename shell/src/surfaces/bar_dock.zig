@@ -140,12 +140,55 @@ pub fn begin(ui: *Ui, b: *Bar, s: Slot) Draw {
     if (hide) ui.blur_on = false;
     // Without animations a group cannot move. The islands are drawn or not drawn.
     if (!ui_mod.animOn()) return if (hide) .none else .plain;
-    if (b.output.dock) |d| {
-        d.slide(b.surface, tag_row, b.beside_off, hide, reopened, dock_mod.island_springs);
-    }
+    const was = b.beside_off;
+    b.beside_motion = .{
+        .was = was,
+        .hide = hide,
+        .reopened = reopened,
+        // A new motion: each panel starts it again.
+        .seen = if (hide != was or reopened) 0 else b.beside_motion.seen,
+    };
     b.beside_off = hide;
     ui.push(tag_row, .{});
     return .group;
+}
+
+/// The slide of the panels in one build (begin).
+pub const Motion = struct {
+    was: bool = false,
+    hide: bool = false,
+    reopened: bool = false,
+    /// A bit for each panel that has its motion: side * 32 + key.
+    seen: u64 = 0,
+};
+
+/// The time between two panels when they come out or go in.
+pub const stagger_ms: f32 = 25;
+/// The islands come out this long after the Dock starts.
+pub const lead_ms: f32 = 40;
+
+/// The delay of the panel `rank` of `n` (0: next to the Dock). The panels come
+/// out from the Dock to the screen ends, and go back in the other order.
+pub fn panelDelay(hide: bool, rank: usize, n: usize) f32 {
+    const r: f32 = @floatFromInt(if (hide) n -| 1 -| rank else rank);
+    return (if (hide) 0 else lead_ms) + stagger_ms * r;
+}
+
+/// Start the group of one panel and its slide with the Dock. Pop the group
+/// after the panel. `id`: side * 32 + key of the panel.
+pub fn slidePanel(ui: *Ui, b: *Bar, id: u6, rank: usize, n: usize) void {
+    const t = ui_mod.tag("bar.panel", id);
+    ui.push(t, .{});
+    const d = b.output.dock orelse return;
+    const m = &b.beside_motion;
+    const bit = @as(u64, 1) << id;
+    if (m.seen & bit != 0) return;
+    m.seen |= bit;
+    var springs = dock_mod.island_springs;
+    springs.delay_ms = panelDelay(m.hide, rank, n);
+    // A panel that is new while the islands are hidden starts at the hidden place.
+    const fresh = m.hide == m.was and !m.reopened;
+    d.slide(b.surface, t, m.was, m.hide, m.reopened or (fresh and m.hide), springs);
 }
 
 pub fn end(ui: *Ui, how: Draw) void {
@@ -158,7 +201,8 @@ pub fn syncHold(b: *Bar) void {
     const d = b.output.dock orelse return;
     const sh = b.shell;
     const popup = sh.popup.openPage() != .none and sh.popup.output == b.output;
-    d.hold(active(sh) and (b.pointer_in or popup));
+    // The Desktop Studio keeps the Dock in view: the Dock is an object of the Studio.
+    d.hold(sh.edit_mode.dock_hold or (active(sh) and (b.pointer_in or popup)));
 }
 
 /// The pointer came to the bar surface or left it.
@@ -210,6 +254,14 @@ test "beside the Dock needs islands and a Dock at the bottom or the top" {
     cfg.bar.islands = true;
     cfg.bar.beside_dock = false;
     try expect(!on(&cfg, true));
+}
+
+test "the panels come out from the Dock and go back from the screen ends" {
+    const eq = std.testing.expectEqual;
+    try eq(lead_ms, panelDelay(false, 0, 3));
+    try eq(lead_ms + 2 * stagger_ms, panelDelay(false, 2, 3));
+    try eq(@as(f32, 0), panelDelay(true, 2, 3));
+    try eq(2 * stagger_ms, panelDelay(true, 0, 3));
 }
 
 test "the strip has room for the shadow, and popups open at the panels" {

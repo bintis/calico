@@ -192,7 +192,8 @@ pub const Layout = struct {
         return .{
             .x = x0 + @as(f32, @floatFromInt(i % l.cols)) * (cell_w + gap),
             .y = pad + title_h + @as(f32, @floatFromInt(row_i)) * (cell_h + gap),
-            .w = cell_w, .h = cell_h,
+            .w = cell_w,
+            .h = cell_h,
         };
     }
 };
@@ -208,7 +209,10 @@ pub fn layout(n: usize, max_w: f32, max_h: f32) Layout {
     const rows = (count + cols - 1) / cols;
     const cw = @as(f32, @floatFromInt(cols)) * (cell_w + gap) - gap;
     return .{
-        .n = count, .cols = cols, .rows = rows, .capacity = fc * fr,
+        .n = count,
+        .cols = cols,
+        .rows = rows,
+        .capacity = fc * fr,
         .w = @max(min_w, cw + 2 * pad),
         .h = 2 * pad + title_h + @as(f32, @floatFromInt(rows)) * (cell_h + gap) - gap,
     };
@@ -1089,7 +1093,7 @@ pub const Switcher = struct {
         sw.out_size = o.logicalSize(sw.shell);
         if (sw.shell.comp.snapshot.monitor(o.nameText())) |m| {
             sw.out_at = .{ @floatFromInt(m.x), @floatFromInt(m.y) };
-            sw.scale = if (m.scale > 0) @floatCast(m.scale) else 1;
+            sw.scale = m.scaleFactor();
             return;
         }
         sw.out_at = .{ 0, 0 };
@@ -1307,9 +1311,9 @@ pub const Switcher = struct {
         const ox = (sw.out_size[0] - @as(f32, @floatFromInt(sz[0]))) / 2;
         const oy = (sw.out_size[1] - @as(f32, @floatFromInt(sz[1]))) / 2;
         w.print("switcher style={s} moving={} closing={} open={} output={s} focused={} hold={} selected={d} entries={d} windows={d} position={d:.3} target={d:.0} pages={d} surface={d}x{d} origin={d:.1},{d:.1} panel={d:.1},{d:.1},{d:.1},{d:.1} grid={d}x{d} capture={} captured={d} failed={d} filter={s} matches={d}\n", .{
-            @tagName(sw.style), sw.moving(loop.nowNs()), sw.closing != null, sw.isOpen(), if (sw.output) |o| o.nameText() else "-", sw.focused, sw.hold, sw.selected, sw.n, sw.windows,
-            sw.spring.p,        sw.spring.target,        sw.pages,           sz[0],       sz[1],                                     ox,         oy,      margin,      margin,
-            sw.grid.w,          sw.grid.h,               sw.grid.cols,       sw.grid.rows, cap.available(),                          cap.captured, cap.failed, sw.filter_buf[0..sw.filter_len], sw.active_n,
+            @tagName(sw.style), sw.moving(loop.nowNs()), sw.closing != null, sw.isOpen(),     if (sw.output) |o| o.nameText() else "-", sw.focused, sw.hold,                         sw.selected, sw.n,   sw.windows,
+            sw.spring.p,        sw.spring.target,        sw.pages,           sz[0],           sz[1],                                    ox,         oy,                              margin,      margin, sw.grid.w,
+            sw.grid.h,          sw.grid.cols,            sw.grid.rows,       cap.available(), cap.captured,                             cap.failed, sw.filter_buf[0..sw.filter_len], sw.active_n,
         }) catch {};
         if (!sw.isOpen()) return;
         const s = sw.surface.?;
@@ -1484,7 +1488,9 @@ pub const SyncStatus = enum { none, uploaded, deferred };
 /// or dedicated 1x1 / 2x1 / 1x2 / 2x2 glyph pages (up to 2040x1440).
 pub fn syncPage(sw: *Switcher, ui: *Ui, e: *Entry, i: usize, allow_upload: bool) SyncStatus {
     const cap = &sw.shell.capture;
-    const t = cap.take(e.address) orelse return .none;
+    // A card with no page uses the cached thumbnail while the fresh capture loads.
+    const t = cap.take(e.address) orelse
+        (if (e.hasPages()) null else cap.cached(e.address)) orelse return .none;
     if (!allow_upload) return .deferred;
     defer cap.done(t);
     const px = t.pixels orelse return .none;

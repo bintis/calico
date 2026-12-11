@@ -23,6 +23,7 @@ const comp_mod = @import("../compositor/api.zig");
 const settings = @import("../center/settings.zig");
 const bar_mod = @import("bar.zig");
 const bar_weather = @import("bar_weather.zig");
+const bar_dock = @import("bar_dock.zig");
 const Shell = @import("../shell.zig").Shell;
 
 const Bar = bar_mod.Bar;
@@ -180,7 +181,10 @@ pub fn buildCapsuleSlots(
 
     var slots: std.enums.EnumMap(Item, CapsuleSlot) = .{};
     if (cfg.capsule_clock) slots.put(.clock, .{ .kind = .clock });
-    if (cfg.capsule_music and sh.media.playing()) {
+    // Beside the Dock the media applet can have its own island. Then the
+    // capsule does not show the song again.
+    const music_island = bar_dock.active(sh) and cfg.zoneOf(.media, true) != .off;
+    if (cfg.capsule_music and !music_island and sh.media.playing()) {
         const title = firstLabel(&.{sh.media.title()});
         if (title.len > 0) slots.put(.music, .{
             .kind = .music,
@@ -351,7 +355,7 @@ pub fn draw(ui: *Ui, b: *Bar, clock_text: []const u8, x: f32, y: f32) f32 {
 }
 
 /// The page of the center popup for an item.
-fn pageOf(item: Item) settings.Tab {
+pub fn pageOf(item: Item) settings.Tab {
     return switch (item) {
         .music => .media,
         .weather => .weather,
@@ -362,15 +366,25 @@ fn pageOf(item: Item) settings.Tab {
 /// A click on the capsule at `x` (bar coordinates). The second click closes
 /// the popup.
 pub fn click(b: *Bar, x: f32) void {
-    open(b, b.capsule.at(x), null);
+    // Beside the Dock the clock cell opens the calendar page alone.
+    if (bar_dock.active(b.shell)) return open(b, .calendar, b.anchor(.clock), true);
+    open(b, pageOf(b.capsule.at(x)), null, false);
 }
 
-/// Open the center popup at the page of `item`, or close it. `anchor`: the
-/// place of the item when it is not in the bar (dock_capsule.zig).
-pub fn open(b: *Bar, item: Item, anchor: ?Rect) void {
+/// Open the center popup at `tab`, or close it. `anchor`: the place of the
+/// item when it is not in the bar (dock_capsule.zig). `bare`: the page shows
+/// without the tab bar (an island beside the Dock). Then a click on a different
+/// page changes the page.
+pub fn open(b: *Bar, tab: settings.Tab, anchor: ?Rect, bare: bool) void {
     const p = &b.shell.popup;
-    if (p.openPage() == .center and p.bar == b) return p.close();
-    p.center.start_tab = pageOf(item);
+    if (p.openPage() == .center and p.bar == b) {
+        const same = if (p.center.app) |app| app.tab == tab and app.bare else false;
+        if (!bare or same) {
+            p.anchor_override = null;
+            return p.close();
+        }
+    }
+    p.center.aim(tab, bare);
     if (anchor) |r| p.anchor_override = r;
     p.open(.center, b);
 }

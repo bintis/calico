@@ -18,7 +18,9 @@ test "defaults: an empty or missing file" {
     try std.testing.expectEqual(cfg.Autohide.overlap, c.dock.hideMode(c.barBeside()));
     try std.testing.expect(c.dock.magnify);
     try std.testing.expect(c.dock.show_library);
+    try std.testing.expect(!c.dock.collapse_apps);
     try std.testing.expect(c.dock.previews and c.bar.hover_hud);
+    try std.testing.expect(!c.bar.ime_icon);
     try std.testing.expectEqual(@as(u16, 52), c.dock.icon_size);
     try std.testing.expect(c.dock.pins == null);
     try std.testing.expectEqual(cfg.default_pins.len, c.pins().n);
@@ -49,11 +51,13 @@ test "parse every option" {
         \\autohide = "always"
         \\magnify = false
         \\show_library = false
+        \\collapse_apps = true
         \\previews = false
         \\icon_size = 64
         \\[bar]
         \\clock_seconds = true
         \\hover_hud = false
+        \\ime_icon = true
         \\left = ["workspaces"]
         \\[desktop]
         \\icons = false
@@ -90,7 +94,9 @@ test "parse every option" {
     try std.testing.expectEqual(cfg.Autohide.always, c.dock.autohide);
     try std.testing.expect(!c.dock.magnify);
     try std.testing.expect(!c.dock.show_library);
+    try std.testing.expect(c.dock.collapse_apps);
     try std.testing.expect(!c.dock.previews and !c.bar.hover_hud);
+    try std.testing.expect(c.bar.ime_icon);
     try std.testing.expectEqual(@as(u16, 64), c.dock.icon_size);
     try std.testing.expect(c.bar.clock_seconds);
     try std.testing.expect(!c.desktop.icons);
@@ -239,6 +245,18 @@ test "parse extended bar layout, islands and hyprland options" {
     try std.testing.expect(c.barIslands());
     try std.testing.expectEqual(cfg.BarStyle.chevron, c.barStyle());
     try std.testing.expectEqual(@as(u16, 10), c.effectiveRounding());
+}
+
+test "bar style: the old rounded value loads as pill" {
+    var err: Error = .{};
+    const c = try parse("[bar]\nstyle = \"rounded\"\n", &err);
+    try std.testing.expectEqual(cfg.BarStyle.pill, c.barStyle());
+    // A rounded appearance gives pill islands when the bar has no style key.
+    const d = try parse("[appearance]\nshape = \"rounded\"\n", &err);
+    try std.testing.expectEqual(cfg.BarStyle.pill, d.barStyle());
+    // A custom shape in SVG path form loads.
+    const e = try parse("[bar]\ncustom_shape = \"M0.3 0 A0.5 0.5 0 0 1 0.3 1\"\n", &err);
+    try std.testing.expectEqualStrings("M0.3 0 A0.5 0.5 0 0 1 0.3 1", e.bar.custom_shape.slice());
 }
 
 test "calm motion" {

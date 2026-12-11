@@ -662,12 +662,14 @@ pub const Ime = struct {
                 "candidates={d} cursor={d} target={d:.1},{d:.1} size={d:.0}x{d:.0} " ++
                 "anim_pos={} anim_size={} owned={} slimmed={}\n",
             .{
-                k.overlay_enabled,      comp_api.imeCaretIpc(drv),
-                !ime.hidden,            ime.expanded,             ime.surface != null,
-                surf_w,                 surf_h,                   k.candidateCount(),
-                ime.grid_cursor,        ime.pos_spring.target[0], ime.pos_spring.target[1],
-                ime.panel_size[0],      ime.panel_size[1],        ime.pos_spring.active,
-                ime.size_spring.active, k.owned,
+                k.overlay_enabled,                  comp_api.imeCaretIpc(drv),
+                !ime.hidden,                        ime.expanded,
+                ime.surface != null,                surf_w,
+                surf_h,                             k.candidateCount(),
+                ime.grid_cursor,                    ime.pos_spring.target[0],
+                ime.pos_spring.target[1],           ime.panel_size[0],
+                ime.panel_size[1],                  ime.pos_spring.active,
+                ime.size_spring.active,             k.owned,
                 kim_mod.isFcitxConfigSlimmed(null),
             },
         ) catch {};
@@ -810,7 +812,12 @@ pub const Ime = struct {
         const was_hidden = ime.hidden;
 
         const warp_pos = shouldWarp(
-            ime.shown, was_hidden, now_ns, ime.hidden_since_ns, same_output, same_window,
+            ime.shown,
+            was_hidden,
+            now_ns,
+            ime.hidden_since_ns,
+            same_output,
+            same_window,
         );
         // Flipping between below-caret and above-caret warps vertical anchor straight
         // to the caret side so an expanded panel grows away from the cursor rather
@@ -1062,54 +1069,54 @@ pub const Ime = struct {
         };
     }
 
-/// Resolve the global logical caret or window-fallback anchor box.
-/// Zero-sized clients indicate drivers without window geometry and are ignored
-/// so placement falls back to the focused output rather than corner (0, 0).
-pub fn resolveCaretPoint(
-    hc: comp_api.ImeCursor,
-    spot: kim_mod.SpotRect,
-    active: ?comp_api.Client,
-) ?[4]f32 {
-    const sized_client: ?comp_api.Client = if (active) |cl|
-        if (cl.size[0] > 0 and cl.size[1] > 0) cl else null
-    else
-        null;
-    if (hc.valid and hc.exact) return .{
-        @floatFromInt(hc.x), @floatFromInt(hc.y), @floatFromInt(hc.w), @floatFromInt(hc.h),
-    };
-    if (spot.valid and !spot.relative) return .{
-        @floatFromInt(spot.x), @floatFromInt(spot.y), @floatFromInt(spot.w), @floatFromInt(spot.h),
-    };
-    if (spot.valid and sized_client != null) {
-        const cl = sized_client.?;
-        return .{
-            @floatFromInt(cl.at[0] + spot.x),
-            @floatFromInt(cl.at[1] + spot.y),
+    /// Resolve the global logical caret or window-fallback anchor box.
+    /// Zero-sized clients indicate drivers without window geometry and are ignored
+    /// so placement falls back to the focused output rather than corner (0, 0).
+    pub fn resolveCaretPoint(
+        hc: comp_api.ImeCursor,
+        spot: kim_mod.SpotRect,
+        active: ?comp_api.Client,
+    ) ?[4]f32 {
+        const sized_client: ?comp_api.Client = if (active) |cl|
+            if (cl.size[0] > 0 and cl.size[1] > 0) cl else null
+        else
+            null;
+        if (hc.valid and hc.exact) return .{
+            @floatFromInt(hc.x), @floatFromInt(hc.y), @floatFromInt(hc.w), @floatFromInt(hc.h),
+        };
+        if (spot.valid and !spot.relative) return .{
+            @floatFromInt(spot.x), @floatFromInt(spot.y), @floatFromInt(spot.w), @floatFromInt(spot.h),
+        };
+        if (spot.valid and sized_client != null) {
+            const cl = sized_client.?;
+            return .{
+                @floatFromInt(cl.at[0] + spot.x),
+                @floatFromInt(cl.at[1] + spot.y),
+                @floatFromInt(spot.w),
+                @floatFromInt(spot.h),
+            };
+        }
+        if (spot.valid and hc.valid) return .{
+            @floatFromInt(hc.x + spot.x),
+            @floatFromInt(hc.y + spot.y),
             @floatFromInt(spot.w),
             @floatFromInt(spot.h),
         };
-    }
-    if (spot.valid and hc.valid) return .{
-        @floatFromInt(hc.x + spot.x),
-        @floatFromInt(hc.y + spot.y),
-        @floatFromInt(spot.w),
-        @floatFromInt(spot.h),
-    };
-    if (hc.valid) return .{
-        @floatFromInt(hc.x + 24),
-        @floatFromInt(hc.y + @max(@as(i32, 0), hc.h - 56)),
-        0,
-        0,
-    };
-    if (sized_client) |cl|
-        return .{
-            @floatFromInt(cl.at[0] + 24),
-            @floatFromInt(cl.at[1] + @max(@as(i64, 0), cl.size[1] - 56)),
+        if (hc.valid) return .{
+            @floatFromInt(hc.x + 24),
+            @floatFromInt(hc.y + @max(@as(i32, 0), hc.h - 56)),
             0,
             0,
         };
-    return null;
-}
+        if (sized_client) |cl|
+            return .{
+                @floatFromInt(cl.at[0] + 24),
+                @floatFromInt(cl.at[1] + @max(@as(i64, 0), cl.size[1] - 56)),
+                0,
+                0,
+            };
+        return null;
+    }
 
     pub fn handleAction(ime: *Ime, action: []const u8) bool {
         const k = &ime.shell.kimpanel;
@@ -1224,14 +1231,13 @@ fn onDrop(context: *anyopaque) void {
 
 fn outputLogicalBox(sh: *const Shell, o: *const Output) struct { x: f32, y: f32, w: f32, h: f32, scale: f32 } {
     if (sh.comp.snapshot.monitor(o.nameText())) |m| {
-        const sc: f32 = if (m.scale > 0) @floatCast(m.scale) else @floatFromInt(@max(1, o.scale));
-        const rot = @mod(m.transform, 2) == 1;
+        const size = m.logicalSize();
         return .{
             .x = @floatFromInt(m.x),
             .y = @floatFromInt(m.y),
-            .w = @as(f32, @floatFromInt(if (rot) m.height else m.width)) / sc,
-            .h = @as(f32, @floatFromInt(if (rot) m.width else m.height)) / sc,
-            .scale = sc,
+            .w = size[0],
+            .h = size[1],
+            .scale = m.scaleFactor(),
         };
     }
     return .{ .x = 0, .y = 0, .w = 1920, .h = 1080, .scale = @floatFromInt(@max(1, o.scale)) };
@@ -1239,12 +1245,9 @@ fn outputLogicalBox(sh: *const Shell, o: *const Output) struct { x: f32, y: f32,
 
 fn outputForPoint(sh: *Shell, gx: f32, gy: f32) ?*Output {
     for (sh.comp.snapshot.monitors) |m| {
-        const sc: f32 = if (m.scale > 0) @floatCast(m.scale) else 1;
-        const rot = @mod(m.transform, 2) == 1;
         const mx: f32 = @floatFromInt(m.x);
         const my: f32 = @floatFromInt(m.y);
-        const mw = @as(f32, @floatFromInt(if (rot) m.height else m.width)) / sc;
-        const mh = @as(f32, @floatFromInt(if (rot) m.width else m.height)) / sc;
+        const mw, const mh = m.logicalSize();
         if (gx >= mx and gx < mx + mw and gy >= my and gy < my + mh) {
             for (&sh.outputs) |*o| if (o.used and !sh.excluded(o) and std.mem.eql(u8, o.nameText(), m.name)) return o;
         }
@@ -1304,7 +1307,11 @@ fn build(context: *anyopaque, ui: *Ui) void {
 
     const has_lookup = k.hasVisibleLookup();
     const lay = skin.computeLayout(
-        panel, ime.show_header, has_lookup, headerH(), ime.header_pill_w,
+        panel,
+        ime.show_header,
+        has_lookup,
+        headerH(),
+        ime.header_pill_w,
     );
     ui.push(tag_root, .{});
     skin.drawChrome(ui, panel, lay, ime.expanded);
@@ -1324,8 +1331,10 @@ fn build(context: *anyopaque, ui: *Ui) void {
             buildGrid(ime, ui, lay.body_inner, glide_sel);
         } else {
             const row_r: Rect = .{
-                .x = lay.body_inner.x, .y = lay.body_inner.y,
-                .w = lay.body_inner.w, .h = itemH(),
+                .x = lay.body_inner.x,
+                .y = lay.body_inner.y,
+                .w = lay.body_inner.w,
+                .h = itemH(),
             };
             buildCollapsedRow(ime, ui, row_r, !ime.show_header, glide_sel);
         }
@@ -1364,12 +1373,18 @@ fn buildControls(ime: *Ime, ui: *Ui, right_edge: f32, y: f32, h: f32) f32 {
         ui.boxEdge(id_expand | 0x8000_0000, pill_r, ctl_r, fill, edge);
         const icon_col = if (ime.expanded) theme.accent else theme.text_secondary;
         ui.icon(.{
-            .x = pill_r.x + sz(6), .y = pill_r.y + (btn_h - ico) / 2, .w = ico, .h = ico,
+            .x = pill_r.x + sz(6),
+            .y = pill_r.y + (btn_h - ico) / 2,
+            .w = ico,
+            .h = ico,
         }, .grid, icon_col);
         if (ime.expanded) {
             const chev = sz(11);
             ui.icon(.{
-                .x = pill_r.x + sz(22), .y = pill_r.y + (btn_h - chev) / 2, .w = chev, .h = chev,
+                .x = pill_r.x + sz(22),
+                .y = pill_r.y + (btn_h - chev) / 2,
+                .w = chev,
+                .h = chev,
             }, .chevron_up, theme.accent);
         } else {
             const label = if (count > collapsed_max)
@@ -1441,7 +1456,10 @@ fn buildHeader(ime: *Ime, ui: *Ui, r: Rect) void {
             const caret_bytes: usize = @min(preedit.len, @as(usize, @intCast(k.preedit_caret)));
             const cx = x + @min(pw, ui.textWidth(preedit[0..caret_bytes], pf, .medium));
             const cr: Rect = .{
-                .x = ui.snap(cx), .y = r.y + sz(5), .w = 1.5, .h = r.h - sz(10),
+                .x = ui.snap(cx),
+                .y = r.y + sz(5),
+                .w = 1.5,
+                .h = r.h - sz(10),
             };
             ui.box(0, cr, 0.75, theme.accent);
         }
@@ -1548,7 +1566,10 @@ fn buildGrid(ime: *Ime, ui: *Ui, r: Rect, glide_sel: bool) void {
         const cx = r.x + @as(f32, @floatFromInt(col)) * (ime.cell_w + ig);
         const cy = r.y + @as(f32, @floatFromInt(row)) * (ch + ig);
         const cell_r: Rect = .{
-            .x = ui.snap(cx), .y = ui.snap(cy), .w = ui.snap(ime.cell_w), .h = ch,
+            .x = ui.snap(cx),
+            .y = ui.snap(cy),
+            .w = ui.snap(ime.cell_w),
+            .h = ch,
         };
         const id = id_cand_base + @as(u32, @intCast(idx));
         if (idx == ime.grid_cursor) {
@@ -1567,7 +1588,10 @@ fn buildGrid(ime: *Ime, ui: *Ui, r: Rect, glide_sel: bool) void {
         const cx = r.x + @as(f32, @floatFromInt(col)) * (ime.cell_w + ig);
         const cy = r.y + @as(f32, @floatFromInt(row)) * (ch + ig);
         const cell_r: Rect = .{
-            .x = ui.snap(cx), .y = ui.snap(cy), .w = ui.snap(ime.cell_w), .h = ch,
+            .x = ui.snap(cx),
+            .y = ui.snap(cy),
+            .w = ui.snap(ime.cell_w),
+            .h = ch,
         };
         const key_active = total <= 9 or row == active_row;
         const badge_num = if (total <= 9) idx + 1 else col + 1;
@@ -1589,7 +1613,10 @@ fn drawCandidateContent(
     const badge_h = sz(18);
     const badge_w: f32 = if (badge_num >= 10) sz(24) else badge_h;
     const badge_r: Rect = .{
-        .x = r.x + sz(6), .y = r.y + (r.h - badge_h) / 2, .w = badge_w, .h = badge_h,
+        .x = r.x + sz(6),
+        .y = r.y + (r.h - badge_h) / 2,
+        .w = badge_w,
+        .h = badge_h,
     };
     const badge_fg = if (selected)
         theme.on_accent
@@ -1838,17 +1865,26 @@ test "warp decision, physical pixel split, and bucketed surface sizing" {
 test "resolveCaretPoint ignores zero-sized clients and honors sized window bounds" {
     const empty_cl: comp_api.Client = .{ .address = "1", .at = .{ 0, 0 }, .size = .{ 0, 0 } };
     const sized_cl: comp_api.Client = .{
-        .address = "2", .at = .{ 120, 80 }, .size = .{ 900, 600 },
+        .address = "2",
+        .at = .{ 120, 80 },
+        .size = .{ 900, 600 },
     };
     const rel_spot: kim_mod.SpotRect = .{
-        .x = 40, .y = 30, .w = 2, .h = 18, .valid = true, .relative = true,
+        .x = 40,
+        .y = 30,
+        .w = 2,
+        .h = 18,
+        .valid = true,
+        .relative = true,
     };
 
     try std.testing.expectEqual(
-        @as(?[4]f32, null), Ime.resolveCaretPoint(.{}, .{}, empty_cl),
+        @as(?[4]f32, null),
+        Ime.resolveCaretPoint(.{}, .{}, empty_cl),
     );
     try std.testing.expectEqual(
-        @as(?[4]f32, null), Ime.resolveCaretPoint(.{}, rel_spot, empty_cl),
+        @as(?[4]f32, null),
+        Ime.resolveCaretPoint(.{}, rel_spot, empty_cl),
     );
 
     try std.testing.expectEqual(
@@ -1856,7 +1892,12 @@ test "resolveCaretPoint ignores zero-sized clients and honors sized window bound
         Ime.resolveCaretPoint(.{}, rel_spot, sized_cl),
     );
     const surf_hc: comp_api.ImeCursor = .{
-        .valid = true, .exact = false, .x = 300, .y = 200, .w = 800, .h = 600,
+        .valid = true,
+        .exact = false,
+        .x = 300,
+        .y = 200,
+        .w = 800,
+        .h = 600,
     };
     try std.testing.expectEqual(
         @as(?[4]f32, .{ 340, 230, 2, 18 }),

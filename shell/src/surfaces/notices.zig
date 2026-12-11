@@ -13,6 +13,10 @@ const timer_mod = @import("../core/timer.zig");
 const ui_mod = @import("../ui/ui.zig");
 const bar_dock = @import("bar_dock.zig");
 const pages = @import("pages.zig");
+const comp_mod = @import("../compositor/api.zig");
+const apps_mod = @import("../services/apps.zig");
+const capture_mod = @import("../services/capture.zig");
+const notes_mod = @import("../services/notes.zig");
 const Shell = @import("../shell.zig").Shell;
 const Surface = surface_mod.Surface;
 const Ui = ui_mod.Ui;
@@ -163,6 +167,54 @@ fn build(context: *anyopaque, ui: *Ui) void {
     n.shown_n = next_n;
 }
 
+/// The user clicked notification `id` (a toast or the notification center).
+/// The default action goes to the sender, and the window of the application
+/// that sent it gets the focus. A minimized window comes back. With no
+/// window and no default action, the application starts.
+pub fn open(sh: *Shell, id: u32) void {
+    const at = sh.notes.find(id) orelse return;
+    const note = &sh.notes.items.items[at];
+    const app = appOf(sh, note);
+    const win = windowOf(sh, app, note);
+    const offered = note.hasAction("default");
+    if (offered) sh.notes.invoke(id, "default") else sh.notes.endToast(id);
+    if (win) |found| {
+        if (found.minimized) {
+            if (sh.focusedOutput()) |o| sh.restoreWindow(found.address.slice(), o);
+        } else sh.comp.call(.focusWindow, .{found.address.slice()});
+    } else if (!offered) if (app) |a| sh.apps.launch(a.*);
+}
+
+/// The application of a notification: its desktop entry, else its name.
+fn appOf(sh: *Shell, note: *const notes_mod.Note) ?*const apps_mod.App {
+    if (note.desktop_entry.len > 0) {
+        var buf: [160]u8 = undefined;
+        if (std.fmt.bufPrint(&buf, "{s}.desktop", .{note.desktop_entry})) |file| {
+            if (sh.apps.byId(file)) |a| return a;
+        } else |_| {}
+        if (sh.apps.forClass(note.desktop_entry)) |a| return a;
+    }
+    return sh.apps.forClass(note.app);
+}
+
+/// The address is a copy: a restore reads the compositor again.
+const Window = struct { address: capture_mod.Address, minimized: bool };
+
+/// The window that had the focus last of the application of a notification.
+fn windowOf(sh: *Shell, app: ?*const apps_mod.App, note: *const notes_mod.Note) ?Window {
+    var best: ?comp_mod.Client = null;
+    for (sh.comp.snapshot.clients) |cl| {
+        const class = if (cl.class.len > 0) cl.class else cl.initialClass;
+        if (class.len == 0 or !cl.mapped) continue;
+        const same = if (app) |a| sh.apps.forClass(class) == a else false;
+        if (!same and !std.ascii.eqlIgnoreCase(class, note.desktop_entry) and
+            !std.ascii.eqlIgnoreCase(class, note.app)) continue;
+        if (best == null or cl.focusHistoryID < best.?.focusHistoryID) best = cl;
+    }
+    const cl = best orelse return null;
+    return .{ .address = .from(cl.address), .minimized = cl.minimized() };
+}
+
 fn event(context: *anyopaque, _: *Surface, ev: surface_mod.Event) void {
     const n = noticesOf(context);
     switch (ev) {
@@ -185,8 +237,7 @@ fn event(context: *anyopaque, _: *Surface, ev: surface_mod.Event) void {
             if (r.id & 0xf00 == 0x100) {
                 notes.remove(id, .dismissed);
             } else if (r.id & 0xf00 == 0x200) {
-                const at = notes.find(id) orelse return;
-                if (notes.items.items[at].hasAction("default")) notes.invoke(id, "default") else notes.endToast(id);
+                open(n.shell, id);
             }
             n.update();
         },

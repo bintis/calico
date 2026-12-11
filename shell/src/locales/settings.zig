@@ -347,6 +347,16 @@ pub const @"bar.hover_hud_sub" = Text{
     .en = "Show the windows of a workspace and the workspaces of an app",
     .zh = "显示工作区的窗口和应用所在的工作区",
 };
+pub const @"bar.hover_expand" = Text{ .en = "Open on hover", .zh = "悬停展开" };
+pub const @"bar.hover_expand_sub" = Text{
+    .en = "Beside the Dock, the tray and the power arrow open under the pointer",
+    .zh = "Dock 两侧的托盘和电源箭头在鼠标悬停时展开，移开后收起",
+};
+pub const @"bar.ime_icon" = Text{ .en = "Input method icon", .zh = "输入法图标" };
+pub const @"bar.ime_icon_sub" = Text{
+    .en = "Show the icon of the current input method instead of its text badge",
+    .zh = "输入法小组件显示当前输入法的图标，不显示文字标记",
+};
 pub const @"bar.icon_override" = Text{
     .en = "Override tray icons",
     .zh = "替换托盘图标",
@@ -356,6 +366,11 @@ pub const @"bar.icon_override_default" = Text{
     .zh = "默认目录",
 };
 pub const @"bar.icon_override_dir" = Text{ .en = "Icon folder", .zh = "图标目录" };
+pub const @"bar.tray_mono" = Text{ .en = "Monochrome tray icons", .zh = "单色托盘图标" };
+pub const @"bar.tray_mono_sub" = Text{
+    .en = "Draw tray icons in the style of the system icons",
+    .zh = "以系统图标的样式显示托盘图标",
+};
 pub const @"bar.icon_override_sub" = Text{
     .en = "Use SVG files from a folder for tray icons",
     .zh = "用目录中的 SVG 文件显示托盘图标",
@@ -387,9 +402,15 @@ pub const @"bar.show" = Text{ .en = "Show the bar", .zh = "显示顶栏" };
 pub const @"bar.style_arrow" = Text{ .en = "Arrow", .zh = "箭头" };
 pub const @"bar.board" = Text{ .en = "Drawing board", .zh = "画板" };
 pub const @"bar.board_hint" = Text{
-    .en = "Drag a point. Click the left end to add a point.",
-    .zh = "拖动圆点可以改变形状。点击左端可以添加圆点。",
+    .en = "Drag a point or a square handle. Click the left end to add a point.",
+    .zh = "拖动圆点或方形手柄可以改变形状。点击左端可以添加圆点。",
 };
+pub const @"bar.edit_svg" = Text{ .en = "Edit SVG file", .zh = "编辑 SVG 文件" };
+pub const @"bar.segment" = Text{ .en = "Segment", .zh = "线段" };
+pub const @"bar.seg_line" = Text{ .en = "Line", .zh = "直线" };
+pub const @"bar.seg_arc" = Text{ .en = "Arc", .zh = "圆弧" };
+pub const @"bar.seg_quad" = Text{ .en = "Quadratic", .zh = "二次曲线" };
+pub const @"bar.seg_cubic" = Text{ .en = "Cubic", .zh = "三次曲线" };
 pub const @"bar.end" = Text{ .en = "Right end", .zh = "右端" };
 pub const @"bar.end_mirror" = Text{ .en = "Mirror", .zh = "镜像" };
 pub const @"bar.end_rotate" = Text{ .en = "Rotate", .zh = "旋转" };
@@ -404,6 +425,11 @@ pub const @"bar.style_parallelogram" = Text{ .en = "Parallelogram", .zh = "平�
 pub const @"dock.add_app" = Text{ .en = "Add app", .zh = "添加应用" };
 pub const @"dock.autohide" = Text{ .en = "Auto-hide", .zh = "自动隐藏" };
 pub const @"dock.autohide_overlap" = Text{ .en = "When overlapped", .zh = "重叠时" };
+pub const @"dock.collapse_apps" = Text{ .en = "Apps above the Dock", .zh = "应用收到 Dock 上方" };
+pub const @"dock.collapse_apps_sub" = Text{
+    .en = "Beside the bar: the capsule stays at the center, and the apps come up on hover",
+    .zh = "放在顶栏两侧时：胶囊保持居中，指针悬停时应用从上方弹出",
+};
 pub const @"dock.done" = Text{ .en = "Done", .zh = "完成" };
 pub const @"dock.genie" = Text{
     .en = "Minimize zoom animation",

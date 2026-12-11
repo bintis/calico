@@ -76,6 +76,8 @@ pub const Center = struct {
     visible: bool = false,
     /// The tab of the next show (the bar media item opens the media tab).
     start_tab: layout.Tab = .overview,
+    /// The next show has no tab bar (an island beside the Dock opens it).
+    start_bare: bool = false,
     worker_handler: loop_mod.Handler = undefined,
     config_watch: watch_mod.Watch = .{},
     tick: timer_mod.Timer = .{},
@@ -164,13 +166,26 @@ pub const Center = struct {
         _ = c.config_watch.add(z, linux.IN.CLOSE_WRITE | linux.IN.MOVED_TO | linux.IN.DELETE);
     }
 
+    /// Set the page of the next show. `bare`: the page shows without the tab
+    /// bar. An open popup changes to the page at once.
+    pub fn aim(c: *Center, tab: layout.Tab, bare: bool) void {
+        c.start_tab = tab;
+        c.start_bare = bare;
+        if (!c.visible) return;
+        const app = c.app orelse return;
+        app.tab = tab;
+        app.bare = bare;
+    }
+
     /// The popup shows the center page.
     pub fn show(c: *Center) void {
         const app = c.ensure() orelse return;
         if (!c.visible) {
             app.tab = c.start_tab;
+            app.bare = c.start_bare;
         }
         c.start_tab = .overview;
+        c.start_bare = false;
         c.visible = true;
         app.show_gpu = c.shell.config.current.resources.show_gpu;
         app.show_vram = c.shell.config.current.resources.show_vram;

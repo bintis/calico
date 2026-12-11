@@ -63,6 +63,7 @@ pub const AppletKind = bar_cfg.AppletKind;
 pub const BarIsland = bar_cfg.BarIsland;
 pub const BarSlot = bar_cfg.BarSlot;
 pub const max_islands = bar_cfg.max_islands;
+pub const max_island_h = bar_cfg.max_island_h;
 pub const max_slots = bar_cfg.max_slots;
 pub const GridAnchor = extra_cfg.GridAnchor;
 pub const LogLevel = extra_cfg.LogLevel;
@@ -124,7 +125,7 @@ pub const launcher_preset_categories = category_ids[0..12];
 
 /// The shell.toml id of a category.
 pub fn categoryId(cat: Category) []const u8 {
-    return category_ids[@intFromEnum(cat)];
+    return category_ids[@backingInt(cat)];
 }
 
 /// The label of a category id in the UI language. Other text (a user tag) stays as it is.
@@ -389,6 +390,10 @@ pub const Config = struct {
         show_library: bool = true,
         /// Window previews on hover, for the Dock and the bar (preview.zig).
         previews: bool = true,
+        /// true: with the islands of the bar beside the Dock, the body holds only the
+        /// launcher button and the main capsule. The applications are in a second row
+        /// that comes out while the pointer is on the Dock (dock_row.zig).
+        collapse_apps: bool = false,
         icon_size: u16 = 52,
         position: DockPosition = .bottom,
         style: DockStyle = .glass,
@@ -534,6 +539,9 @@ pub const Config = struct {
         show_gpu: bool = true,
         /// Show VRAM metrics inside GPU cards (hidden when false or unavailable).
         show_vram: bool = true,
+        /// The Bar and the islands show amounts, not percents: the used memory and
+        /// the used VRAM in GiB. The CPU has no amount and stays a percent.
+        absolute_values: bool = false,
     };
     /// Per-app input methods (core/ime_rules.zig), overlay toggle, and switch OSD.
     pub const Ime = struct {
@@ -596,7 +604,8 @@ pub const Config = struct {
     pub fn barStyle(cfg: *const Config) BarStyle {
         return cfg.bar.style orelse switch (cfg.appearance.shape) {
             .rect => .rect,
-            .rounded => .rounded,
+            // A rounded island at bar height is a pill.
+            .rounded => .pill,
             .pill => .pill,
         };
     }
@@ -626,7 +635,7 @@ pub const Error = struct {
 
     /// The message in the current UI language.
     pub fn text(e: *const Error) []const u8 {
-        return e.texts[@intFromEnum(i18n.lang)];
+        return e.texts[@backingInt(i18n.lang)];
     }
 };
 
@@ -703,10 +712,10 @@ pub fn parse(text: []const u8, err: *Error) error{Invalid}!Config {
 fn fail(err: *Error, line: u32, comptime key: []const u8) error{Invalid} {
     const texts = comptime blk: {
         var all: [Error.lang_count][]const u8 = undefined;
-        for (&all, 0..) |*s, i| s.* = i18n.tIn("services.config." ++ key, @enumFromInt(i));
+        for (&all, 0..) |*s, i| s.* = i18n.tIn("services.config." ++ key, @fromBackingInt(@intCast(i)));
         break :blk all;
     };
-    err.* = .{ .line = line, .message = texts[@intFromEnum(i18n.Lang.en)], .texts = texts };
+    err.* = .{ .line = line, .message = texts[@backingInt(i18n.Lang.en)], .texts = texts };
     return error.Invalid;
 }
 
@@ -764,6 +773,8 @@ const Value = struct {
         var buffer: [32]u8 = undefined;
         const s = try v.string(&buffer);
         if (E == Language and std.mem.eql(u8, s, "ja")) return .auto;
+        // At bar height the old rounded style looked the same as pill.
+        if (E == BarStyle and std.mem.eql(u8, s, "rounded")) return .pill;
         return std.meta.stringToEnum(E, s) orelse fail(v.err, v.line, "bad_enum");
     }
     fn hexColor(v: Value) !u24 {
@@ -814,8 +825,45 @@ fn applyNum(s: anytype, key: []const u8, v: Value, comptime specs: anytype) !boo
     return false;
 }
 
-fn apply(cfg: *Config, sec: []const u8, key: []const u8, text: []const u8,
-    line: u32, err: *Error) !void {
+/// The range of each number key: .{ key, min, max } in each section.
+/// apply() checks the values with it. "config describe" prints it.
+pub const num_ranges = .{
+    .bar = .{.{ "height", bar_height_min, bar_height_max }},
+    .dock = .{
+        .{ "icon_size", dock_icon_min, dock_icon_max }, .{ "radius", 0, 36 },
+        .{ "margin", 0, 32 },                           .{ "opacity", 30, 100 },
+    },
+    .notifications = .{.{ "timeout_ms", 1000, 120_000 }},
+    .lock = .{ .{ "lock_after_min", 0, 1440 }, .{ "screen_off_after_min", 0, 1440 } },
+    .appearance = .{
+        .{ "glass_opacity", 20, 100 }, .{ "font_scale", 0.85, 1.40 }, .{ "glass_rim", 0, 200 },
+        .{ "glass_tint", 0, 200 },     .{ "cursor_size", 0, 128 },
+    },
+    .hyprland = .{
+        .{ "scroll_column_width", 0.30, 1.0 }, .{ "scroll_follow_focus", 0, 2 },
+        .{ "gaps_in", 0, 32 },                 .{ "gaps_out", 0, 48 },
+        .{ "border_size", 0, 6 },              .{ "rounding", 0, 24 },
+        .{ "blur_size", 1, 20 },               .{ "blur_passes", 1, 5 },
+        .{ "blur_vibrancy", 0.0, 1.0 },        .{ "blur_noise", 0.0, 0.2 },
+        .{ "shadow_range", 4, 80 },            .{ "inactive_opacity", 0.60, 1.0 },
+        .{ "follow_mouse", 0, 2 },             .{ "sensitivity", -1.0, 1.0 },
+        .{ "kb_repeat_rate", 10, 100 },        .{ "kb_repeat_delay", 150, 1000 },
+        .{ "monitor_scale", 1.0, 3.0 },        .{ "monitor_vrr", 0, 2 },
+    },
+    .widgets = .{.{ "opacity", 30, 100 }},
+    .ime = .{.{ "scale", 0.85, 1.60 }},
+    .power = .{.{ "hold_ms", 500, 5000 }},
+    .osd = .{ .{ "margin_x", 0, 200 }, .{ "margin_y", 0, 200 } },
+};
+
+pub fn apply(
+    cfg: *Config,
+    sec: []const u8,
+    key: []const u8,
+    text: []const u8,
+    line: u32,
+    err: *Error,
+) !void {
     const eql = std.mem.eql;
     const v: Value = .{ .text = text, .line = line, .err = err };
     if (sec.len == 0) {
@@ -823,10 +871,7 @@ fn apply(cfg: *Config, sec: []const u8, key: []const u8, text: []const u8,
     } else if (eql(u8, sec, "dock")) {
         const d = &cfg.dock;
         if (try applyAuto(d, key, v)) return;
-        if (try applyNum(d, key, v, .{
-            .{ "icon_size", dock_icon_min, dock_icon_max },
-            .{ "radius", 0, 36 }, .{ "margin", 0, 32 }, .{ "opacity", 30, 100 },
-        })) return;
+        if (try applyNum(d, key, v, num_ranges.dock)) return;
         if (eql(u8, key, "pins") or eql(u8, key, "pinned")) d.pins = try pinList(v);
         if (eql(u8, key, "genie_effect")) cfg.hyprland.genie_effect = try v.boolean();
         if (eql(u8, key, "genie_target")) cfg.hyprland.genie_target = try v.choice(GenieTarget);
@@ -846,7 +891,7 @@ fn apply(cfg: *Config, sec: []const u8, key: []const u8, text: []const u8,
             return;
         }
         if (try applyAuto(b, key, v)) return;
-        if (eql(u8, key, "height")) b.height = try v.integer(u16, bar_height_min, bar_height_max);
+        if (try applyNum(b, key, v, num_ranges.bar)) return;
         if (eql(u8, key, "capsule_order")) {
             var buf: [64]u8 = undefined;
             b.capsule_order = parseCapsuleOrder(try v.string(&buf)) orelse
@@ -865,20 +910,14 @@ fn apply(cfg: *Config, sec: []const u8, key: []const u8, text: []const u8,
         }
     } else if (eql(u8, sec, "notifications")) {
         if (try applyAuto(&cfg.notifications, key, v)) return;
-        _ = try applyNum(&cfg.notifications, key, v, .{.{ "timeout_ms", 1000, 120_000 }});
+        _ = try applyNum(&cfg.notifications, key, v, num_ranges.notifications);
     } else if (eql(u8, sec, "lock")) {
         if (try applyAuto(&cfg.lock, key, v)) return;
-        _ = try applyNum(&cfg.lock, key, v, .{
-            .{ "lock_after_min", 0, 1440 }, .{ "screen_off_after_min", 0, 1440 },
-        });
+        _ = try applyNum(&cfg.lock, key, v, num_ranges.lock);
     } else if (eql(u8, sec, "appearance")) {
         const ap = &cfg.appearance;
         if (try applyAuto(ap, key, v)) return;
-        if (try applyNum(ap, key, v, .{
-            .{ "glass_opacity", 20, 100 }, .{ "font_scale", 0.85, 1.40 },
-            .{ "glass_rim", 0, 200 },      .{ "glass_tint", 0, 200 },
-            .{ "cursor_size", 0, 128 },
-        })) return;
+        if (try applyNum(ap, key, v, num_ranges.appearance)) return;
         inline for (.{ "custom_bg", "custom_card", "custom_text", "custom_accent" }) |cf|
             if (eql(u8, key, cf)) {
                 @field(ap, cf) = try v.hexColor();
@@ -909,39 +948,27 @@ fn apply(cfg: *Config, sec: []const u8, key: []const u8, text: []const u8,
     } else if (eql(u8, sec, "hyprland")) {
         const h = &cfg.hyprland;
         if (try applyAuto(h, key, v)) return;
-        if (try applyNum(h, key, v, .{
-            .{ "scroll_column_width", 0.30, 1.0 }, .{ "scroll_follow_focus", 0, 2 },
-            .{ "gaps_in", 0, 32 },                 .{ "gaps_out", 0, 48 },
-            .{ "border_size", 0, 6 },              .{ "rounding", 0, 24 },
-            .{ "blur_size", 1, 20 },               .{ "blur_passes", 1, 5 },
-            .{ "blur_vibrancy", 0.0, 1.0 },        .{ "blur_noise", 0.0, 0.2 },
-            .{ "shadow_range", 4, 80 },            .{ "inactive_opacity", 0.60, 1.0 },
-            .{ "follow_mouse", 0, 2 },             .{ "sensitivity", -1.0, 1.0 },
-            .{ "kb_repeat_rate", 10, 100 },        .{ "kb_repeat_delay", 150, 1000 },
-            .{ "monitor_scale", 1.0, 3.0 },        .{ "monitor_vrr", 0, 2 },
-        })) return;
+        if (try applyNum(h, key, v, num_ranges.hyprland)) return;
         if (eql(u8, key, "monitors")) h.monitors = try parseMonitorList(v);
     } else if (eql(u8, sec, "widgets")) {
         const wg = &cfg.widgets;
         if (try applyAuto(wg, key, v)) return;
-        if (try applyNum(wg, key, v, .{.{ "opacity", 30, 100 }})) return;
+        if (try applyNum(wg, key, v, num_ranges.widgets)) return;
         if (eql(u8, key, "items")) wg.items = try parseWidgetList(v);
     } else if (eql(u8, sec, "ime")) {
         if (try applyAuto(&cfg.ime, key, v)) return;
-        if (try applyNum(&cfg.ime, key, v, .{.{ "scale", 0.85, 1.60 }})) return;
+        if (try applyNum(&cfg.ime, key, v, num_ranges.ime)) return;
         if (eql(u8, key, "app_rules")) cfg.ime.app_rules = try imeRuleList(v);
     } else if (eql(u8, sec, "power")) {
         if (try applyAuto(&cfg.power, key, v)) return;
-        _ = try applyNum(&cfg.power, key, v, .{.{ "hold_ms", 500, 5000 }});
+        _ = try applyNum(&cfg.power, key, v, num_ranges.power);
     } else if (eql(u8, sec, "desktop") and eql(u8, key, "commands")) {
         cfg.desktop.commands = userCommands(text, line);
     } else if (eql(u8, sec, "launcher") and eql(u8, key, "pages")) {
         cfg.launcher.pages = try pageList(v);
     } else if (eql(u8, sec, "osd")) {
         if (try applyAuto(&cfg.osd, key, v)) return;
-        _ = try applyNum(&cfg.osd, key, v, .{
-            .{ "margin_x", 0, 200 }, .{ "margin_y", 0, 200 },
-        });
+        _ = try applyNum(&cfg.osd, key, v, num_ranges.osd);
     } else inline for (.{
         "desktop", "launcher", "sound", "profile", "resources", "advanced",
     }) |sn| {
@@ -1140,7 +1167,6 @@ pub fn parseCapsuleOrder(text: []const u8) ?[4]CapsuleItem {
 pub fn formatCapsuleOrder(buf: *[64]u8, order: [4]CapsuleItem) []const u8 {
     return formatOrder(CapsuleItem, buf, &order);
 }
-
 
 pub fn parseWsModes(text: []const u8) [16]?LayoutMode {
     var out: [16]?LayoutMode = @splat(null);

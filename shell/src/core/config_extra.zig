@@ -14,8 +14,9 @@ pub fn FixedText(comptime cap: usize) type {
             return t.bytes[0..t.len];
         }
 
+        /// Copy value. A long value is cut at a character boundary.
         pub fn set(t: *Self, value: []const u8) void {
-            const s = std.fmt.bufPrint(&t.bytes, "{s}", .{value[0..@min(value.len, cap)]}) catch "";
+            const s = std.fmt.bufPrint(&t.bytes, "{s}", .{utf8Cut(value, cap)}) catch "";
             t.len = @intCast(s.len);
         }
 
@@ -32,6 +33,22 @@ pub fn FixedText(comptime cap: usize) type {
             return std.mem.eql(u8, a.slice(), s);
         }
     };
+}
+
+/// The longest start of s that has a maximum of max bytes and does not cut
+/// a UTF-8 character.
+pub fn utf8Cut(s: []const u8, max: usize) []const u8 {
+    if (s.len <= max) return s;
+    var n = max;
+    while (n > 0 and s[n] & 0xC0 == 0x80) n -= 1;
+    return s[0..n];
+}
+
+test "a long text is cut at a character boundary" {
+    var t: FixedText(3) = .{};
+    t.set("ab\xc3\xa9");
+    try std.testing.expectEqualStrings("ab", t.slice());
+    try std.testing.expectEqualStrings("ab\xc3\xa9", utf8Cut("ab\xc3\xa9", 4));
 }
 
 pub const SmallText = FixedText(64);

@@ -191,7 +191,7 @@ pub fn appearance(a: *App, f: *Form) void {
         &app_mod.theme_mode_labels,
         th_i,
     );
-    const sh_i = @intFromEnum(ap.shape);
+    const sh_i = @backingInt(ap.shape);
     f.segRowR(
         chb(.shape_style),
         i18n.t("settings.appearance.shape"),
@@ -208,13 +208,22 @@ pub fn appearance(a: *App, f: *Form) void {
     );
     const acc_r = f.rowR(i18n.t("settings.appearance.accent"), "", 260);
     color_picker.drawAccentRow(
-        ui, acc_r, app_mod.id_swatch, @intFromEnum(ap.accent),
-        ap.theme == .custom, ap.custom_accent,
+        ui,
+        acc_r,
+        app_mod.id_swatch,
+        @backingInt(ap.accent),
+        ap.theme == .custom,
+        ap.custom_accent,
     );
     const bg_r = f.rowR(i18n.t("settings.appearance.background"), "", 272);
     color_picker.drawQuickBgRow(
-        ui, bg_r, color_picker.id_bg_quick, color_picker.id_bg_toggle,
-        ap.custom_bg, ap.theme == .custom, a.color_picker.open_appearance,
+        ui,
+        bg_r,
+        color_picker.id_bg_quick,
+        color_picker.id_bg_toggle,
+        ap.custom_bg,
+        ap.theme == .custom,
+        a.color_picker.open_appearance,
     );
     f.space(24);
 
@@ -251,7 +260,7 @@ pub fn appearance(a: *App, f: *Form) void {
         }
         const pr = f.rowH("", "", color_picker.picker_h);
         if (widgets.visible(ui, pr.y, pr.h)) {
-            const cur_hex = tok_cols[@intFromEnum(a.color_picker.target)];
+            const cur_hex = tok_cols[@backingInt(a.color_picker.target)];
             const slot = color_picker.drawPicker(ui, &a.color_picker, pr, cur_hex);
             var hbuf: [7]u8 = undefined;
             const shown = a.color_picker.activeHex(cur_hex);
@@ -263,7 +272,10 @@ pub fn appearance(a: *App, f: *Form) void {
                 .text => .custom_text,
             };
             const fr: Rect = .{
-                .x = pr.x, .y = slot.y, .w = (slot.x + slot.w) - pr.x, .h = slot.h,
+                .x = pr.x,
+                .y = slot.y,
+                .w = (slot.x + slot.w) - pr.x,
+                .h = slot.h,
             };
             pages_sys.fieldRow(a, ui, fld, fr, slot.w, stored, "#RRGGBB");
         }
@@ -324,7 +336,7 @@ pub fn appearance(a: *App, f: *Form) void {
             "",
             360,
             &app_mod.gtk_scheme_labels,
-            @intFromEnum(ap.gtk_scheme),
+            @backingInt(ap.gtk_scheme),
         );
         gtk_tc.draw(ui, f.rowH("", "", gtk_h), inner_w);
     }
@@ -456,7 +468,7 @@ pub fn appearance(a: *App, f: *Form) void {
         "settings.appearance.sw_niri",
         "settings.appearance.sw_umbriel",
     });
-    const sw_s: usize = @intFromEnum(cfg.switcher.style);
+    const sw_s: usize = @backingInt(cfg.switcher.style);
     f.segRow(chb(.switcher_style), i18n.t("settings.appearance.switcher"), "", &sw_l, sw_s);
     f.toggleRow(
         cid(.switcher_reflections),
@@ -550,8 +562,10 @@ fn capsuleItemMeta(item: config.CapsuleItem) struct { label: []const u8, icon: u
 
 fn capsuleItemEnabled(b: config.Config.Bar, item: config.CapsuleItem) bool {
     return switch (item) {
-        .music => b.capsule_music, .window => b.capsule_window,
-        .weather => b.capsule_weather, .clock => b.capsule_clock,
+        .music => b.capsule_music,
+        .window => b.capsule_window,
+        .weather => b.capsule_weather,
+        .clock => b.capsule_clock,
     };
 }
 
@@ -562,7 +576,7 @@ pub fn barPage(a: *App, f: *Form) void {
     const cid = app_mod.controlId;
     const chb = app_mod.choiceBase;
     f.section(i18n.t("settings.bar.layout"));
-    _ = f.card(4 * widgets.row_h);
+    _ = f.card(5 * widgets.row_h);
     f.toggleRow(cid(.bar_enabled), i18n.t("settings.bar.show"), "", b.enabled);
     const bp_l = model_mod.texts(&.{
         "settings.common.top",
@@ -575,7 +589,7 @@ pub fn barPage(a: *App, f: *Form) void {
         i18n.t("settings.common.position"),
         "",
         &bp_l,
-        @intFromEnum(b.position),
+        @backingInt(b.position),
     );
     {
         const span: f32 = @floatFromInt(config.bar_height_max - config.bar_height_min);
@@ -598,6 +612,18 @@ pub fn barPage(a: *App, f: *Form) void {
         i18n.t("settings.bar.hover_hud_sub"),
         b.hover_hud,
     );
+    f.toggleRow(
+        cid(.bar_hover_expand),
+        i18n.t("settings.bar.hover_expand"),
+        i18n.t("settings.bar.hover_expand_sub"),
+        b.hover_expand,
+    );
+    f.toggleRow(
+        cid(.bar_ime_icon),
+        i18n.t("settings.bar.ime_icon"),
+        i18n.t("settings.bar.ime_icon_sub"),
+        b.ime_icon,
+    );
     f.space(24);
 
     barShapeSection(a, f);
@@ -612,7 +638,7 @@ pub fn barPage(a: *App, f: *Form) void {
         "",
         200,
         &cm_l,
-        @intFromEnum(b.capsule_mode),
+        @backingInt(b.capsule_mode),
     );
     f.toggleRow(cid(.capsule_music), i18n.t("settings.common.media"), "", b.capsule_music);
     f.toggleRow(cid(.capsule_window), i18n.t("settings.common.window"), "", b.capsule_window);
@@ -706,7 +732,7 @@ pub fn barPage(a: *App, f: *Form) void {
             "settings.bar.left_end",
             "settings.bar.right_end",
         });
-        const sd_sel: usize = @intFromEnum(b.show_desktop);
+        const sd_sel: usize = @backingInt(b.show_desktop);
         if (widgets.visible(ui, r.y, r.h))
             widgets.segmented(ui, chb(.bar_item_show_desktop), r, &sd_labels, sd_sel);
     }
@@ -714,7 +740,8 @@ pub fn barPage(a: *App, f: *Form) void {
     trayIconSection(a, f);
 }
 
-/// The tray icon card: the override switch and the override folder.
+/// The tray icon card: the monochrome switch, the override switch and the
+/// override folder.
 /// The subtitle shows the effective folder. An empty folder setting shows
 /// the default label and the user override folder.
 fn trayIconSection(a: *App, f: *Form) void {
@@ -722,7 +749,13 @@ fn trayIconSection(a: *App, f: *Form) void {
     const ui = f.ui;
     const cid = app_mod.controlId;
     f.section(i18n.t("settings.bar.icons"));
-    _ = f.card(2 * widgets.row_h);
+    _ = f.card(3 * widgets.row_h);
+    f.toggleRow(
+        cid(.bar_tray_mono),
+        i18n.t("settings.bar.tray_mono"),
+        i18n.t("settings.bar.tray_mono_sub"),
+        b.tray_mono,
+    );
     f.toggleRow(
         cid(.bar_icon_override),
         i18n.t("settings.bar.icon_override"),
@@ -774,10 +807,13 @@ const id_bar_style = app_mod.id_applet_row + 0x110;
 /// + 0: separate, + 1: nested.
 const id_island_look: u32 = app_mod.id_applet_row + 0x130;
 const id_beside_dock: u32 = app_mod.id_applet_row + 0x138;
+comptime {
+    std.debug.assert(bar_style_keys.len == std.enums.values(config.BarStyle).len);
+}
+/// One tile for each config.BarStyle, in the order of the enum. No tile
+/// follows the appearance: that tile was always the same as Square or Capsule.
 const bar_style_keys = [_][]const u8{
-    "settings.common.follow_appearance",
     "settings.common.square",
-    "settings.common.rounded",
     "settings.common.pill",
     "settings.bar.style_parallelogram",
     "settings.bar.style_diamond",
@@ -809,7 +845,7 @@ fn barShapeSection(a: *App, f: *Form) void {
         i18n.t("settings.bar.look_nested"),
     };
     const beside = cfg.barBeside();
-    const look_i: usize = @intFromEnum(cfg.bar.look(beside));
+    const look_i: usize = @backingInt(cfg.bar.look(beside));
     f.segRow(id_island_look, i18n.t("settings.bar.island_look"), "", &look_labels, look_i);
     f.toggleRow(
         id_beside_dock,
@@ -831,7 +867,8 @@ fn barShapeSection(a: *App, f: *Form) void {
     const n: f32 = @floatFromInt(bar_style_labels.len);
     const gap: f32 = 8;
     const tw = @floor((r.w - gap * (n - 1)) / n);
-    const sel: usize = if (cfg.bar.style) |s| 1 + @intFromEnum(s) else 0;
+    // With no style key the tile of the style from the appearance shape is on.
+    const sel: usize = @backingInt(cfg.barStyle());
     for (bar_style_labels, 0..) |label, i| {
         const fi: f32 = @floatFromInt(i);
         const tile: Rect = .{ .x = r.x + fi * (tw + gap), .y = r.y + 36, .w = tw, .h = 66 };
@@ -845,11 +882,7 @@ fn barShapeSection(a: *App, f: *Form) void {
             edge,
         );
         _ = ui.button(id_bar_style + @as(u32, @intCast(i)), tile, theme.r_s);
-        // The "follow appearance" tile previews the style that the appearance shape gives.
-        const style: config.BarStyle = if (i == 0) cfg.barStyle() else @enumFromInt(@as(
-            u8,
-            @intCast(i - 1),
-        ));
+        const style: config.BarStyle = @fromBackingInt(@intCast(@as(u8, @intCast(i))));
         const col = if (on) theme.accent else theme.alpha(theme.text_secondary, 0.7);
         const pv: Rect = .{ .x = tile.x + 8, .y = tile.y + 12, .w = tile.w - 16, .h = 16 };
         const ins = bar_shape.endDepth(style, pv.h);
@@ -880,12 +913,8 @@ fn clickBarShape(a: *App, id: u32) bool {
         return true;
     }
     if (id < id_bar_style or id >= id_bar_style + bar_style_keys.len) return false;
-    const i = id - id_bar_style;
-    // The first tile removes the key: the style then follows the appearance shape.
-    if (i == 0) m.set("bar", "style", null) else {
-        const s: config.BarStyle = @enumFromInt(@as(u8, @intCast(i - 1)));
-        m.setChoice("bar", "style", @tagName(s));
-    }
+    const s: config.BarStyle = @fromBackingInt(@intCast(@as(u8, @intCast(id - id_bar_style))));
+    m.setChoice("bar", "style", @tagName(s));
     return true;
 }
 
@@ -903,7 +932,7 @@ pub fn reorderApplet(a: *App, from: usize, to: usize) void {
 /// The hide button of an applet row. It moves a shown applet to the off zone.
 /// It moves a hidden applet back to its last zone, or to its default zone.
 fn toggleApplet(a: *App, ap: config.BarApplet) void {
-    const last = &a.applet_last_zone[@intFromEnum(ap)];
+    const last = &a.applet_last_zone[@backingInt(ap)];
     const beside = a.model.cfg.barBeside();
     const zone = a.model.cfg.bar.zoneOf(ap, beside);
     if (zone != .off) {
@@ -925,14 +954,14 @@ pub fn clickApplet(a: *App, id: u32) bool {
     } else if (id >= id_applet_down and id < id_applet_down + rows) {
         reorderApplet(a, id - id_applet_down, id - id_applet_down + 1);
     } else if (id >= id_applet_gear and id < id_applet_gear + config.default_applet_order.len) {
-        const ap: config.BarApplet = @enumFromInt(@as(u8, @intCast(id - id_applet_gear)));
+        const ap: config.BarApplet = @fromBackingInt(@intCast(@as(u8, @intCast(id - id_applet_gear))));
         // The input method applet has a full settings page: the gear opens it.
         if (ap == .ime) {
             a.applet_open = null;
             a.showPage(.ime);
         } else a.applet_open = if (a.applet_open == ap) null else ap;
     } else if (id >= id_applet_hide and id < id_applet_hide + config.default_applet_order.len) {
-        toggleApplet(a, @enumFromInt(@as(u8, @intCast(id - id_applet_hide))));
+        toggleApplet(a, @fromBackingInt(@intCast(@as(u8, @intCast(id - id_applet_hide)))));
     } else return false;
     return true;
 }
@@ -940,7 +969,7 @@ pub fn clickApplet(a: *App, id: u32) bool {
 const applet_hdr_h: f32 = 40;
 const applet_row_h: f32 = 48;
 const clock_panel_h: f32 = 4 * widgets.row_h;
-const resources_panel_h: f32 = 3 * widgets.row_h;
+const resources_panel_h: f32 = 4 * widgets.row_h;
 
 /// Height of the settings panel of an applet. Zero: the applet has no panel.
 fn appletPanelH(ap: config.BarApplet) f32 {
@@ -1092,7 +1121,7 @@ fn appletRow(a: *App, f: *Form, ap: config.BarApplet, i: usize, n: usize) void {
         const open = a.applet_open == ap;
         const g_fill = if (open) theme.alpha(theme.accent, 0.22) else theme.card_hover;
         ui.boxEdge(0, gr_r, theme.r_s, g_fill, theme.outline);
-        const gid = id_applet_gear + @as(u32, @intFromEnum(ap));
+        const gid = id_applet_gear + @as(u32, @backingInt(ap));
         _ = ui.button(gid, gr_r, theme.r_s);
         const g_col = if (open) theme.accent else theme.text_primary;
         ui.icon(ui_mod.centered(gr_r, 14, 14), .settings, g_col);
@@ -1100,7 +1129,7 @@ fn appletRow(a: *App, f: *Form, ap: config.BarApplet, i: usize, n: usize) void {
     // The hide button. On a row of the off zone it is the show button.
     const hd_r: Rect = .{ .x = r.x + r.w - 98, .y = bt_y, .w = 28, .h = 28 };
     ui.boxEdge(0, hd_r, theme.r_s, theme.card_hover, theme.outline);
-    _ = ui.button(id_applet_hide + @as(u32, @intFromEnum(ap)), hd_r, theme.r_s);
+    _ = ui.button(id_applet_hide + @as(u32, @backingInt(ap)), hd_r, theme.r_s);
     ui.icon(ui_mod.centered(hd_r, 14, 14), if (on) .close else .plus, theme.text_primary);
     const ix = @as(u32, @intCast(i));
     const up_r: Rect = .{ .x = r.x + r.w - 64, .y = bt_y, .w = 28, .h = 28 };
@@ -1128,7 +1157,12 @@ fn clockPanel(a: *App, f: *Form) void {
     f.toggleRow(cid(.clock_24h), i18n.t("settings.bar.clock_24h"), "", b.clock_24h);
     var cbuf: [64]u8 = undefined;
     const sm: clock.Local = .{
-        .month = 12, .day = 2, .weekday = 3, .hour = 14, .minute = 20, .second = 5,
+        .month = 12,
+        .day = 2,
+        .weekday = 3,
+        .hour = 14,
+        .minute = 20,
+        .second = 5,
     };
     const pv = clock.formatOptions(&cbuf, sm, b.clock_date, b.clock_24h, b.clock_seconds);
     widgets.valueText(ui, f.row(i18n.t("settings.bar.preview"), ""), pv);
@@ -1145,6 +1179,7 @@ fn resourcesPanel(a: *App, f: *Form) void {
     f.toggleRow(cid(.sysmon_usage_bars), i18n.t("system.res.usage_bars"), "", rc.usage_bars);
     f.toggleRow(cid(.res_show_gpu), i18n.t("system.res.show_gpu"), "", rc.show_gpu);
     f.toggleRow(cid(.res_show_vram), i18n.t("system.res.show_vram"), "", rc.show_vram);
+    f.toggleRow(cid(.res_absolute), i18n.t("system.res.absolute"), "", rc.absolute_values);
 }
 
 pub fn dock(a: *App, f: *Form) void {
@@ -1170,7 +1205,7 @@ pub fn dock(a: *App, f: *Form) void {
         i18n.t("settings.common.position"),
         "",
         &pos_l,
-        @intFromEnum(cfg.dock.position),
+        @backingInt(cfg.dock.position),
     );
     const st_l = model_mod.texts(&.{
         "settings.dock.style_glass",
@@ -1183,7 +1218,7 @@ pub fn dock(a: *App, f: *Form) void {
         i18n.t("settings.common.style"),
         "",
         &st_l,
-        @intFromEnum(cfg.dock.style),
+        @backingInt(cfg.dock.style),
     );
     const ah_l = model_mod.texts(&.{
         "settings.dock.autohide_overlap",
@@ -1205,6 +1240,12 @@ pub fn dock(a: *App, f: *Form) void {
         i18n.t("settings.dock.previews"),
         i18n.t("settings.dock.previews_sub"),
         cfg.dock.previews,
+    );
+    f.toggleRow(
+        cid(.dock_collapse_apps),
+        i18n.t("settings.dock.collapse_apps"),
+        i18n.t("settings.dock.collapse_apps_sub"),
+        cfg.dock.collapse_apps,
     );
     const span: f32 = @floatFromInt(config.dock_icon_max - config.dock_icon_min);
     const cur_v = @as(f32, @floatFromInt(cfg.dock.icon_size - config.dock_icon_min)) / span;
@@ -1350,7 +1391,10 @@ pub fn desktop(a: *App, f: *Form) void {
             272,
         );
         color_picker.drawQuickBgRow(
-            ui, sr, color_picker.id_desk_quick, color_picker.id_desk_toggle,
+            ui,
+            sr,
+            color_picker.id_desk_quick,
+            color_picker.id_desk_toggle,
             a.color_picker.desktop_hex,
             a.color_picker.desktop_is_solid and !cfg.dynamic_wallpaper,
             open_d,
@@ -1364,7 +1408,10 @@ pub fn desktop(a: *App, f: *Form) void {
                 const shown = a.color_picker.activeHex(cur_hex);
                 const stored = config.formatHexColor(&hbuf, shown);
                 const fr: Rect = .{
-                    .x = pr.x, .y = slot.y, .w = (slot.x + slot.w) - pr.x, .h = slot.h,
+                    .x = pr.x,
+                    .y = slot.y,
+                    .w = (slot.x + slot.w) - pr.x,
+                    .h = slot.h,
                 };
                 pages_sys.fieldRow(a, ui, .desktop_solid_hex, fr, slot.w, stored, "#RRGGBB");
             }
@@ -1439,20 +1486,27 @@ pub fn desktop(a: *App, f: *Form) void {
                         if (wallpaper_mod.readCachedThumb(a.gpa, p.slice(), 256)) |img| {
                             defer img.deinit(a.gpa);
                             ui.canvas.atlas.picture(vk, .{
-                                .format = .rgba8, .width = img.width,
-                                .height = img.height, .bytes = img.pixels,
+                                .format = .rgba8,
+                                .width = img.width,
+                                .height = img.height,
+                                .bytes = img.pixels,
                             }) catch {};
                         }
                     }
                     ui.box(0, cr, theme.r_s, if (hov) theme.card_hover else theme.card);
                     if (vk.len > 0 and ui.canvas.pictureUse(vk) != null) ui.scene.item(0, .{
                         .picture = .{
-                            .key = vk, .rect = cr, .fit = .cover,
-                            .radii = @splat(theme.r_s), .alpha = 1,
+                            .key = vk,
+                            .rect = cr,
+                            .fit = .cover,
+                            .radii = @splat(theme.r_s),
+                            .alpha = 1,
                         },
                     });
                     const pr = ui_mod.centered(
-                        .{ .x = cr.x, .y = cr.y - 6, .w = cr.w, .h = cr.h }, 24, 24,
+                        .{ .x = cr.x, .y = cr.y - 6, .w = cr.w, .h = cr.h },
+                        24,
+                        24,
                     );
                     ui.boxEdge(0, pr, 12, theme.rgb(0x0A0C10, 0.56), theme.rgb(0xFFFFFF, 0.28));
                     const ir: Rect = .{ .x = pr.x + 7.5, .y = pr.y + 6.5, .w = 11, .h = 11 };
@@ -1470,14 +1524,18 @@ pub fn desktop(a: *App, f: *Form) void {
                     const cap: Rect = .{ .x = cr.x, .y = cr.y + cr.h - 22, .w = cr.w, .h = 22 };
                     ui.box(0, cap, theme.r_s, theme.rgb(0x0A0C10, 0.66));
                     const cl: Rect = .{
-                        .x = cr.x + 6, .y = cr.y + cr.h - 21, .w = cr.w - 12, .h = 18,
+                        .x = cr.x + 6,
+                        .y = cr.y + cr.h - 21,
+                        .w = cr.w - 12,
+                        .h = 18,
                     };
                     const bn = model_mod.fileBaseName(p.slice());
                     ui.fitted(cl, bn, theme.caption, theme.rgb(0xF8FAFC, 0.96), .medium, .center);
                     const hov_edge = theme.alpha(theme.text_primary, 0.28);
                     const ec = if (active) theme.accent else if (hov) hov_edge else theme.outline;
                     ui.scene.item(0, .{ .box = .{
-                        .rect = cr, .radii = @splat(theme.r_s),
+                        .rect = cr,
+                        .radii = @splat(theme.r_s),
                         .fill = .{ .color = if (hov) theme.hover else theme.clear },
                         .edge = .{ .color = ec, .width = if (active) 2 else 1 },
                     } });
@@ -1545,7 +1603,10 @@ pub fn desktop(a: *App, f: *Form) void {
             const active = std.mem.eql(u8, cur_set, nm);
             const r = f.rowR(nm, "", 126);
             const del_r: Rect = .{
-                .x = r.x + r.w - 28, .y = r.y + (r.h - 28) / 2, .w = 28, .h = 28,
+                .x = r.x + r.w - 28,
+                .y = r.y + (r.h - 28) / 2,
+                .w = 28,
+                .h = 28,
             };
             const dr = theme.controlRadius(28);
             ui.boxEdge(0, del_r, dr, theme.card_hover, theme.outline);

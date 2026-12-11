@@ -118,7 +118,7 @@ pub const State = struct {
         s.loaded = true;
     }
 
-    fn isUser(s: *const State, b: *const hb.Bind) bool {
+    pub fn isUser(s: *const State, b: *const hb.Bind) bool {
         return s.user_file != null and b.file == s.user_file.?;
     }
 
@@ -583,7 +583,7 @@ pub fn click(a: *App, id: u32) bool {
 
 /// Remove or unbind shortcut `i` cleanly: user-only binds vanish from binds.lua,
 /// while base binds gain an unbind override.
-fn removeBindEntries(s: *const State, ta: Allocator, i: usize) !?[]const hb.Entry {
+pub fn removeBindEntries(s: *const State, ta: Allocator, i: usize) !?[]const hb.Entry {
     if (i >= s.set.binds.items.len) return null;
     const b = &s.set.binds.items[i];
     return if (s.isUser(b) and !s.hasBase(b.combo))
@@ -602,13 +602,16 @@ fn deleteAllEntries(s: *const State, ta: Allocator) ![]const hb.Entry {
 }
 
 /// Toggle commented-out disabled state of shortcut `i` without deleting it.
-fn toggleDisableEntries(s: *const State, ta: Allocator, i: usize) !?[]const hb.Entry {
+pub fn toggleDisableEntries(s: *const State, ta: Allocator, i: usize) !?[]const hb.Entry {
     if (i >= s.set.binds.items.len) return null;
     const b = &s.set.binds.items[i];
     if (b.active) {
         return if (s.isUser(b))
             try hb.setEntry(ta, s.entries, .{
-                .combo = b.combo, .action = b.action, .opts = b.opts, .disabled = true,
+                .combo = b.combo,
+                .action = b.action,
+                .opts = b.opts,
+                .disabled = true,
             })
         else
             try hb.setEntry(ta, s.entries, .{ .combo = b.combo, .disabled = true });
@@ -616,7 +619,10 @@ fn toggleDisableEntries(s: *const State, ta: Allocator, i: usize) !?[]const hb.E
     if (s.entryOf(b.combo)) |e| {
         if (e.action != null) {
             return try hb.setEntry(ta, s.entries, .{
-                .combo = e.combo, .action = e.action, .opts = e.opts, .disabled = false,
+                .combo = e.combo,
+                .action = e.action,
+                .opts = e.opts,
+                .disabled = false,
             });
         }
     }
@@ -685,31 +691,49 @@ fn submit(a: *App, ta: Allocator) !void {
 /// Write the user shortcut file, apply the change live, then read all again.
 fn save(a: *App, next: []const hb.Entry) bool {
     const s = &a.keys;
-    var tmp: std.heap.ArenaAllocator = .init(a.gpa);
+    const live = write(s, a.gpa, a.config_home.slice(), a.comp_sock.slice(), next) orelse {
+        s.status = i18n.t("shortcuts.write_failed");
+        return false;
+    };
+    s.status = if (live) i18n.t("shortcuts.applied") else i18n.t("shortcuts.no_socket");
+    return true;
+}
+
+/// Write next to the user shortcut file, apply it live and read all again
+/// (also for calicoctl). Null when the write failed, else true when applied.
+pub fn write(
+    s: *State,
+    gpa: Allocator,
+    home: []const u8,
+    sock: []const u8,
+    next: []const hb.Entry,
+) ?bool {
+    var tmp: std.heap.ArenaAllocator = .init(gpa);
     defer tmp.deinit();
     const ta = tmp.allocator();
     var aw: std.Io.Writer.Allocating = .init(ta);
-    hb.renderUser(&aw.writer, next) catch return false;
+    hb.renderUser(&aw.writer, next) catch return null;
     const path = s.user_path.slice();
     if (std.fs.path.dirname(path)) |dir| _ = files.makePath(dir);
-    if (!files.writeAtomic(path, aw.written())) {
-        s.status = i18n.t("shortcuts.write_failed");
-        return false;
-    }
-    const live = apply(a, ta, next);
-    s.status = if (live) i18n.t("shortcuts.applied") else i18n.t("shortcuts.no_socket");
-    s.load(a.gpa, a.config_home.slice());
-    return true;
+    if (!files.writeAtomic(path, aw.written())) return null;
+    const live = apply(s, gpa, home, sock, ta, next);
+    s.load(gpa, home);
+    return live;
 }
 
 /// Change the running Hyprland from the current entries to next. The Lua text
 /// goes to $XDG_RUNTIME_DIR/calico-binds-apply.lua; the eval socket runs it.
-fn apply(a: *App, ta: Allocator, next: []const hb.Entry) bool {
-    const s = &a.keys;
-    const sock = a.comp_sock.slice();
+fn apply(
+    s: *const State,
+    gpa: Allocator,
+    home: []const u8,
+    sock: []const u8,
+    ta: Allocator,
+    next: []const hb.Entry,
+) bool {
     if (sock.len == 0) return false;
     const env: hb.Env = .{
-        .config_home = a.config_home.slice(),
+        .config_home = home,
         .home = proc.env("HOME", ""),
         .skip = s.user_path.slice(),
     };
@@ -723,7 +747,7 @@ fn apply(a: *App, ta: Allocator, next: []const hb.Entry) bool {
     if (!files.writeAtomic(script, aw.written())) return false;
     var ebuf: [std.fs.max_path_bytes + 16]u8 = undefined;
     const lua = std.fmt.bufPrint(&ebuf, "dofile(\"{s}\")", .{script}) catch return false;
-    return hypr_mod.evalSocket(a.gpa, sock, lua);
+    return hypr_mod.evalSocket(gpa, sock, lua);
 }
 
 test "shortcut ids stay inside their range" {

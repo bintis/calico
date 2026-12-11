@@ -193,7 +193,7 @@ fn drawPluginWidget(
     const ic = std.meta.stringToEnum(ui_mod.Icon, ic_nm) orelse .sparkle;
     ui.icon(.{ .x = r.x + pad_x, .y = r.y + 14, .w = 15, .h = 15 }, ic, acc);
     const hr: Rect = .{ .x = r.x + pad_x + 22, .y = r.y + 12, .w = r.w - 2 * pad_x - 22, .h = 20 };
-    ui.fitted(hr, p.name.slice(), theme.body, theme.text_secondary, .medium, .start);
+    ui.fitted(hr, p.title(), theme.body, theme.text_secondary, .medium, .start);
     const main_t = if (p.text.len > 0) p.text.slice() else "…";
     const mr: Rect = .{ .x = r.x + pad_x, .y = r.y + 38, .w = r.w - 2 * pad_x, .h = 26 };
     ui.fitted(mr, main_t, theme.title2, theme.text_primary, .bold, .start);

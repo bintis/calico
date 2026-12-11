@@ -440,7 +440,7 @@ pub const Store = struct {
         s.rule_n = rn_out;
     }
 
-    fn serialize(s: *const Store, out: *std.ArrayList(u8)) !void {
+    pub fn serialize(s: *const Store, out: *std.ArrayList(u8)) !void {
         const gpa = s.gpa;
         var line: [512]u8 = undefined;
         try appendFmt(gpa, out, &line, "version = 1\nnext_folder = {d}\n", .{

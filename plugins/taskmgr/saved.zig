@@ -37,6 +37,22 @@ pub fn save(a: *const App) void {
     _ = files.writeAtomic(path, w.buffered());
 }
 
+/// Set one key ("set KEY VALUE" of calico-taskmgr). Returns the new line of
+/// the key in out, or null when the key or the value is not valid.
+pub fn setKey(a: *App, key: []const u8, value: []const u8, out: []u8) ?[]const u8 {
+    var in: [256]u8 = undefined;
+    parse(a, std.fmt.bufPrint(&in, "{s} = {s}", .{ key, value }) catch return null);
+    var w: std.Io.Writer = .fixed(out);
+    print(a, &w) catch return null;
+    var lines = std.mem.splitScalar(u8, w.buffered(), '\n');
+    while (lines.next()) |l| {
+        const own = std.mem.startsWith(u8, l, key) and std.mem.startsWith(u8, l[key.len..], " =");
+        if (!own) continue;
+        return if (std.mem.indexOf(u8, l, std.mem.trim(u8, value, "\"")) != null) l else null;
+    }
+    return null;
+}
+
 /// Read the lines `key = value`. A wrong line keeps the default.
 pub fn parse(a: *App, text: []const u8) void {
     var lines = std.mem.splitScalar(u8, text, '\n');
@@ -115,6 +131,18 @@ pub fn print(a: *const App, w: *std.Io.Writer) std.Io.Writer.Error!void {
         }
         if (any) try w.writeAll("\"\n");
     }
+}
+
+test "setKey changes one key and refuses a bad key or value" {
+    const a = try std.testing.allocator.create(App);
+    defer std.testing.allocator.destroy(a);
+    a.* = .{};
+    var out: [4096]u8 = undefined;
+    const line = setKey(a, "update_speed", "low", &out) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqualStrings("update_speed = \"low\"", line);
+    try std.testing.expectEqual(app_mod.UpdateSpeed.low, a.update_speed);
+    try std.testing.expect(setKey(a, "update_speed", "warp", &out) == null);
+    try std.testing.expect(setKey(a, "no_such_key", "1", &out) == null);
 }
 
 test "the saved state reads back, and wrong lines keep the default" {

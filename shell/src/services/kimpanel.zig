@@ -12,13 +12,14 @@
 const std = @import("std");
 const linux = std.os.linux;
 const config = @import("../core/config.zig");
+const utf8Cut = config.extra_cfg.utf8Cut;
 const dbus = @import("../core/dbus.zig");
 const files = @import("../core/files.zig");
 const iniedit = @import("iniedit.zig");
 
 pub const slim_disabled_addons = [_][]const u8{
-    "xcb",      "xim",       "classicui", "virtualkeyboard", "quickphrase",
-    "spell",    "unicode",   "clipboard", "waylandegl",
+    "xcb",   "xim",     "classicui", "virtualkeyboard", "quickphrase",
+    "spell", "unicode", "clipboard", "waylandegl",
 };
 pub const slim_disable_csv =
     "xcb,xim,classicui,virtualkeyboard,quickphrase,spell,unicode,clipboard,waylandegl";
@@ -363,7 +364,7 @@ pub const Kimpanel = struct {
         if (has(u8, cur, "wb") != null or has(u8, cur, "wubi") != null) return "五"; // i18n: data
         if (has(u8, cur, "mozc") != null or has(u8, cur, "anthy") != null) return "あ"; // i18n: data
         if (has(u8, cur, "hangul") != null) return "한"; // i18n: data
-        if (lbl.len > 0 and !std.mem.eql(u8, lbl, "abc")) return trimUtf8(lbl, 4);
+        if (lbl.len > 0 and !std.mem.eql(u8, lbl, "abc")) return utf8Cut(lbl, 4);
         return "EN";
     }
 
@@ -528,8 +529,8 @@ pub const Kimpanel = struct {
             const raw_label = if (i < labels.len) (labels[i].str() orelse "") else "";
             const raw_text = texts[i].str() orelse "";
 
-            const label_clean = trimUtf8(raw_label, 16);
-            const text_clean = trimUtf8(raw_text, 256);
+            const label_clean = utf8Cut(raw_label, 16);
+            const text_clean = utf8Cut(raw_text, 256);
 
             if (k.str_buf.items.len + label_clean.len + text_clean.len > max_str_bytes) break;
 
@@ -745,16 +746,9 @@ fn clampI32(v: i64) i32 {
     return @intCast(std.math.clamp(v, std.math.minInt(i32), std.math.maxInt(i32)));
 }
 
-fn trimUtf8(s: []const u8, max_len: usize) []const u8 {
-    if (s.len <= max_len) return s;
-    var n = max_len;
-    while (n > 0 and (s[n] & 0xC0) == 0x80) : (n -= 1) {}
-    return s[0..n];
-}
-
 fn setLineBuffer(gpa: std.mem.Allocator, buf: *std.ArrayList(u8), text: []const u8) void {
     buf.clearRetainingCapacity();
-    const clipped = trimUtf8(text, max_line_bytes);
+    const clipped = utf8Cut(text, max_line_bytes);
     if (clipped.len == 0) return;
     buf.appendSlice(gpa, clipped) catch {};
 }

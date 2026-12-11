@@ -17,6 +17,7 @@ const config = @import("config.zig");
 const log_mod = @import("log.zig");
 const i18n = @import("i18n.zig");
 const files = @import("files.zig");
+const svg_path = @import("svg_path.zig");
 const loop_mod = @import("loop.zig");
 const timer_mod = @import("timer.zig");
 const proc = @import("proc.zig");
@@ -187,7 +188,12 @@ pub const Live = struct {
         theme.applyImeScale(@floatCast(cfg.ime.scale));
         theme.bar_height = theme.effectiveBarHeight(cfg.bar.height, cfg.barFloats());
         _ = fcitx_themes.syncThemes(
-            null, null, cfg.appearance.ime_skin, theme.is_light, theme.accent_hex, false,
+            null,
+            null,
+            cfg.appearance.ime_skin,
+            theme.is_light,
+            theme.accent_hex,
+            false,
         );
         gtk_themes.sync(&cfg.appearance);
         // Hyprland is not connected yet. hyprland.lua holds the cursor of the session.
@@ -224,6 +230,10 @@ pub const Live = struct {
         var text: []const u8 = if (old_text.len == 0) hdr else old_text;
         _ = diffSection(a, &text, "dock", cur.dock, before.dock);
         _ = diffSection(a, &text, "bar", cur.bar, before.bar);
+        // The key "layout" holds these fields. They are not keys of the file.
+        for ([_][]const u8{ "custom_layout", "island_count", "slot_count" }) |k| {
+            text = config.setValue(a, text, "bar", k, null) catch text;
+        }
         if (!cur.bar.layoutEql(&before.bar)) {
             if (!cur.bar.custom_layout) {
                 text = config.setValue(a, text, "bar", "layout", null) catch text;
@@ -248,6 +258,11 @@ pub const Live = struct {
         }
         _ = diffSection(a, &text, "appearance", cur.appearance, before.appearance);
         const hypr_dirty = diffSection(a, &text, "hyprland", cur.hyprland, before.hyprland);
+        // The page "All" of the Desktop Studio changes keys of each section.
+        inline for (.{
+            "notifications", "lock",      "launcher", "tiling",   "sound",
+            "power",         "resources", "ime",      "advanced",
+        }) |sec| _ = diffSection(a, &text, sec, @field(cur, sec), @field(before, sec));
         _ = files.makePath(l.dirText());
         _ = files.writeAtomic(p, text);
         if (hypr_dirty) l.syncHyprLua();
@@ -312,7 +327,12 @@ pub const Live = struct {
         if (appearance_visual_changed) {
             theme.applyAppearance(new.appearance, s.activePalette());
             _ = fcitx_themes.syncThemes(
-                null, null, new.appearance.ime_skin, theme.is_light, theme.accent_hex, false,
+                null,
+                null,
+                new.appearance.ime_skin,
+                theme.is_light,
+                theme.accent_hex,
+                false,
             );
             const border_accent_changed = old.appearance.theme != new.appearance.theme or
                 old.appearance.wallpaper_colors != new.appearance.wallpaper_colors or
@@ -379,8 +399,10 @@ pub const Live = struct {
             // The content of the Dock follows the place of the bar.
             s.invalidateDocks();
         } else if (!std.meta.eql(old.bar, new.bar) or
-            old.resources.usage_bars != new.resources.usage_bars)
+            old.resources.usage_bars != new.resources.usage_bars or
+            old.resources.absolute_values != new.resources.absolute_values)
         {
+            s.sysmon.absolute = new.resources.absolute_values;
             // An applet can be new in the bar: read its values now.
             bar_mod.readValues(s);
             s.invalidateBars();
@@ -415,7 +437,7 @@ pub const Live = struct {
             l.syncDocks(od.icon_size != nd.icon_size or od.position != nd.position or od.margin != nd.margin);
         } else if (od.autohide != nd.autohide or od.magnify != nd.magnify or
             od.style != nd.style or od.radius != nd.radius or od.opacity != nd.opacity or
-            od.show_library != nd.show_library or
+            od.show_library != nd.show_library or od.collapse_apps != nd.collapse_apps or
             !optEql(od.pins, nd.pins))
         {
             s.invalidateDocks();
@@ -489,7 +511,12 @@ pub const Live = struct {
         if (old.ime.scale != new.ime.scale) {
             theme.applyImeScale(@floatCast(new.ime.scale));
             _ = fcitx_themes.syncThemes(
-                null, null, new.appearance.ime_skin, theme.is_light, theme.accent_hex, false,
+                null,
+                null,
+                new.appearance.ime_skin,
+                theme.is_light,
+                theme.accent_hex,
+                false,
             );
             s.ime.scaleChanged();
         }
@@ -573,9 +600,11 @@ pub const Live = struct {
         }) catch {};
         const pins = cfg.pins();
         w.print("config dock.enabled={} dock.autohide={s} dock.magnify={} dock.icon_size={d} dock.pins={d} bar.clock_seconds={} desktop.icons={} desktop.icon_size={s} desktop.sort={s}\n", .{
-            cfg.dock.enabled, @tagName(cfg.dock.hideMode(bar_dock.active(l.shell))),
-            cfg.dock.magnify, cfg.dock.icon_size, pins.n, cfg.bar.clock_seconds, cfg.desktop.icons,
-            if (cfg.desktop.icon_size) |v| @tagName(v) else "menu", if (cfg.desktop.sort) |v| @tagName(v) else "menu",
+            cfg.dock.enabled,                                  @tagName(cfg.dock.hideMode(bar_dock.active(l.shell))),
+            cfg.dock.magnify,                                  cfg.dock.icon_size,
+            pins.n,                                            cfg.bar.clock_seconds,
+            cfg.desktop.icons,                                 if (cfg.desktop.icon_size) |v| @tagName(v) else "menu",
+            if (cfg.desktop.sort) |v| @tagName(v) else "menu",
         }) catch {};
         w.print("config notifications.dnd={} notifications.timeout_ms={d} lock_after_ms={d} screen_off_after_ms={d} reduce_motion={} applied_realtime_ms={d} apply_delay_us={d}\n", .{
             l.shell.notes.dnd,    cfg.notifications.timeout_ms, l.shell.lock.options.lock_after_ms, l.shell.lock.options.screen_off_after_ms,
@@ -642,6 +671,8 @@ fn diffSection(
             }
         } else if (ti == .@"enum") {
             if (cv != pv) lit = std.fmt.bufPrint(&b, "\"{s}\"", .{@tagName(cv)}) catch null;
+        } else if (ftype == u24) {
+            if (cv != pv) lit = std.fmt.bufPrint(&b, "\"#{x:0>6}\"", .{cv}) catch null;
         } else if (ti == .int and ftype != u24) {
             if (cv != pv) lit = std.fmt.bufPrint(&b, "{d}", .{cv}) catch null;
         } else if (ftype == f64) {
@@ -678,6 +709,7 @@ fn onInotify(context: *anyopaque, _: u32) void {
     const l = liveOf(context);
     var buffer: [4096]u8 align(@alignOf(linux.inotify_event)) = undefined;
     var hit = false;
+    var shape = false;
     while (true) {
         const n = linux.read(l.fd, &buffer, buffer.len);
         if (linux.errno(n) != .SUCCESS or n == 0) break;
@@ -686,12 +718,38 @@ fn onInotify(context: *anyopaque, _: u32) void {
             const ev: *const linux.inotify_event = @ptrCast(@alignCast(&buffer[i]));
             const name = ev.getName() orelse "";
             if (std.mem.eql(u8, name, config.file_name)) hit = true;
+            if (std.mem.eql(u8, name, svg_path.file_name)) shape = true;
             i += @sizeOf(linux.inotify_event) + ev.len;
         }
     }
+    // The new shell.toml gives a reload event of its own.
+    if (shape) importShape(l);
     if (!hit or l.debounce.armed) return;
     l.event_ns = loop_mod.nowNs();
     l.debounce.after(debounce_ms);
+}
+
+/// Reads the bar shape file (bar-shape.svg) after a change, for example
+/// from an SVG editor. The path of the file becomes [bar] custom_shape, and
+/// the bar uses the custom style. A file without a valid path changes nothing.
+fn importShape(l: *Live) void {
+    if (l.dir_len == 0) return;
+    var tmp: std.heap.ArenaAllocator = .init(l.shell.gpa);
+    defer tmp.deinit();
+    var path_buf: [600]u8 = undefined;
+    const dir = l.dirText();
+    const p = std.fmt.bufPrintSentinel(&path_buf, "{s}/{s}", .{ dir, svg_path.file_name }, 0) catch
+        return;
+    const doc = files.read(tmp.allocator(), p, 64 << 10) orelse return;
+    const prof = svg_path.parseDocument(doc) orelse return;
+    var text_buf: [svg_path.max_text]u8 = undefined;
+    const text = svg_path.formatProfile(&text_buf, &prof);
+    const b = &l.current.bar;
+    if (b.style == .custom and std.mem.eql(u8, text, b.custom_shape.slice())) return;
+    var lit_buf: [svg_path.max_text + 2]u8 = undefined;
+    const lit = std.fmt.bufPrint(&lit_buf, "\"{s}\"", .{text}) catch return;
+    if (!l.save("bar", "custom_shape", lit)) return;
+    _ = l.save("bar", "style", "\"custom\"");
 }
 
 fn onDebounce(context: *anyopaque) void {

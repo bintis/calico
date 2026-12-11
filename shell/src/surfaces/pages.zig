@@ -23,6 +23,7 @@ const net_mod = @import("../services/net.zig");
 const notes_mod = @import("../services/notes.zig");
 const center_view = @import("../center/view.zig");
 const noteicon = @import("noteicon.zig");
+const notices = @import("notices.zig");
 const live_config = @import("../core/live_config.zig");
 const Shell = @import("../shell.zig").Shell;
 const Popup = popup_mod.Popup;
@@ -1759,8 +1760,7 @@ pub fn click(p: *Popup, id: u32, right: bool) void {
             } else if (id >= 0x4200 and id < 0x4300) {
                 const i = id - 0x4200;
                 if (i < sh.notes.items.items.len) {
-                    const note = sh.notes.items.items[i];
-                    sh.notes.invoke(note.id, "default");
+                    notices.open(sh, sh.notes.items.items[i].id);
                     p.close();
                 }
             } else if (id >= 0x9100 and id < 0x9120) {

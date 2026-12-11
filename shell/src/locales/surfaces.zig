@@ -149,7 +149,41 @@ pub const @"edit.add_hint" = Text{
     .en = "Click to add to the desktop",
     .zh = "点击添加到桌面",
 };
+pub const @"edit.add_bar_island" = Text{ .en = "Bar island", .zh = "顶栏岛" };
+pub const @"edit.add_bar_island_sub" = Text{ .en = "A new capsule in the bar", .zh = "在顶栏中新增一个胶囊" };
+pub const @"edit.add_float" = Text{ .en = "Floating island", .zh = "浮动岛" };
+pub const @"edit.add_float_sub" = Text{
+    .en = "A capsule at any place of the desktop",
+    .zh = "可放在桌面任意位置的胶囊",
+};
+pub const @"edit.align" = Text{ .en = "Align", .zh = "对齐" };
+pub const @"edit.applets" = Text{ .en = "Applets of this island", .zh = "此岛中的组件" };
 pub const @"edit.auto_align" = Text{ .en = "Auto align", .zh = "自动对齐" };
+pub const @"edit.distribute" = Text{ .en = "Distribute", .zh = "均分" };
+pub const @"edit.floating" = Text{ .en = "Floating", .zh = "浮动" };
+pub const @"edit.grid_step" = Text{ .en = "Grid step", .zh = "网格间距" };
+pub const @"edit.hint_select" = Text{
+    .en = "Click an item to edit it. Drag on the desktop to select several items.",
+    .zh = "点按项目进行编辑。在桌面上拖动可框选多个项目。",
+};
+pub const @"edit.horizontal" = Text{ .en = "Horizontal", .zh = "横向" };
+pub const @"edit.icon_size" = Text{ .en = "Icon size", .zh = "图标大小" };
+pub const @"edit.island_n" = Text{ .en = "Island {d}", .zh = "岛 {d}" };
+pub const @"edit.margin" = Text{ .en = "Margin", .zh = "边距" };
+pub const @"edit.middle" = Text{ .en = "Middle", .zh = "居中" };
+pub const @"edit.on" = Text{ .en = "On", .zh = "开" };
+pub const @"edit.position" = Text{ .en = "Position", .zh = "位置" };
+pub const @"edit.radius" = Text{ .en = "Corner radius", .zh = "圆角" };
+pub const @"edit.redo" = Text{ .en = "Redo", .zh = "重做" };
+pub const @"edit.selected_n" = Text{ .en = "{d} items selected", .zh = "已选 {d} 项" };
+pub const @"edit.snap_grid" = Text{ .en = "Snap to grid", .zh = "吸附网格" };
+pub const @"edit.style" = Text{ .en = "Style", .zh = "样式" };
+pub const @"edit.tab_add" = Text{ .en = "+ Add", .zh = "+ 添加" };
+pub const @"edit.tab_all" = Text{ .en = "All", .zh = "全部" };
+pub const @"edit.tab_desktop" = Text{ .en = "Desktop", .zh = "桌面" };
+pub const @"edit.tab_dock" = Text{ .en = "Dock", .zh = "程序坞" };
+pub const @"edit.vertical" = Text{ .en = "Vertical", .zh = "纵向" };
+pub const @"edit.width" = Text{ .en = "Width", .zh = "宽度" };
 pub const @"edit.bottom" = Text{ .en = "Bottom", .zh = "底部" };
 pub const @"edit.dock_full" = Text{ .en = "Full Width", .zh = "通栏" };
 pub const @"edit.dock_glass" = Text{ .en = "Glass", .zh = "玻璃" };
@@ -736,3 +770,196 @@ pub const @"ws.tip_app" = Text{
     .en = "{s} · Workspace ",
     .zh = "{s} · 工作区 ",
 };
+
+// ---- key: names of the keys of shell.toml (Desktop Studio, page "All") -----------
+
+pub const @"key.advanced.guide_on_start" = Text{ .en = "Show the guide at start", .zh = "启动时显示指南" };
+pub const @"key.advanced.log_enabled" = Text{ .en = "Write a log", .zh = "写入日志" };
+pub const @"key.advanced.log_level" = Text{ .en = "Log level", .zh = "日志级别" };
+pub const @"key.advanced.log_trace" = Text{ .en = "Trace log", .zh = "跟踪日志" };
+pub const @"key.appearance.custom_accent" = Text{ .en = "Custom accent", .zh = "自定义强调色" };
+pub const @"key.appearance.custom_bg" = Text{ .en = "Custom background", .zh = "自定义背景色" };
+pub const @"key.appearance.custom_card" = Text{ .en = "Custom card color", .zh = "自定义卡片色" };
+pub const @"key.appearance.custom_text" = Text{ .en = "Custom text color", .zh = "自定义文字色" };
+pub const @"key.appearance.ime_skin" = Text{ .en = "Input method shape", .zh = "输入法外形" };
+pub const @"key.bar.capsule_clock" = Text{ .en = "Capsule: clock", .zh = "主胶囊：时钟" };
+pub const @"key.bar.capsule_music" = Text{ .en = "Capsule: music", .zh = "主胶囊：音乐" };
+pub const @"key.bar.capsule_weather" = Text{ .en = "Capsule: weather", .zh = "主胶囊：天气" };
+pub const @"key.bar.capsule_window" = Text{ .en = "Capsule: window title", .zh = "主胶囊：窗口标题" };
+pub const @"key.bar.custom_shape" = Text{
+    .en = "Custom outline (SVG path)",
+    .zh = "自定义轮廓（SVG 路径）",
+};
+pub const @"key.bar.item_order" = Text{ .en = "Applet order", .zh = "组件顺序" };
+pub const @"key.bar.show_desktop" = Text{ .en = "Show Desktop strip", .zh = "显示桌面条" };
+pub const @"key.desktop.dynamic_wallpaper" = Text{ .en = "Live wallpaper", .zh = "动态壁纸" };
+pub const @"key.desktop.icon_set" = Text{ .en = "Icon set", .zh = "图标集" };
+pub const @"key.desktop.terminal" = Text{ .en = "Terminal", .zh = "终端" };
+pub const @"key.hyprland.anim_speed" = Text{ .en = "Animation speed", .zh = "动画速度" };
+pub const @"key.hyprland.animations" = Text{ .en = "Window animations", .zh = "窗口动画" };
+pub const @"key.hyprland.blur_variant" = Text{ .en = "Blur variant", .zh = "模糊类型" };
+pub const @"key.hyprland.border_preset" = Text{ .en = "Border color", .zh = "边框配色" };
+pub const @"key.hyprland.border_size" = Text{ .en = "Border width", .zh = "边框宽度" };
+pub const @"key.hyprland.cursor_follows_focus" = Text{
+    .en = "Cursor follows focus",
+    .zh = "光标跟随焦点",
+};
+pub const @"key.hyprland.follow_mouse" = Text{ .en = "Focus follows mouse", .zh = "焦点跟随鼠标" };
+pub const @"key.hyprland.gaps_in" = Text{ .en = "Inner gaps", .zh = "窗口间距" };
+pub const @"key.hyprland.gaps_out" = Text{ .en = "Outer gaps", .zh = "屏幕边距" };
+pub const @"key.hyprland.genie_target" = Text{ .en = "Minimize target", .zh = "最小化目标" };
+pub const @"key.hyprland.hymission_enabled" = Text{
+    .en = "Hymission overview",
+    .zh = "Hymission 总览",
+};
+pub const @"key.hyprland.inactive_opacity" = Text{
+    .en = "Inactive window opacity",
+    .zh = "非活动窗口不透明度",
+};
+pub const @"key.hyprland.kb_repeat_delay" = Text{ .en = "Key repeat delay", .zh = "按键重复延迟" };
+pub const @"key.hyprland.kb_repeat_rate" = Text{ .en = "Key repeat rate", .zh = "按键重复速率" };
+pub const @"key.hyprland.monitor_scale" = Text{ .en = "Monitor scale", .zh = "显示器缩放" };
+pub const @"key.hyprland.monitor_vrr" = Text{ .en = "Variable refresh rate", .zh = "可变刷新率" };
+pub const @"key.hyprland.monitors" = Text{ .en = "Monitors", .zh = "显示器" };
+pub const @"key.hyprland.mouse_natural_scroll" = Text{
+    .en = "Natural scroll (mouse)",
+    .zh = "自然滚动（鼠标）",
+};
+pub const @"key.hyprland.preserve_split" = Text{ .en = "Keep split direction", .zh = "保持分割方向" };
+pub const @"key.hyprland.rounding" = Text{ .en = "Window rounding", .zh = "窗口圆角" };
+pub const @"key.hyprland.scroll_column_width" = Text{ .en = "Scroll column width", .zh = "滚动列宽" };
+pub const @"key.hyprland.scroll_follow_focus" = Text{
+    .en = "Scroll follows focus",
+    .zh = "滚动跟随焦点",
+};
+pub const @"key.hyprland.scroll_single_full" = Text{
+    .en = "Single window fills the screen",
+    .zh = "单窗口铺满屏幕",
+};
+pub const @"key.hyprland.sensitivity" = Text{ .en = "Pointer sensitivity", .zh = "指针灵敏度" };
+pub const @"key.hyprland.shadow" = Text{ .en = "Window shadow", .zh = "窗口阴影" };
+pub const @"key.hyprland.shadow_range" = Text{ .en = "Shadow range", .zh = "阴影范围" };
+pub const @"key.hyprland.snap" = Text{ .en = "Window snap", .zh = "窗口吸附" };
+pub const @"key.hyprland.tile_layout" = Text{ .en = "Tile layout", .zh = "平铺布局" };
+pub const @"key.hyprland.touchpad_natural_scroll" = Text{
+    .en = "Natural scroll (touchpad)",
+    .zh = "自然滚动（触控板）",
+};
+pub const @"key.ime.osd_enabled" = Text{ .en = "Input method OSD", .zh = "输入法 OSD" };
+pub const @"key.ime.overlay" = Text{ .en = "Candidate overlay", .zh = "候选窗覆盖层" };
+pub const @"key.ime.scale" = Text{ .en = "Input method scale", .zh = "输入法缩放" };
+pub const @"key.launcher.categories" = Text{ .en = "Categories", .zh = "分类" };
+pub const @"key.launcher.show_frequent" = Text{ .en = "Show frequent apps", .zh = "显示常用应用" };
+pub const @"key.launcher.view" = Text{ .en = "Launcher view", .zh = "启动器视图" };
+pub const @"key.lock.lock_after_min" = Text{ .en = "Lock after (minutes)", .zh = "自动锁定（分钟）" };
+pub const @"key.lock.screen_off_after_min" = Text{
+    .en = "Screen off after (minutes)",
+    .zh = "自动熄屏（分钟）",
+};
+pub const @"key.lock.sharp_wallpaper" = Text{ .en = "Sharp wallpaper", .zh = "清晰壁纸" };
+pub const @"key.notifications.dnd" = Text{ .en = "Do not disturb", .zh = "勿扰模式" };
+pub const @"key.notifications.timeout_ms" = Text{ .en = "Timeout (ms)", .zh = "显示时长（毫秒）" };
+pub const @"key.osd.margin_x" = Text{ .en = "OSD margin X", .zh = "OSD 横向边距" };
+pub const @"key.osd.margin_y" = Text{ .en = "OSD margin Y", .zh = "OSD 纵向边距" };
+pub const @"key.power.hold_ms" = Text{ .en = "Hold time (ms)", .zh = "长按时长（毫秒）" };
+pub const @"key.power.mode" = Text{ .en = "Power confirmation", .zh = "电源确认方式" };
+pub const @"key.profile.github" = Text{ .en = "GitHub", .zh = "GitHub" };
+pub const @"key.resources.absolute_values" = Text{ .en = "Absolute values", .zh = "显示绝对值" };
+pub const @"key.resources.command" = Text{ .en = "Monitor command", .zh = "系统监视器命令" };
+pub const @"key.resources.opener" = Text{ .en = "Open with", .zh = "打开方式" };
+pub const @"key.resources.show_gpu" = Text{ .en = "Show GPU", .zh = "显示 GPU" };
+pub const @"key.resources.show_vram" = Text{ .en = "Show VRAM", .zh = "显示显存" };
+pub const @"key.resources.usage_bars" = Text{ .en = "Usage bars", .zh = "用量条" };
+pub const @"key.sound.osd_enabled" = Text{ .en = "Volume OSD", .zh = "音量 OSD" };
+pub const @"key.switcher.search" = Text{ .en = "Search in the switcher", .zh = "切换器搜索" };
+pub const @"key.switcher.window_snap" = Text{ .en = "Snap to window", .zh = "吸附到窗口" };
+pub const @"key.tiling.mode" = Text{ .en = "Layout mode", .zh = "布局模式" };
+pub const @"key.tiling.workspace_names" = Text{ .en = "Workspace names", .zh = "工作区名称" };
+pub const @"key.tiling.ws_modes" = Text{ .en = "Workspace modes", .zh = "工作区模式" };
+pub const @"key.widgets.items" = Text{ .en = "Widgets", .zh = "小组件" };
+
+// ---- val: names of the values of the keys of shell.toml ---------------------------
+
+pub const @"val.accent" = Text{ .en = "Accent", .zh = "强调色" };
+pub const @"val.acrylic" = Text{ .en = "Acrylic", .zh = "亚克力" };
+pub const @"val.amber" = Text{ .en = "Amber", .zh = "琥珀" };
+pub const @"val.bar" = Text{ .en = "Bar", .zh = "顶栏" };
+pub const @"val.blue" = Text{ .en = "Blue", .zh = "蓝色" };
+pub const @"val.calm" = Text{ .en = "Calm", .zh = "舒缓" };
+pub const @"val.chevron" = Text{ .en = "Chevron", .zh = "箭头" };
+pub const @"val.combo" = Text{ .en = "Combo", .zh = "组合" };
+pub const @"val.command" = Text{ .en = "Command", .zh = "命令" };
+pub const @"val.confirm" = Text{ .en = "Confirm", .zh = "确认" };
+pub const @"val.cover_flow" = Text{ .en = "Cover Flow", .zh = "封面流" };
+pub const @"val.cyan" = Text{ .en = "Cyan", .zh = "青色" };
+pub const @"val.diamond" = Text{ .en = "Diamond", .zh = "菱形" };
+pub const @"val.dock" = Text{ .en = "Dock", .zh = "程序坞" };
+pub const @"val.dwindle" = Text{ .en = "Dwindle", .zh = "螺旋" };
+pub const @"val.emerald" = Text{ .en = "Emerald", .zh = "翠绿" };
+pub const @"val.en" = Text{ .en = "English", .zh = "English" };
+pub const @"val.fast" = Text{ .en = "Fast", .zh = "快速" };
+pub const @"val.flip" = Text{ .en = "Flip", .zh = "翻转" };
+pub const @"val.float" = Text{ .en = "Float", .zh = "浮动" };
+pub const @"val.follow" = Text{ .en = "Follow", .zh = "跟随" };
+pub const @"val.hold" = Text{ .en = "Hold", .zh = "长按" };
+pub const @"val.indigo" = Text{ .en = "Indigo", .zh = "靛蓝" };
+pub const @"val.instant" = Text{ .en = "Instant", .zh = "立即" };
+pub const @"val.keep" = Text{ .en = "Keep", .zh = "保持" };
+pub const @"val.large" = Text{ .en = "Large", .zh = "大" };
+pub const @"val.master" = Text{ .en = "Master", .zh = "主从" };
+pub const @"val.medium" = Text{ .en = "Medium", .zh = "中" };
+pub const @"val.mirror" = Text{ .en = "Mirror", .zh = "镜像" };
+pub const @"val.mtime" = Text{ .en = "Date", .zh = "修改时间" };
+pub const @"val.name" = Text{ .en = "Name", .zh = "名称" };
+pub const @"val.niri" = Text{ .en = "Niri", .zh = "Niri" };
+pub const @"val.normal" = Text{ .en = "Normal", .zh = "标准" };
+pub const @"val.notch" = Text{ .en = "Notch", .zh = "切角" };
+pub const @"val.overlap" = Text{ .en = "When covered", .zh = "被遮挡时" };
+pub const @"val.parallelogram" = Text{ .en = "Parallelogram", .zh = "平行四边形" };
+pub const @"val.purple" = Text{ .en = "Purple", .zh = "紫色" };
+pub const @"val.rose" = Text{ .en = "Rose", .zh = "玫瑰" };
+pub const @"val.rotate" = Text{ .en = "Rotate", .zh = "旋转" };
+pub const @"val.sand" = Text{ .en = "Sand", .zh = "沙色" };
+pub const @"val.scroll" = Text{ .en = "Scroll", .zh = "滚动" };
+pub const @"val.shift" = Text{ .en = "Shift", .zh = "平移" };
+pub const @"val.size" = Text{ .en = "Size", .zh = "大小" };
+pub const @"val.small" = Text{ .en = "Small", .zh = "小" };
+pub const @"val.smart" = Text{ .en = "Smart", .zh = "智能" };
+pub const @"val.standard" = Text{ .en = "Standard", .zh = "标准" };
+pub const @"val.tile" = Text{ .en = "Tile", .zh = "平铺" };
+pub const @"val.umbriel" = Text{ .en = "Umbriel", .zh = "Umbriel" };
+pub const @"val.zh" = Text{ .en = "中文", .zh = "中文" };
+
+pub const @"val.err" = Text{ .en = "Errors", .zh = "错误" };
+pub const @"val.warn" = Text{ .en = "Warnings", .zh = "警告" };
+pub const @"val.info" = Text{ .en = "Info", .zh = "信息" };
+pub const @"val.debug" = Text{ .en = "Debug", .zh = "调试" };
+pub const @"val.top_left" = Text{ .en = "Top Left", .zh = "上左" };
+pub const @"val.top_center" = Text{ .en = "Top Center", .zh = "上中" };
+pub const @"val.top_right" = Text{ .en = "Top Right", .zh = "上右" };
+pub const @"val.center_left" = Text{ .en = "Center Left", .zh = "中左" };
+pub const @"val.center_right" = Text{ .en = "Center Right", .zh = "中右" };
+pub const @"val.bottom_left" = Text{ .en = "Bottom Left", .zh = "下左" };
+pub const @"val.bottom_center" = Text{ .en = "Bottom Center", .zh = "下中" };
+pub const @"val.bottom_right" = Text{ .en = "Bottom Right", .zh = "下右" };
+
+// ---- sec: names of the sections of shell.toml -------------------------------------
+
+pub const @"sec.advanced" = Text{ .en = "Advanced", .zh = "高级" };
+pub const @"sec.appearance" = Text{ .en = "Appearance", .zh = "外观" };
+pub const @"sec.bar" = Text{ .en = "Bar", .zh = "顶栏" };
+pub const @"sec.desktop" = Text{ .en = "Desktop", .zh = "桌面" };
+pub const @"sec.dock" = Text{ .en = "Dock", .zh = "程序坞" };
+pub const @"sec.hyprland" = Text{ .en = "Windows", .zh = "窗口" };
+pub const @"sec.ime" = Text{ .en = "Input method", .zh = "输入法" };
+pub const @"sec.launcher" = Text{ .en = "Launcher", .zh = "启动器" };
+pub const @"sec.lock" = Text{ .en = "Lock", .zh = "锁屏" };
+pub const @"sec.notifications" = Text{ .en = "Notifications", .zh = "通知" };
+pub const @"sec.osd" = Text{ .en = "OSD", .zh = "OSD" };
+pub const @"sec.power" = Text{ .en = "Power", .zh = "电源" };
+pub const @"sec.profile" = Text{ .en = "Profile", .zh = "个人资料" };
+pub const @"sec.resources" = Text{ .en = "Resources", .zh = "系统资源" };
+pub const @"sec.sound" = Text{ .en = "Sound", .zh = "声音" };
+pub const @"sec.switcher" = Text{ .en = "Switcher", .zh = "切换器" };
+pub const @"sec.tiling" = Text{ .en = "Tiling", .zh = "平铺" };
+pub const @"sec.widgets" = Text{ .en = "Widgets", .zh = "小组件" };

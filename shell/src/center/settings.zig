@@ -75,7 +75,7 @@ pub fn parse(text: []const u8) Settings {
     return s;
 }
 
-fn apply(s: *Settings, section: []const u8, key: []const u8, value: []const u8) void {
+pub fn apply(s: *Settings, section: []const u8, key: []const u8, value: []const u8) void {
     const eql = std.mem.eql;
     var buffer: [256]u8 = undefined;
     if (eql(u8, section, "weather")) {

@@ -12,6 +12,7 @@ const ui_mod = @import("../ui/ui.zig");
 const surface_mod = @import("../core/surface.zig");
 const appicons = @import("../services/appicons.zig");
 const tray_mod = @import("../services/tray.zig");
+const tray_fit = @import("../core/tray_fit.zig");
 const Bar = @import("bar.zig").Bar;
 const bar_dock = @import("bar_dock.zig");
 const Shell = @import("../shell.zig").Shell;
@@ -23,7 +24,7 @@ pub const id_base: u32 = 0x300;
 const item_w: f32 = 28;
 const icon_px: f32 = 16;
 
-fn isTray(id: u32) bool {
+pub fn isTray(id: u32) bool {
     return id >= id_base and id < id_base + tray_mod.max_items;
 }
 
@@ -57,8 +58,10 @@ pub fn drawTight(ui: *Ui, b: *Bar, start_x: f32) f32 {
         if (!it.known or it.status == .passive) continue;
         if (count > 0) x += 2;
         const r: Rect = .{
-            .x = x, .y = (ui.height - theme.item_height) / 2,
-            .w = item_w, .h = theme.item_height,
+            .x = x,
+            .y = (ui.height - theme.item_height) / 2,
+            .w = item_w,
+            .h = theme.item_height,
         };
         const rad = theme.controlRadius(r.h);
         if (sh.traymenu.isOpenFor(it)) ui.box(0, r, rad, theme.hover);
@@ -137,64 +140,108 @@ pub fn draw(ui: *Ui, b: *Bar, rx: *f32) void {
     if (any) rx.* -= theme.item_gap + 4;
 }
 
-fn uploadTrayImg(ui: *Ui, gpa: std.mem.Allocator, key: []const u8, img: images.Image) void {
-    if (images.needsTrayRecolor(img, theme.is_light)) {
+/// The [bar] tray_mono look of an icon: a square of `side` device pixels.
+const Mono = struct {
+    side: u32,
+    /// A symbolic icon always gets the ink.
+    symbolic: bool = false,
+};
+
+/// Put `img` in the atlas. Return false when this fails.
+/// Without `mono`, a flat icon that blends into the bar gets the text ink.
+/// With `mono`, the CPU crops and scales the icon to the square. A symbolic or flat
+/// icon gets the ink of the line icons. Another icon keeps its colors.
+fn upload(ui: *Ui, gpa: std.mem.Allocator, key: []const u8, img: images.Image, mono: ?Mono) bool {
+    var out = img;
+    var owned = false;
+    if (mono) |m| {
+        const flat = m.symbolic or images.isMono(img);
+        const fill = if (flat) tray_fit.mono_fill else tray_fit.color_fill;
+        const ink: ?[4]f32 = if (flat) theme.text_primary else null;
+        out = tray_fit.fit(gpa, img, m.side, fill, ink) catch return false;
+        owned = true;
+    } else if (images.needsTrayRecolor(img, theme.is_light)) {
         if (images.recolorTray(gpa, img, theme.text_primary)) |recol| {
-            defer recol.deinit(gpa);
-            ui.canvas.atlas.picture(key, .{
-                .format = .rgba8,
-                .width = recol.width,
-                .height = recol.height,
-                .bytes = recol.pixels,
-            }) catch {};
-            return;
+            out = recol;
+            owned = true;
         } else |_| {}
     }
+    defer if (owned) out.deinit(gpa);
     ui.canvas.atlas.picture(key, .{
         .format = .rgba8,
-        .width = img.width,
-        .height = img.height,
-        .bytes = img.pixels,
-    }) catch {};
+        .width = out.width,
+        .height = out.height,
+        .bytes = out.pixels,
+    }) catch return false;
+    return true;
+}
+
+/// Decode the theme icon `name` at `px` pixels and put it in the atlas.
+fn loadFile(ui: *Ui, sh: *Shell, key: []const u8, name: []const u8, px: u32, mono: ?Mono) bool {
+    const path = sh.icons.resolvePath(name, px) orelse return false;
+    var tmp: std.heap.ArenaAllocator = .init(sh.gpa);
+    defer tmp.deinit();
+    const bytes = files.read(tmp.allocator(), path, 4 << 20) orelse return false;
+    const img = images.decode(sh.gpa, bytes, px) catch return false;
+    defer img.deinit(sh.gpa);
+    return upload(ui, sh.gpa, key, img, mono);
+}
+
+/// Load a theme icon. The monochrome look tries the symbolic variant first.
+fn loadNamed(ui: *Ui, sh: *Shell, key: []const u8, name: []const u8, side: u32, mono: bool) bool {
+    if (!mono) return loadFile(ui, sh, key, name, @min(side, 64), null);
+    // Decode with a margin: the crop removes the padding of the icon.
+    const px = @min(side * 2, 128);
+    var buf: [192]u8 = undefined;
+    if (tray_fit.symbolicName(&buf, name)) |sym| {
+        if (loadFile(ui, sh, key, sym, px, .{ .side = side, .symbolic = true })) return true;
+    }
+    return loadFile(ui, sh, key, name, px, .{ .side = side });
+}
+
+/// Draw the atlas picture `key`, or draw again when it is not on the GPU yet.
+fn drawKey(ui: *Ui, key: []const u8, dst: Rect) void {
+    if (ui.canvas.pictureUse(key) != null) ui.picture(key, dst, 0, 1) else ui.retry = true;
+}
+
+/// A color as 0xRRGGBB.
+fn rgb8(c: [4]f32) u32 {
+    var v: u32 = 0;
+    for (c[0..3]) |ch| v = v << 8 | @as(u32, @intFromFloat(@round(std.math.clamp(ch, 0, 1) * 255)));
+    return v;
 }
 
 pub fn icon(ui: *Ui, b: *Bar, slot: usize, it: *const Item, r: Rect) void {
     const sh = b.shell;
+    const mono = sh.config.current.bar.tray_mono;
+    // A square of whole device pixels: the atlas texels map 1:1.
+    const side: u32 = @max(1, @as(u32, @intFromFloat(@round(@min(r.w, r.h) * ui.scale))));
+    const w = @as(f32, @floatFromInt(side)) / ui.scale;
+    const dst = ui_mod.centered(r, w, w);
+    const look = .{ @intFromBool(mono), @intFromBool(theme.is_light), rgb8(theme.text_primary) };
     const name = it.iconName();
     if (name.len > 0) {
-        const px: u32 = @max(1, @as(u32, @intFromFloat(@round(r.w * ui.scale))));
-        const key = ui.fmt(
-            "trayf:{d}:{d}:{s}@{d}",
-            .{ sh.icons.pack_gen, @intFromBool(theme.is_light), name, px },
-        );
-        if (ui.canvas.atlas.pictureSize(key) == null) {
-            if (sh.icons.resolvePath(name, px)) |path| {
-                var tmp: std.heap.ArenaAllocator = .init(sh.gpa);
-                defer tmp.deinit();
-                if (files.read(tmp.allocator(), path, 4 << 20)) |bytes| {
-                    if (images.decode(sh.gpa, bytes, @min(px, 64))) |img| {
-                        defer img.deinit(sh.gpa);
-                        uploadTrayImg(ui, sh.gpa, key, img);
-                    } else |_| {}
-                }
-            }
+        const key = ui.fmt("trayf:{d}:{d}:{d}:{x}:{s}@{d}", .{
+            sh.icons.pack_gen, look[0], look[1], look[2], name, side,
+        });
+        if (ui.canvas.atlas.pictureSize(key) == null and !sh.icons.failed.contains(key)) {
+            if (!loadNamed(ui, sh, key, name, side, mono)) sh.icons.markFailed(key);
         }
-        if (ui.canvas.atlas.pictureSize(key) != null) {
-            if (ui.canvas.pictureUse(key) != null) ui.picture(key, r, 0, 1) else ui.retry = true;
-            return;
-        }
+        if (ui.canvas.atlas.pictureSize(key) != null) return drawKey(ui, key, dst);
         return sh.icons.draw(ui, name, r, it.label());
     }
     if (it.picture()) |img| {
         const att = it.status == .attention and it.attention_pixmap != null;
-        const key = ui.fmt("tray:{d}", .{slot});
+        const key = ui.fmt("tray:{d}:{d}:{d}:{x}@{d}", .{ slot, look[0], look[1], look[2], side });
         const stale = slot >= b.tray_uid.len or
             b.tray_uid[slot] != it.uid or
             b.tray_gen[slot] != it.gen or
             b.tray_att[slot] != att or
             b.tray_light[slot] != theme.is_light;
         if (stale or ui.canvas.atlas.pictureSize(key) == null) {
-            uploadTrayImg(ui, sh.gpa, key, img);
+            // The plain upload is the fallback when the crop finds no opaque pixel.
+            if (!mono or !upload(ui, sh.gpa, key, img, .{ .side = side }))
+                _ = upload(ui, sh.gpa, key, img, null);
             if (slot < b.tray_uid.len) {
                 b.tray_uid[slot] = it.uid;
                 b.tray_gen[slot] = it.gen;
@@ -202,10 +249,7 @@ pub fn icon(ui: *Ui, b: *Bar, slot: usize, it: *const Item, r: Rect) void {
                 b.tray_light[slot] = theme.is_light;
             }
         }
-        if (ui.canvas.atlas.pictureSize(key) != null) {
-            if (ui.canvas.pictureUse(key) != null) ui.picture(key, r, 0, 1) else ui.retry = true;
-            return;
-        }
+        if (ui.canvas.atlas.pictureSize(key) != null) return drawKey(ui, key, dst);
     }
     appicons.tile(ui, r, if (it.label().len > 0) it.label() else "?");
 }
@@ -240,8 +284,7 @@ pub fn screenPoint(b: *const Bar, bar_x: f32, bar_y: f32) [2]i32 {
         // the far side of the panels.
         if (pos == .top) oy += @as(i64, bar_dock.thickness(b.shell)) - theme.bar_height;
         if (pos == .bottom) {
-            const sc: f64 = if (m.scale > 0) m.scale else 1;
-            const mh: i64 = @intFromFloat(@round(@as(f64, @floatFromInt(if (@mod(m.transform, 2) == 1) m.width else m.height)) / sc));
+            const mh: i64 = @intFromFloat(@round(m.logicalSize()[1]));
             oy += mh - @as(i64, @intCast(theme.bar_height));
             // Beside the Dock: the point is at the far side of the panels.
             if (bar_dock.active(b.shell)) oy -= bar_dock.thickness(b.shell);

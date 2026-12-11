@@ -75,55 +75,193 @@ const refresh_ms: u64 = 2000;
 
 /// Controls with one hit id each (0x200 + value).
 pub const Control = enum(u8) {
-    glass_opacity, wallpaper_colors, profile_open_github, animations,
-    reduce_motion, switcher_reflections, switcher_hover_lift, switcher_morph,
-    bar_enabled, bar_height, bar_show_desktop, bar_reset_items,
-    capsule_music, capsule_window, capsule_weather, capsule_clock,
-    clock_seconds, clock_date, clock_24h, dock_enabled,
-    dock_magnify, dock_size, pins_add, pins_reset,
-    desktop_icons, desktop_dynamic, widgets_reset, enter_edit_mode,
-    disp_rescan, disp_enable,
-    disp_mirror_prev, disp_mirror_next, disp_res_prev, disp_res_next,
-    disp_rate_prev, disp_rate_next, disp_sdr_bright, disp_sdr_sat,
-    disp_apply, disp_reset, power_hold_slider, dnd,
-    trim, open_file, center_gpu_prev, center_gpu_next,
-    center_mpd_toggle, center_add_dir, hypr_preserve_split, hypr_scroll_single,
-    hypr_snap, hypr_blur, hypr_shadow, hypr_anim,
-    hypr_genie, hypr_hymission, hypr_open_displays, hypr_mouse_nat,
-    hypr_tp_nat, hypr_apply, hypr_hook, hypr_open, hypr_cursor_follows, native_blur,
-    slider_gaps_in, slider_gaps_out, slider_rounding, slider_blur_size,
-    slider_glass_rim, slider_glass_tint, slider_vibrancy, slider_noise,
-    slider_shadow_range, slider_opacity, slider_sens, audio_out_slider,
-    audio_out_mute, audio_osd, audio_in_slider, audio_in_mute,
-    audio_refresh, net_wifi, net_scan, net_disconnect,
-    net_pw_connect, net_pw_cancel, net_pw_eye, icon_set_add,
-    plugins_reload, plugins_scaffold, plugins_open_dir, plugins_install, ime_slim,
-    pick_wall_dir, pick_video_file, pick_avatar_file,
-    ime_toggle, ime_reload, ime_restart, ime_configtool,
-    ime_overlay, ime_osd,
-    sysmon_open_now, sysmon_usage_bars, res_show_gpu, res_show_vram,
-    launcher_show_freq, launcher_cats_reset,
-    bar_icon_override, pick_tray_icon_dir, tray_icon_dir_reset,
-    lock_sharp, dock_library, dock_previews, bar_hover_hud,
-    adv_log_enabled, adv_log_trace, adv_log_open, adv_log_clear,
-    adv_guide_on_start, adv_guide_open, adv_cfg_reload,
+    glass_opacity,
+    wallpaper_colors,
+    profile_open_github,
+    animations,
+    reduce_motion,
+    switcher_reflections,
+    switcher_hover_lift,
+    switcher_morph,
+    bar_enabled,
+    bar_height,
+    bar_show_desktop,
+    bar_reset_items,
+    capsule_music,
+    capsule_window,
+    capsule_weather,
+    capsule_clock,
+    clock_seconds,
+    clock_date,
+    clock_24h,
+    dock_enabled,
+    dock_magnify,
+    dock_size,
+    pins_add,
+    pins_reset,
+    desktop_icons,
+    desktop_dynamic,
+    widgets_reset,
+    enter_edit_mode,
+    disp_rescan,
+    disp_enable,
+    disp_mirror_prev,
+    disp_mirror_next,
+    disp_res_prev,
+    disp_res_next,
+    disp_rate_prev,
+    disp_rate_next,
+    disp_sdr_bright,
+    disp_sdr_sat,
+    disp_apply,
+    disp_reset,
+    power_hold_slider,
+    dnd,
+    trim,
+    open_file,
+    center_gpu_prev,
+    center_gpu_next,
+    center_mpd_toggle,
+    center_add_dir,
+    hypr_preserve_split,
+    hypr_scroll_single,
+    hypr_snap,
+    hypr_blur,
+    hypr_shadow,
+    hypr_anim,
+    hypr_genie,
+    hypr_hymission,
+    hypr_open_displays,
+    hypr_mouse_nat,
+    hypr_tp_nat,
+    hypr_apply,
+    hypr_hook,
+    hypr_open,
+    hypr_cursor_follows,
+    native_blur,
+    slider_gaps_in,
+    slider_gaps_out,
+    slider_rounding,
+    slider_blur_size,
+    slider_glass_rim,
+    slider_glass_tint,
+    slider_vibrancy,
+    slider_noise,
+    slider_shadow_range,
+    slider_opacity,
+    slider_sens,
+    audio_out_slider,
+    audio_out_mute,
+    audio_osd,
+    audio_in_slider,
+    audio_in_mute,
+    audio_refresh,
+    net_wifi,
+    net_scan,
+    net_disconnect,
+    net_pw_connect,
+    net_pw_cancel,
+    net_pw_eye,
+    icon_set_add,
+    plugins_reload,
+    plugins_scaffold,
+    plugins_open_dir,
+    plugins_install,
+    ime_slim,
+    pick_wall_dir,
+    pick_video_file,
+    pick_avatar_file,
+    ime_toggle,
+    ime_reload,
+    ime_restart,
+    ime_configtool,
+    ime_overlay,
+    ime_osd,
+    sysmon_open_now,
+    sysmon_usage_bars,
+    res_show_gpu,
+    res_show_vram,
+    res_absolute,
+    launcher_show_freq,
+    launcher_cats_reset,
+    bar_icon_override,
+    pick_tray_icon_dir,
+    tray_icon_dir_reset,
+    bar_tray_mono,
+    lock_sharp,
+    dock_library,
+    dock_previews,
+    dock_collapse_apps,
+    bar_hover_hud,
+    bar_hover_expand,
+    bar_ime_icon,
+    adv_log_enabled,
+    adv_log_trace,
+    adv_log_open,
+    adv_log_clear,
+    adv_guide_on_start,
+    adv_guide_open,
+    adv_cfg_reload,
 };
 
 /// Segmented choices (hit ids 0x1000 + 16 * value + segment).
 pub const Choice = enum(u8) {
-    theme_mode, shape_style, ime_skin, ime_scale, cursor_size, font_scale,
-    mon_scale, switcher_style, launcher_view, bar_position,
-    capsule_mode, bar_item_launcher, bar_item_workspaces, bar_item_apps,
-    bar_item_clock, bar_item_media, bar_item_tray, bar_item_ime, bar_item_tiling,
-    bar_item_resources, bar_item_volume, bar_item_network, bar_item_notifications,
-    bar_item_power, bar_item_show_desktop, dock_position, dock_style, autohide,
-    desktop_size, desktop_sort, disp_transform, disp_bitdepth,
-    disp_cm, disp_vrr, timeout, power_mode,
-    lock_after, screen_off, center_unit, layout_mode,
-    tile_kind, scroll_col, scroll_follow, border_size,
-    border_preset, blur_variant, blur_passes, anim_speed,
-    genie_target, follow_mouse, kb_repeat, mon_vrr, sysmon_opener,
-    gtk_scheme, language, adv_log_level,
+    theme_mode,
+    shape_style,
+    ime_skin,
+    ime_scale,
+    cursor_size,
+    font_scale,
+    mon_scale,
+    switcher_style,
+    launcher_view,
+    bar_position,
+    capsule_mode,
+    bar_item_launcher,
+    bar_item_workspaces,
+    bar_item_apps,
+    bar_item_clock,
+    bar_item_media,
+    bar_item_tray,
+    bar_item_ime,
+    bar_item_tiling,
+    bar_item_resources,
+    bar_item_volume,
+    bar_item_network,
+    bar_item_notifications,
+    bar_item_power,
+    bar_item_show_desktop,
+    dock_position,
+    dock_style,
+    autohide,
+    desktop_size,
+    desktop_sort,
+    disp_transform,
+    disp_bitdepth,
+    disp_cm,
+    disp_vrr,
+    timeout,
+    power_mode,
+    lock_after,
+    screen_off,
+    center_unit,
+    layout_mode,
+    tile_kind,
+    scroll_col,
+    scroll_follow,
+    border_size,
+    border_preset,
+    blur_variant,
+    blur_passes,
+    anim_speed,
+    genie_target,
+    follow_mouse,
+    kb_repeat,
+    mon_vrr,
+    sysmon_opener,
+    gtk_scheme,
+    language,
+    adv_log_level,
 };
 
 pub fn controlId(c: Control) u32 {
@@ -131,7 +269,7 @@ pub fn controlId(c: Control) u32 {
 }
 
 pub fn fieldId(f: Field) u32 {
-    return 0x300 + @as(u32, @intFromEnum(f));
+    return 0x300 + @as(u32, @backingInt(f));
 }
 
 pub fn choiceBase(c: Choice) u32 {
@@ -196,7 +334,6 @@ pub var gtk_scheme_labels = model_mod.textsIn(&gtk_scheme_keys, .en);
 pub var theme_mode_labels = model_mod.textsIn(&theme_mode_keys, .en);
 const shape_style_choices = [_]config.ShapeStyle{ .rect, .rounded, .pill };
 pub var shape_style_labels = model_mod.textsIn(&shape_style_keys, .en);
-
 
 const gtk_scheme_keys = [_][]const u8{
     "settings.common.no_change",
@@ -329,7 +466,6 @@ pub fn themeModeIndex(mode: config.ThemeMode) usize {
     return 0;
 }
 
-
 pub const App = struct {
     gpa: std.mem.Allocator,
     socket_path: []const u8,
@@ -383,7 +519,7 @@ pub const App = struct {
     drag_stream: ?usize = null,
     drag_stream_val: f32 = 0,
     // Bar Smart Capsule drag-to-reorder
-shape_board: shape_board.State = .{},
+    shape_board: shape_board.State = .{},
     drag_capsule: ?usize = null,
     drag_capsule_over: ?usize = null,
     capsule_row_rects: [4]Rect = @splat(.{}),
@@ -510,7 +646,10 @@ shape_board: shape_board.State = .{},
                 a.plugins_n = plugins_mod.scanInto(a.gpa, &a.plugins_list);
             },
             .displays => a.display.load(
-                a.gpa, a.comp_sock.slice(), &a.model.cfg.hyprland.monitors, true,
+                a.gpa,
+                a.comp_sock.slice(),
+                &a.model.cfg.hyprland.monitors,
+                true,
             ),
             .resources => a.fetchReport(),
             .plugins => a.plugins_n = plugins_mod.scanInto(a.gpa, &a.plugins_list),
@@ -583,7 +722,7 @@ shape_board: shape_board.State = .{},
             a.edit_len = @min(initial.len, a.edit_buf.len);
             @memcpy(a.edit_buf[0..a.edit_len], initial[0..a.edit_len]);
         }
-        const r = a.field_rects[@intFromEnum(f)];
+        const r = a.field_rects[@backingInt(f)];
         a.window.wantTextInput(true, .{
             .x = @intFromFloat(@max(0, r.x)),
             .y = @intFromFloat(@max(0, r.y)),
@@ -833,7 +972,9 @@ fn singleInstance(req_page: ?[]const u8) ?i32 {
     var addr: linux.sockaddr.un = undefined;
     const len = settingsAddr(&addr) orelse return null;
     const rc = linux.socket(
-        linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC | linux.SOCK.NONBLOCK, 0,
+        linux.AF.UNIX,
+        linux.SOCK.STREAM | linux.SOCK.CLOEXEC | linux.SOCK.NONBLOCK,
+        0,
     );
     if (linux.errno(rc) != .SUCCESS) return null;
     const fd: i32 = @intCast(rc);
@@ -973,7 +1114,10 @@ fn build(context: *anyopaque, ui: *Ui) void {
     ui.hit(.{ .x = 0, .y = 0, .w = ui.width, .h = header_h }, id_win_drag);
     sidebar_mod.draw(&a.side, ui, a.model.page, a.search.open);
     const area: Rect = .{
-        .x = side_w, .y = header_h, .w = ui.width - side_w, .h = @max(1, ui.height - header_h),
+        .x = side_w,
+        .y = header_h,
+        .w = ui.width - side_w,
+        .h = @max(1, ui.height - header_h),
     };
     const page = a.model.page;
     if (a.vscroll.step(ui.now_ns, area.h)) ui.retry = true;
@@ -1025,7 +1169,7 @@ fn build(context: *anyopaque, ui: *Ui) void {
     // translucent glass, and a progressive blur of the window's own (mostly
     // transparent) pixels came out as a milky strip. The content just clips.
     if (a.editing) |ef| {
-        const er = a.field_rects[@intFromEnum(ef)];
+        const er = a.field_rects[@backingInt(ef)];
         a.window.textinput.setCursor(a.window, .{
             .x = @intFromFloat(@max(0, er.x)),
             .y = @intFromFloat(@max(0, er.y)),
@@ -1035,7 +1179,10 @@ fn build(context: *anyopaque, ui: *Ui) void {
     }
     windowControls(a, ui);
     const sb_r: Rect = .{
-        .x = 0, .y = header_h, .w = ui.width - 3, .h = @max(24, ui.height - header_h),
+        .x = 0,
+        .y = header_h,
+        .w = ui.width - 3,
+        .h = @max(24, ui.height - header_h),
     };
     ui.scrollbar(sb_r, a.vscroll.extent, a.vscroll.pos);
     search_mod.draw(a, ui);
@@ -1062,17 +1209,23 @@ fn windowControls(a: *const App, ui: *Ui) void {
         const back: Rect = .{ .x = max_r.x + 11, .y = max_r.y + 8, .w = 8, .h = 8 };
         const front: Rect = .{ .x = max_r.x + 8.5, .y = max_r.y + 10.5, .w = 8, .h = 8 };
         ui.scene.item(0, .{ .box = .{
-            .rect = back, .radii = @splat(1.6), .fill = .{ .color = theme.clear },
+            .rect = back,
+            .radii = @splat(1.6),
+            .fill = .{ .color = theme.clear },
             .edge = .{ .color = max_col, .width = 1.4 },
         } });
         ui.scene.item(0, .{ .box = .{
-            .rect = front, .radii = @splat(1.6), .fill = .{ .color = theme.window_bg },
+            .rect = front,
+            .radii = @splat(1.6),
+            .fill = .{ .color = theme.window_bg },
             .edge = .{ .color = max_col, .width = 1.4 },
         } });
     } else {
         const sq: Rect = .{ .x = max_r.x + 9, .y = max_r.y + 9, .w = 10, .h = 10 };
         ui.scene.item(0, .{ .box = .{
-            .rect = sq, .radii = @splat(1.8), .fill = .{ .color = theme.clear },
+            .rect = sq,
+            .radii = @splat(1.8),
+            .fill = .{ .color = theme.clear },
             .edge = .{ .color = max_col, .width = 1.5 },
         } });
     }
@@ -1173,12 +1326,12 @@ fn onPortalDone(ctx: *anyopaque, kind: portal_mod.Kind, path: ?[]const u8) void 
 
 fn sliderForId(id: u32) ?Slider {
     for (pages_sys.slider_ctrls, 0..) |ctrl, i|
-        if (id == controlId(ctrl)) return @enumFromInt(i);
+        if (id == controlId(ctrl)) return @fromBackingInt(@intCast(i));
     return null;
 }
 
 fn dragSlider(a: *App, s: Slider, x: f32) void {
-    const t = a.slider_tracks[@intFromEnum(s)];
+    const t = a.slider_tracks[@backingInt(s)];
     if (t.w <= 0) return;
     a.drag_slider = s;
     a.drag_val = ui_mod.sliderValue(t, x);
@@ -1388,8 +1541,7 @@ fn event(context: *anyopaque, w: *Window, ev: window_mod.Event) void {
                 const to = a.drag_capsule_over orelse from;
                 a.drag_capsule = null;
                 a.drag_capsule_over = null;
-                if (a.drag_applets) pages_shell.reorderApplet(a, from, to)
-                else reorderCapsule(a, from, to);
+                if (a.drag_applets) pages_shell.reorderApplet(a, from, to) else reorderCapsule(a, from, to);
             } else if (a.drag_stream) |idx| {
                 a.drag_stream = null;
                 if (idx < a.audio.stream_n)
@@ -1418,13 +1570,15 @@ fn event(context: *anyopaque, w: *Window, ev: window_mod.Event) void {
         .key => |k| {
             if (search_mod.handleKey(a, k.sym, k.text, k.ctrl)) return;
             const mods: pages_keys.Mods = .{
-                .ctrl = k.ctrl, .shift = k.shift, .alt = k.alt, .logo = k.logo,
+                .ctrl = k.ctrl,
+                .shift = k.shift,
+                .alt = k.alt,
+                .logo = k.logo,
             };
             if (!pages_keys.capture(a, k.sym, mods)) handleKey(a, k.sym, k.text, k.ctrl);
         },
         .commit => |txt| {
-            if (a.search.open) search_mod.appendText(a, txt)
-            else if (a.editing != null) a.appendEdit(txt);
+            if (a.search.open) search_mod.appendText(a, txt) else if (a.editing != null) a.appendEdit(txt);
         },
         .preedit => |txt| {
             a.preedit_len = @min(txt.len, a.preedit_buf.len);
@@ -1490,13 +1644,13 @@ fn click(a: *App, id: u32) void {
     if (search_mod.click(a, id)) return;
     // Clicking a text field starts editing; clicking anything else commits open edit.
     if (id >= 0x300 and id < 0x300 + pages_sys.field_count)
-        return a.startField(@enumFromInt(@as(u8, @intCast(id - 0x300))));
+        return a.startField(@fromBackingInt(@intCast(@as(u8, @intCast(id - 0x300)))));
     if (a.editing != null) a.commitField();
     if (pages_keys.click(a, id)) return;
     if (id >= id_nav and id < id_nav + std.enums.values(Page).len)
         return a.showPage(@fromBackingInt(@intCast(id - id_nav)));
     if (id >= id_swatch and id < id_swatch + std.enums.values(theme.AccentPreset).len) {
-        const preset: theme.AccentPreset = @enumFromInt(@as(u8, @intCast(id - id_swatch)));
+        const preset: theme.AccentPreset = @fromBackingInt(@intCast(@as(u8, @intCast(id - id_swatch))));
         m.setChoice("appearance", "accent", @tagName(preset));
         if (m.cfg.appearance.theme == .custom) {
             m.setHexColor("appearance", "custom_accent", theme.accentHex(preset));
@@ -1599,7 +1753,7 @@ fn click(a: *App, id: u32) void {
     if (id >= id_plugin_zone and id < id_plugin_zone + a.plugins_n * 4) {
         const rel = id - id_plugin_zone;
         const p = &a.plugins_list[rel / 4];
-        p.zone = @enumFromInt(@as(u8, @intCast(rel % 4)));
+        p.zone = @fromBackingInt(@intCast(@as(u8, @intCast(rel % 4))));
         _ = plugins_mod.saveManifest(p);
         return a.notifyPlugins();
     }
@@ -1608,7 +1762,7 @@ fn click(a: *App, id: u32) void {
         return a.center.save();
     }
     if (id >= id_center_tab and id < id_center_tab + std.enums.values(center_settings.Tab).len) {
-        const tab: center_settings.Tab = @enumFromInt(@as(u8, @intCast(id - id_center_tab)));
+        const tab: center_settings.Tab = @fromBackingInt(@intCast(@as(u8, @intCast(id - id_center_tab))));
         if (tab != .overview) {
             if (a.center.values.hidden.contains(tab)) a.center.values.hidden.remove(tab) else a.center.values.hidden.insert(tab);
             a.center.save();
@@ -1655,7 +1809,7 @@ fn click(a: *App, id: u32) void {
     if (pages_launcher.handleClick(a, id)) return;
     if (id >= id_osd_anchor and id < id_osd_anchor + 9) {
         const idx: u8 = @intCast(id - id_osd_anchor);
-        m.setChoice("osd", "anchor", @tagName(@as(config.GridAnchor, @enumFromInt(idx))));
+        m.setChoice("osd", "anchor", @tagName(@as(config.GridAnchor, @fromBackingInt(@intCast(idx)))));
         return;
     }
     if (id >= id_pin and id < id_pin + config.max_pins) return m.removePin(id - id_pin);
@@ -1754,7 +1908,12 @@ fn clickChoice(a: *App, choice: Choice, seg: usize) void {
             m.setChoice("appearance", "ime_skin", @tagName(sh));
             theme.applyImeShape(sh);
             _ = fcitx_themes.syncThemes(
-                null, null, sh, theme.is_light, theme.accent_hex, true,
+                null,
+                null,
+                sh,
+                theme.is_light,
+                theme.accent_hex,
+                true,
             );
         },
         .ime_scale => if (seg < model_mod.ime_scale_choices.len) {
@@ -1783,9 +1942,7 @@ fn clickChoice(a: *App, choice: Choice, seg: usize) void {
             } else m.set("hyprland", "monitor_scale", null);
             a.applyCompositor();
         },
-        .bar_item_launcher, .bar_item_workspaces, .bar_item_apps, .bar_item_clock,
-        .bar_item_media, .bar_item_tray, .bar_item_ime, .bar_item_tiling, .bar_item_resources,
-        .bar_item_volume, .bar_item_network, .bar_item_notifications, .bar_item_power => {
+        .bar_item_launcher, .bar_item_workspaces, .bar_item_apps, .bar_item_clock, .bar_item_media, .bar_item_tray, .bar_item_ime, .bar_item_tiling, .bar_item_resources, .bar_item_volume, .bar_item_network, .bar_item_notifications, .bar_item_power => {
             m.setChoice("bar", @tagName(choice)[4..], enumTag(config.BarZone, seg));
         },
         .bar_item_show_desktop => m.setChoice("bar", "show_desktop", enumTag(config.EdgeSide, seg)),
@@ -1796,7 +1953,7 @@ fn clickChoice(a: *App, choice: Choice, seg: usize) void {
             switch (choice) {
                 .disp_transform => e.transform = @intCast(@min(seg, 3)),
                 .disp_bitdepth => e.bitdepth = if (seg == 1) 10 else 8,
-                .disp_cm => e.cm = @enumFromInt(@as(u8, @intCast(@min(seg, 4)))),
+                .disp_cm => e.cm = @fromBackingInt(@intCast(@as(u8, @intCast(@min(seg, 4))))),
                 .disp_vrr => e.vrr = @intCast(@min(seg, 2)),
                 else => unreachable,
             }
@@ -1951,7 +2108,7 @@ fn handlePaletteClick(a: *App, id: u32) bool {
         return true;
     }
     if (id >= cp.id_target and id < cp.id_target + 4) {
-        a.color_picker.target = @enumFromInt(@as(u8, @intCast(id - cp.id_target)));
+        a.color_picker.target = @fromBackingInt(@intCast(@as(u8, @intCast(id - cp.id_target))));
         return true;
     }
     if (id == cp.id_auto_shade) {

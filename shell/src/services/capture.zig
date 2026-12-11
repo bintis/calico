@@ -9,11 +9,16 @@
 //! are box-filtered down to the thumbnail size and kept as premultiplied
 //! rgba8 until the caller uploads them (take, then done). At most two
 //! captures run at the same time (a full window buffer can be large); the
-//! others wait in a queue. A failed capture keeps no thumbnail.
+//! others wait in a queue. A failed capture keeps no thumbnail. A capture
+//! with no result after stall_ms fails, so a lost frame does not block the queue.
+//! Hyprland gives no frame for a window outside its monitor, so such a window
+//! gets no capture. The preview then shows the cached thumbnail.
 const std = @import("std");
 const linux = std.os.linux;
 const c = @import("c");
 const loop_mod = @import("../core/loop.zig");
+const timer_mod = @import("../core/timer.zig");
+const comp_mod = @import("../compositor/api.zig");
 const Shell = @import("../shell.zig").Shell;
 const built = @import("build_options");
 const hyprland_built = built.hyprland;
@@ -23,9 +28,13 @@ const ext_built = built.cosmic or built.umbriel;
 const max_jobs = 2;
 const max_queue = 64;
 const max_thumbs = 64;
+/// The limit of the cached (uploaded) thumbnail pixels in bytes.
+const max_kept_bytes: usize = 4 << 20;
 const max_work = 8;
 /// The largest width and height of a window frame in pixels.
 const max_side: u32 = 16384;
+/// A capture with no ready or failed event after this time fails.
+const stall_ms: u64 = 1000;
 
 pub const Address = struct {
     bytes: [32]u8 = undefined,
@@ -55,12 +64,40 @@ pub fn handleOf(address: []const u8) ?u32 {
     return @truncate(value);
 }
 
+/// True when the window is fully outside its monitor. Hyprland copies a window
+/// frame only when the window touches its monitor, so the frame never comes.
+/// Example: a window of the scrolling layout outside the screen.
+fn offScreen(snap: comp_mod.Snapshot, address: []const u8) bool {
+    const cl = for (snap.clients) |cl| {
+        if (std.mem.eql(u8, cl.address, address)) break cl;
+    } else return false;
+    const m = for (snap.monitors) |m| {
+        if (m.id == cl.monitor) break m;
+    } else return false;
+    return !touches(cl.at, cl.size, m);
+}
+
+/// True when the window box (logical pixels) and the monitor box overlap.
+fn touches(at: [2]i64, size: [2]i64, m: comp_mod.MonitorRow) bool {
+    const ms = m.logicalSize();
+    const x: f32 = @floatFromInt(at[0]);
+    const y: f32 = @floatFromInt(at[1]);
+    const mx: f32 = @floatFromInt(m.x);
+    const my: f32 = @floatFromInt(m.y);
+    return x < mx + ms[0] and x + @as(f32, @floatFromInt(size[0])) > mx and
+        y < my + ms[1] and y + @as(f32, @floatFromInt(size[1])) > my;
+}
+
 pub const Thumb = struct {
     address: Address = .{},
     width: u32 = 0,
     height: u32 = 0,
-    /// Premultiplied rgba8 pixels not uploaded yet (null after done).
+    /// Premultiplied rgba8 pixels. They stay after the upload, as the cached thumbnail.
     pixels: ?[]u8 = null,
+    /// True until a caller uploads the pixels (see done).
+    fresh: bool = false,
+    /// The clock at the last capture or use.
+    used: u64 = 0,
     /// Counts the captures of this address.
     serial: u32 = 0,
 };
@@ -84,6 +121,8 @@ const Job = struct {
     stride: u32 = 0,
     shm_ok: bool = false,
     y_invert: bool = false,
+    /// The monotonic clock at the start of the capture.
+    started_ns: u64 = 0,
 };
 
 const Work = struct {
@@ -114,6 +153,8 @@ pub const Capture = struct {
     queue_n: usize = 0,
     thumbs: [max_thumbs]Thumb = @splat(.{}),
     thumb_n: usize = 0,
+    /// The clock of the thumbnail use (see Thumb.used).
+    clock: u64 = 0,
     /// Optional off-main-thread downscale worker (attached via attachLoop).
     loop: ?*loop_mod.Loop = null,
     efd: i32 = -1,
@@ -124,6 +165,8 @@ pub const Capture = struct {
     active: [max_work]Work = @splat(.{}),
     active_n: usize = 0,
     worker: ?std.Thread = null,
+    /// Fails the captures that run for longer than stall_ms (attached via attachLoop).
+    stall: timer_mod.Timer = .{},
     /// Called after a capture ended (ready or failed).
     notify_context: ?*anyopaque = null,
     notify: ?*const fn (context: *anyopaque) void = null,
@@ -152,13 +195,19 @@ pub const Capture = struct {
             _ = linux.close(cap.efd);
             cap.efd = -1;
             cap.loop = null;
+            return;
         };
+        cap.stall.init(lp, cap, onStall) catch {};
     }
 
     pub fn deinit(cap: *Capture) void {
         cap.clear();
+        while (cap.thumb_n > 0) cap.drop(cap.thumb_n - 1);
         if (cap.efd >= 0) {
-            if (cap.loop) |lp| lp.remove(cap.efd);
+            if (cap.loop) |lp| {
+                lp.remove(cap.efd);
+                cap.stall.deinit(lp);
+            }
             _ = linux.close(cap.efd);
             cap.efd = -1;
             cap.loop = null;
@@ -233,11 +282,12 @@ pub const Capture = struct {
         cap.pump();
     }
 
-    /// Stop every capture and drop every thumbnail.
+    /// Stop every capture. The thumbnails stay as cached thumbnails.
     pub fn clear(cap: *Capture) void {
         cap.epoch +%= 1;
         cap.queue_n = 0;
         for (&cap.jobs) |*j| if (j.used) cap.finish(j);
+        cap.stall.cancel();
         for (cap.pending[0..cap.pending_n]) |*w| {
             if (w.map) |m| _ = linux.munmap(m, w.size);
             w.* = .{};
@@ -256,20 +306,73 @@ pub const Capture = struct {
             }
             cap.active_n = 0;
         }
-        for (cap.thumbs[0..cap.thumb_n]) |*t| if (t.pixels) |p| cap.gpa.free(p);
-        cap.thumb_n = 0;
+        for (cap.thumbs[0..cap.thumb_n]) |*t| t.fresh = false;
+        cap.trim();
     }
 
     /// The thumbnail of a window with pixels waiting for upload.
     pub fn take(cap: *Capture, address: []const u8) ?*Thumb {
         const t = cap.find(address) orelse return null;
-        return if (t.pixels != null) t else null;
+        return if (t.fresh) t else null;
     }
 
-    /// The caller has uploaded the pixels of take.
+    /// The caller has uploaded the pixels of take. The pixels stay as the cached thumbnail.
+    /// The pointer `t` is not valid after this call.
     pub fn done(cap: *Capture, t: *Thumb) void {
-        if (t.pixels) |p| cap.gpa.free(p);
-        t.pixels = null;
+        if (!t.fresh) return;
+        t.fresh = false;
+        cap.trim();
+    }
+
+    /// The last thumbnail of a window, also after its upload. The call marks it as used.
+    pub fn cached(cap: *Capture, address: []const u8) ?*Thumb {
+        const t = cap.find(address) orelse return null;
+        if (t.pixels == null) return null;
+        cap.clock += 1;
+        t.used = cap.clock;
+        return t;
+    }
+
+    /// Drop the thumbnails of closed windows. Each item of `alive` has an address.
+    pub fn prune(cap: *Capture, alive: anytype) void {
+        var i: usize = 0;
+        while (i < cap.thumb_n) {
+            const open = for (alive) |a| {
+                if (cap.thumbs[i].address.eql(a.address)) break true;
+            } else false;
+            if (open) i += 1 else cap.drop(i);
+        }
+    }
+
+    /// Drop the uploaded thumbnails with the oldest use until they fit max_kept_bytes.
+    fn trim(cap: *Capture) void {
+        while (true) {
+            var bytes: usize = 0;
+            for (cap.thumbs[0..cap.thumb_n]) |t| {
+                if (!t.fresh) if (t.pixels) |p| {
+                    bytes += p.len;
+                };
+            }
+            if (bytes <= max_kept_bytes) return;
+            cap.drop(cap.oldestKept() orelse return);
+        }
+    }
+
+    /// The uploaded thumbnail with the oldest use. Null when all thumbnails wait for upload.
+    fn oldestKept(cap: *const Capture) ?usize {
+        var best: ?usize = null;
+        for (cap.thumbs[0..cap.thumb_n], 0..) |t, i| {
+            if (t.fresh) continue;
+            if (best == null or t.used < cap.thumbs[best.?].used) best = i;
+        }
+        return best;
+    }
+
+    fn drop(cap: *Capture, i: usize) void {
+        if (cap.thumbs[i].pixels) |p| cap.gpa.free(p);
+        cap.thumb_n -= 1;
+        cap.thumbs[i] = cap.thumbs[cap.thumb_n];
+        cap.thumbs[cap.thumb_n] = .{};
     }
 
     pub fn busy(cap: *const Capture, address: []const u8) bool {
@@ -289,14 +392,37 @@ pub const Capture = struct {
         if (!cap.available()) return;
         for (&cap.jobs) |*j| {
             if (j.used) continue;
-            if (cap.queue_n == 0) return;
+            if (cap.queue_n == 0) break;
             const req = cap.queue[0];
             const n = cap.queue_n;
             std.mem.copyForwards(Request, cap.queue[0 .. n - 1], cap.queue[1..n]);
             cap.queue_n -= 1;
-            j.* = .{ .cap = cap, .used = true, .request = req };
+            j.* = .{ .cap = cap, .used = true, .request = req, .started_ns = loop_mod.nowNs() };
             if (!cap.start(j)) j.* = .{};
         }
+        cap.armStall();
+    }
+
+    /// Set the stall timer to the time limit of the oldest running capture.
+    fn armStall(cap: *Capture) void {
+        const now = loop_mod.nowNs();
+        var wait: ?u64 = null;
+        for (cap.jobs) |j| {
+            if (!j.used) continue;
+            const left = stall_ms -| (now -| j.started_ns) / std.time.ns_per_ms;
+            wait = @min(wait orelse left, left);
+        }
+        if (wait) |ms| cap.stall.after(@max(1, ms)) else cap.stall.cancel();
+    }
+
+    /// The stall timer fired. Fail the captures that are older than stall_ms.
+    fn onStall(context: *anyopaque) void {
+        const cap: *Capture = @ptrCast(@alignCast(context));
+        const now = loop_mod.nowNs();
+        for (&cap.jobs) |*j| {
+            if (j.used and now -| j.started_ns >= stall_ms * std.time.ns_per_ms) cap.end(j, false);
+        }
+        cap.armStall();
     }
 
     /// Start the capture of a job. False: the window has no handle.
@@ -304,6 +430,8 @@ pub const Capture = struct {
         const address = j.request.address.slice();
         if (hyprland_built) if (cap.manager) |manager| {
             const handle = handleOf(address) orelse return false;
+            const sh: *Shell = @fieldParentPtr("capture", cap);
+            if (offScreen(sh.comp.snapshot, address)) return false;
             j.frame = c.hyprland_toplevel_export_manager_v1_capture_toplevel(manager, 0, handle);
             const f = j.frame orelse {
                 cap.end(j, false);
@@ -406,10 +534,10 @@ pub const Capture = struct {
 
     fn installThumb(cap: *Capture, addr: Address, pixels: []u8, width: u32, height: u32) void {
         const t = cap.find(addr.slice()) orelse blk: {
-            if (cap.thumb_n == max_thumbs) {
+            if (cap.thumb_n == max_thumbs) cap.drop(cap.oldestKept() orelse {
                 cap.gpa.free(pixels);
                 return;
-            }
+            });
             cap.thumbs[cap.thumb_n] = .{ .address = addr };
             cap.thumb_n += 1;
             break :blk &cap.thumbs[cap.thumb_n - 1];
@@ -419,6 +547,9 @@ pub const Capture = struct {
         t.width = width;
         t.height = height;
         t.serial +%= 1;
+        t.fresh = true;
+        cap.clock += 1;
+        t.used = cap.clock;
         cap.captured += 1;
     }
 
@@ -441,8 +572,15 @@ pub const Capture = struct {
         const fit = fitSize(j.width, j.height, j.request.max[0], j.request.max[1]);
         const pixels = cap.gpa.alloc(u8, @as(usize, fit[0]) * fit[1] * 4) catch return;
         downscale(
-            map[0..j.size], j.format, j.width, j.height, j.stride,
-            j.y_invert, pixels, fit[0], fit[1],
+            map[0..j.size],
+            j.format,
+            j.width,
+            j.height,
+            j.stride,
+            j.y_invert,
+            pixels,
+            fit[0],
+            fit[1],
         );
         cap.installThumb(j.request.address, pixels, fit[0], fit[1]);
     }
@@ -457,8 +595,15 @@ fn processWork(gpa: std.mem.Allocator, w: *Work) void {
     const fit = fitSize(w.width, w.height, w.max[0], w.max[1]);
     const pixels = gpa.alloc(u8, @as(usize, fit[0]) * fit[1] * 4) catch return;
     downscale(
-        map[0..w.size], w.format, w.width, w.height, w.stride,
-        w.y_invert, pixels, fit[0], fit[1],
+        map[0..w.size],
+        w.format,
+        w.width,
+        w.height,
+        w.stride,
+        w.y_invert,
+        pixels,
+        fit[0],
+        fit[1],
     );
     w.out_pixels = pixels;
     w.out_w = fit[0];
@@ -653,15 +798,66 @@ pub fn downscale(
     th: u32,
 ) void {
     switch (format) {
-        c.WL_SHM_FORMAT_XRGB8888 =>
-            downscaleMode(0, src, format, w, h, stride, y_invert, out, tw, th),
-        c.WL_SHM_FORMAT_ARGB8888 =>
-            downscaleMode(1, src, format, w, h, stride, y_invert, out, tw, th),
-        c.WL_SHM_FORMAT_XBGR8888 =>
-            downscaleMode(2, src, format, w, h, stride, y_invert, out, tw, th),
-        c.WL_SHM_FORMAT_ABGR8888 =>
-            downscaleMode(3, src, format, w, h, stride, y_invert, out, tw, th),
-        else => downscaleMode(4, src, format, w, h, stride, y_invert, out, tw, th),
+        c.WL_SHM_FORMAT_XRGB8888 => downscaleMode(
+            0,
+            src,
+            format,
+            w,
+            h,
+            stride,
+            y_invert,
+            out,
+            tw,
+            th,
+        ),
+        c.WL_SHM_FORMAT_ARGB8888 => downscaleMode(
+            1,
+            src,
+            format,
+            w,
+            h,
+            stride,
+            y_invert,
+            out,
+            tw,
+            th,
+        ),
+        c.WL_SHM_FORMAT_XBGR8888 => downscaleMode(
+            2,
+            src,
+            format,
+            w,
+            h,
+            stride,
+            y_invert,
+            out,
+            tw,
+            th,
+        ),
+        c.WL_SHM_FORMAT_ABGR8888 => downscaleMode(
+            3,
+            src,
+            format,
+            w,
+            h,
+            stride,
+            y_invert,
+            out,
+            tw,
+            th,
+        ),
+        else => downscaleMode(
+            4,
+            src,
+            format,
+            w,
+            h,
+            stride,
+            y_invert,
+            out,
+            tw,
+            th,
+        ),
     }
 }
 
@@ -824,6 +1020,19 @@ test "window handle is the low 32 bits of the address" {
     try std.testing.expectEqual(@as(?u32, null), handleOf("0xzz"));
 }
 
+test "a window touches its monitor when a part of it is on the monitor" {
+    const m: comp_mod.MonitorRow = .{ .x = 0, .y = 0, .width = 3840, .height = 2160, .scale = 2 };
+    try std.testing.expect(touches(.{ 872, 11 }, .{ 1031, 1058 }, m));
+    try std.testing.expect(touches(.{ -1028, 11 }, .{ 1031, 1058 }, m));
+    try std.testing.expect(touches(.{ 1917, 11 }, .{ 1031, 1058 }, m));
+    try std.testing.expect(!touches(.{ -1218, 11 }, .{ 1031, 1058 }, m));
+    try std.testing.expect(!touches(.{ 2962, 11 }, .{ 1031, 1058 }, m));
+    try std.testing.expect(!touches(.{ -1031, 11 }, .{ 1031, 1058 }, m));
+    const right: comp_mod.MonitorRow = .{ .x = 1920, .y = 0, .width = 1920, .height = 1080 };
+    try std.testing.expect(!touches(.{ 872, 11 }, .{ 1031, 1058 }, right));
+    try std.testing.expect(touches(.{ 2962, 11 }, .{ 1031, 1058 }, right));
+}
+
 test "a frame with an unusable size has no buffer" {
     try std.testing.expectEqual(@as(?usize, 3840 * 4 * 2160), bufferSize(3840, 2160, 3840 * 4));
     try std.testing.expectEqual(@as(?usize, null), bufferSize(0, 100, 0));
@@ -848,4 +1057,33 @@ test "downscale averages and flips" {
     var one: [4]u8 = undefined;
     downscale(&src, c.WL_SHM_FORMAT_XRGB8888, 2, 2, 8, false, &one, 1, 1);
     try std.testing.expectEqualSlices(u8, &.{ 128, 0, 128, 255 }, &one);
+}
+
+test "thumbnails stay after the upload, and prune drops closed windows" {
+    const gpa = std.testing.allocator;
+    var cap: Capture = .init(gpa);
+    defer cap.deinit();
+    const px = struct {
+        fn of(len: usize) []u8 {
+            const p = std.testing.allocator.alloc(u8, len) catch unreachable;
+            @memset(p, 0);
+            return p;
+        }
+    }.of;
+    cap.installThumb(.from("0xa"), px(4), 1, 1);
+    try std.testing.expect(cap.take("0xa") != null);
+    cap.done(cap.take("0xa").?);
+    try std.testing.expect(cap.take("0xa") == null);
+    try std.testing.expectEqual(@as(u32, 1), cap.cached("0xa").?.width);
+    // The uploaded thumbnail with the oldest use goes first.
+    cap.installThumb(.from("0xb"), px(max_kept_bytes / 2), 1, 1);
+    cap.done(cap.take("0xb").?);
+    cap.installThumb(.from("0xc"), px(max_kept_bytes / 2), 1, 1);
+    cap.done(cap.take("0xc").?);
+    try std.testing.expect(cap.cached("0xa") == null);
+    try std.testing.expect(cap.cached("0xb") != null);
+    const Win = struct { address: []const u8 };
+    cap.prune(&[_]Win{.{ .address = "0xc" }});
+    try std.testing.expectEqual(@as(usize, 1), cap.thumb_n);
+    try std.testing.expect(cap.cached("0xc") != null);
 }

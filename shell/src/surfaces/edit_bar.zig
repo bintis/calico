@@ -20,6 +20,8 @@ const id_mode_free: u32 = base + 0x01;
 const id_isl_add_l: u32 = base + 0x02;
 const id_isl_add_c: u32 = base + 0x03;
 const id_isl_add_r: u32 = base + 0x04;
+/// Adds a floating island.
+const id_isl_add_f: u32 = base + 0x05;
 const id_sd_off: u32 = base + 0x06; // + 0..2
 const id_bar_st: u32 = base + 0x10; // + 0..8
 const id_isl_del: u32 = base + 0x20;
@@ -63,7 +65,7 @@ fn zoneTxt(z: config.BarZone) []const u8 {
         .left => i18n.t("settings.common.left"),
         .center => i18n.t("settings.common.center"),
         .right => i18n.t("settings.common.right"),
-        .off => i18n.t("settings.common.off"),
+        .off => i18n.t("surfaces.edit.floating"),
     };
 }
 
@@ -97,7 +99,7 @@ pub fn draw(em: *EditMode, ui: *Ui, ix: f32, start_y: f32, iw: f32) void {
         i18n.t("surfaces.edit.right"),
     };
     const bp_r: Rect = .{ .x = ix, .y = y, .w = iw, .h = 28 };
-    ed_mod.drawSeg(ui, ed_mod.id_bar_pos, bp_r, &bp_l, @intFromEnum(b.position));
+    ed_mod.drawSeg(ui, ed_mod.id_bar_pos, bp_r, &bp_l, @backingInt(b.position));
     y += 34;
     const sd_l = [_][]const u8{
         i18n.t("settings.bar.minimize_off"),
@@ -105,7 +107,7 @@ pub fn draw(em: *EditMode, ui: *Ui, ix: f32, start_y: f32, iw: f32) void {
         i18n.t("settings.bar.right_end"),
     };
     const sd_r: Rect = .{ .x = ix, .y = y, .w = iw, .h = 28 };
-    ed_mod.drawSeg(ui, id_sd_off, sd_r, &sd_l, @intFromEnum(b.show_desktop));
+    ed_mod.drawSeg(ui, id_sd_off, sd_r, &sd_l, @backingInt(b.show_desktop));
     y += 34;
 
     const islands = cfg.barIslands();
@@ -118,24 +120,24 @@ pub fn draw(em: *EditMode, ui: *Ui, ix: f32, start_y: f32, iw: f32) void {
             i18n.t("settings.bar.look_nested"),
         };
         const il_r: Rect = .{ .x = ix, .y = y, .w = iw, .h = 28 };
-        ed_mod.drawSeg(ui, ed_mod.id_isl_look, il_r, &il_l, @intFromEnum(b.look(cfg.barBeside())));
+        ed_mod.drawSeg(ui, ed_mod.id_isl_look, il_r, &il_l, @backingInt(b.look(cfg.barBeside())));
         y += 34;
         const bd_lbl = i18n.t("settings.bar.beside_dock");
         ed_mod.popToggle(ui, ed_mod.id_isl_dock, ix, y, iw, bd_lbl, cfg.besideWanted());
         y += 32;
+        // The settings program has all styles. A style that has no item
+        // here shows no selection.
         const st_l = [_][]const u8{
-            i18n.t("surfaces.edit.theme_auto"),
             i18n.t("settings.common.square"),
-            i18n.t("settings.common.rounded"),
             i18n.t("settings.common.pill"),
             i18n.t("settings.bar.style_chamfer"),
         };
-        const st_i: usize = if (b.style) |s| switch (s) {
-            .rect => 1,
-            .rounded => 2,
-            .pill => 3,
-            else => 4,
-        } else 0;
+        const st_i: ?usize = switch (cfg.barStyle()) {
+            .rect => 0,
+            .pill => 1,
+            .notch => 2,
+            else => null,
+        };
         ed_mod.drawSeg(ui, id_bar_st, .{ .x = ix, .y = y, .w = iw, .h = 28 }, &st_l, st_i);
         y += 34;
     }
@@ -154,11 +156,11 @@ pub fn draw(em: *EditMode, ui: *Ui, ix: f32, start_y: f32, iw: f32) void {
     y += 36;
 
     // Add-island row.
-    const zs = [_]config.BarZone{ .left, .center, .right };
+    const zs = [_]config.BarZone{ .left, .center, .right, .off };
     var ax = ix;
     for (zs, 0..) |z, k| {
         const txt = ui.fmt("+ {s}", .{zoneTxt(z)});
-        const cw = (iw - 12) / 3;
+        const cw = (iw - 18) / 4;
         const cr: Rect = .{ .x = ax, .y = y, .w = cw, .h = 26 };
         chip(ui, id_isl_add_l + @as(u32, @intCast(k)), cr, txt, false);
         ax += cw + 6;
@@ -212,61 +214,79 @@ pub fn draw(em: *EditMode, ui: *Ui, ix: f32, start_y: f32, iw: f32) void {
         chip(ui, id_isl_zone + @as(u32, @intCast(ii)), zn_r, zoneTxt(isl.zone), true);
         y += 34;
 
-        var cnt: usize = 0;
-        var pos: usize = 0;
-        for (0..lay.slot_count) |si| if (lay.slots[si].island == ii) {
-            cnt += 1;
-        };
-        if (cnt == 0) {
-            ui.label(
-                .{ .x = ix + 12, .y = y, .w = iw - 24, .h = 26 },
-                i18n.t("settings.bar.drop_here"),
-                theme.caption,
-                theme.text_tertiary,
-                .regular,
-                .start,
-            );
-            y += 30;
-            continue;
-        }
-        for (0..lay.slot_count) |si| {
-            const sl = &lay.slots[si];
-            if (sl.island != ii) continue;
-            const sr: Rect = .{ .x = ix + 10, .y = y, .w = iw - 10, .h = 26 };
-            ui.fitted(
-                .{ .x = sr.x, .y = sr.y, .w = sr.w - 88, .h = sr.h },
-                kindName(sl.kind),
-                theme.footnote,
-                theme.text_primary,
-                .regular,
-                .start,
-            );
-            const sdel: Rect = .{ .x = sr.x + sr.w - 26, .y = sr.y + 1, .w = 24, .h = 24 };
-            iconBtn(ui, id_sl_del + @as(u32, @intCast(si)), sdel, .close, true, theme.destructive);
-            const sdn: Rect = .{ .x = sdel.x - 26, .y = sdel.y, .w = 24, .h = 24 };
-            iconBtn(
-                ui,
-                id_sl_dn + @as(u32, @intCast(si)),
-                sdn,
-                .chevron_down,
-                pos + 1 < cnt,
-                theme.text_primary,
-            );
-            const sup: Rect = .{ .x = sdn.x - 26, .y = sdel.y, .w = 24, .h = 24 };
-            iconBtn(
-                ui,
-                id_sl_up + @as(u32, @intCast(si)),
-                sup,
-                .chevron_up,
-                pos > 0,
-                theme.text_primary,
-            );
-            y += 30;
-            pos += 1;
-        }
+        y = drawSlots(ui, &lay, ii, ix, y, iw);
     }
 
-    y += 6;
+    _ = drawAdd(em, ui, target_isl, ix, y + 6, iw);
+}
+
+/// The applets of island `ii`: one row for each applet. Returns the y after the rows.
+pub fn drawSlots(
+    ui: *Ui,
+    lay: *const config.Config.Bar.ResolvedLayout,
+    ii: usize,
+    ix: f32,
+    y0: f32,
+    iw: f32,
+) f32 {
+    var y = y0;
+    var cnt: usize = 0;
+    var pos: usize = 0;
+    for (0..lay.slot_count) |si| if (lay.slots[si].island == ii) {
+        cnt += 1;
+    };
+    if (cnt == 0) {
+        ui.label(
+            .{ .x = ix + 12, .y = y, .w = iw - 24, .h = 26 },
+            i18n.t("settings.bar.drop_here"),
+            theme.caption,
+            theme.text_tertiary,
+            .regular,
+            .start,
+        );
+        return y + 30;
+    }
+    for (0..lay.slot_count) |si| {
+        const sl = &lay.slots[si];
+        if (sl.island != ii) continue;
+        const sr: Rect = .{ .x = ix + 10, .y = y, .w = iw - 10, .h = 26 };
+        ui.fitted(
+            .{ .x = sr.x, .y = sr.y, .w = sr.w - 88, .h = sr.h },
+            kindName(sl.kind),
+            theme.footnote,
+            theme.text_primary,
+            .regular,
+            .start,
+        );
+        const sdel: Rect = .{ .x = sr.x + sr.w - 26, .y = sr.y + 1, .w = 24, .h = 24 };
+        iconBtn(ui, id_sl_del + @as(u32, @intCast(si)), sdel, .close, true, theme.destructive);
+        const sdn: Rect = .{ .x = sdel.x - 26, .y = sdel.y, .w = 24, .h = 24 };
+        iconBtn(
+            ui,
+            id_sl_dn + @as(u32, @intCast(si)),
+            sdn,
+            .chevron_down,
+            pos + 1 < cnt,
+            theme.text_primary,
+        );
+        const sup: Rect = .{ .x = sdn.x - 26, .y = sdel.y, .w = 24, .h = 24 };
+        iconBtn(
+            ui,
+            id_sl_up + @as(u32, @intCast(si)),
+            sup,
+            .chevron_up,
+            pos > 0,
+            theme.text_primary,
+        );
+        y += 30;
+        pos += 1;
+    }
+    return y;
+}
+
+/// The chips that add an applet to island `target_isl`. Returns the y after the chips.
+pub fn drawAdd(em: *const EditMode, ui: *Ui, target_isl: usize, ix: f32, y0: f32, iw: f32) f32 {
+    var y = y0;
     ui.label(
         .{ .x = ix, .y = y, .w = iw, .h = 18 },
         i18n.fmt(ui, "settings.bar.target_island", .{target_isl + 1}),
@@ -286,12 +306,12 @@ pub fn draw(em: *EditMode, ui: *Ui, ix: f32, start_y: f32, iw: f32) void {
             y += 28;
         }
         const kr: Rect = .{ .x = cx, .y = y, .w = cw, .h = 24 };
-        chip(ui, id_add_kind + @as(u32, @intFromEnum(k)), kr, txt, false);
+        chip(ui, id_add_kind + @as(u32, @backingInt(k)), kr, txt, false);
         cx += cw + 5;
     }
     for (em.shell.plugins.slice(), 0..) |*pl, pi| {
         if (!pl.hasSlot() or pi >= 28) continue;
-        const txt = ui.fmt("+ {s}", .{pl.name.slice()});
+        const txt = ui.fmt("+ {s}", .{pl.title()});
         const cw = @min(iw, ui.textWidth(txt, theme.caption, .medium) + 16);
         if (cx > ix and cx + cw > ix + iw) {
             cx = ix;
@@ -301,9 +321,16 @@ pub fn draw(em: *EditMode, ui: *Ui, ix: f32, start_y: f32, iw: f32) void {
         chip(ui, id_add_plug + @as(u32, @intCast(pi)), pr, txt, false);
         cx += cw + 5;
     }
+    return y + 28;
 }
 
-fn chip(ui: *Ui, id: u32, r: Rect, txt: []const u8, on: bool) void {
+/// Height of `drawAdd`.
+pub fn addHeight(em: *const EditMode) f32 {
+    const pls: f32 = @floatFromInt(@min(em.shell.plugins.n, 12));
+    return 22 + 5 * 28 + @ceil(pls / 3.0) * 28;
+}
+
+pub fn chip(ui: *Ui, id: u32, r: Rect, txt: []const u8, on: bool) void {
     const rad = theme.controlRadius(r.h);
     const bg = if (on) theme.alpha(theme.accent, 0.24) else theme.card_hover;
     const ed = if (on) theme.accent else theme.outline;
@@ -326,17 +353,15 @@ pub fn handleClick(em: *EditMode, id: u32, next: *config.Config) bool {
         return true;
     }
     if (id >= id_sd_off and id < id_sd_off + 3) {
-        bm.show_desktop = @enumFromInt(@as(u8, @intCast(id - id_sd_off)));
+        bm.show_desktop = @fromBackingInt(@intCast(@as(u8, @intCast(id - id_sd_off))));
         return true;
     }
-    if (id >= id_bar_st and id < id_bar_st + 5) {
+    if (id >= id_bar_st and id < id_bar_st + 3) {
         const s = id - id_bar_st;
         bm.style = switch (s) {
-            1 => .rect,
-            2 => .rounded,
-            3 => .pill,
-            4 => .notch,
-            else => null,
+            0 => .rect,
+            1 => .pill,
+            else => .notch,
         };
         return true;
     }
@@ -349,9 +374,14 @@ pub fn handleClick(em: *EditMode, id: u32, next: *config.Config) bool {
     if (id < base or id >= id_add_plug + 32) return false;
     bm.ensureCustom(next.barBeside());
     if (id == id_mode_free) return true;
-    if (id >= id_isl_add_l and id <= id_isl_add_r) {
-        const zs = [_]config.BarZone{ .left, .center, .right };
-        if (bm.addIsland(zs[id - id_isl_add_l], false, "")) |ni| em.bar_target_isl = ni;
+    if (id >= id_isl_add_l and id <= id_isl_add_f) {
+        const zs = [_]config.BarZone{ .left, .center, .right, .off };
+        const z = zs[id - id_isl_add_l];
+        const ni = if (z == .off)
+            bm.addFloat(next.barBeside(), 120, 160)
+        else
+            bm.addIsland(z, false, "");
+        if (ni) |n| em.bar_target_isl = n;
         return true;
     }
     if (id >= id_isl_del and id < id_isl_del + max_isl) {
@@ -368,8 +398,13 @@ pub fn handleClick(em: *EditMode, id: u32, next: *config.Config) bool {
             z.* = switch (z.*) {
                 .left => .center,
                 .center => .right,
-                else => .left,
+                .right => .off,
+                .off => .left,
             };
+            // A new floating island starts at a place that the user can see.
+            const isl = &bm.islands_def[ii];
+            const fresh = isl.floating() and isl.x == 0 and isl.y == 0;
+            if (fresh) bm.placeIsland(@intCast(ii), .off, 120, 160, isl.h);
         }
         return true;
     }

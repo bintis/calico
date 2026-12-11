@@ -17,11 +17,16 @@ test {
     _ = @import("core/trace.zig");
     _ = @import("core/log.zig");
     _ = @import("core/images.zig");
+    _ = @import("core/tray_fit.zig");
     _ = @import("core/dbus.zig");
     _ = @import("ui/ui.zig");
     _ = @import("ui/vlist.zig");
     _ = @import("ui/liquid.zig");
     _ = @import("ui/motion.zig");
+    _ = @import("surfaces/island_edge.zig");
+    _ = @import("surfaces/dock_peek.zig");
+    _ = @import("surfaces/bar_sysmon.zig");
+    _ = @import("surfaces/island_bridge.zig");
     _ = @import("ui/icons.zig");
     _ = @import("ui/neoline.zig");
     _ = @import("services/plugin_opts.zig");
@@ -88,7 +93,10 @@ test {
     _ = @import("surfaces/genie.zig");
     _ = @import("surfaces/widgets_desk.zig");
     _ = @import("surfaces/edit_snap.zig");
+    _ = @import("surfaces/edit_schema.zig");
+    _ = @import("surfaces/edit_field.zig");
     _ = @import("services/sysmon.zig");
+    _ = @import("services/island_items.zig");
     _ = @import("services/appicons.zig");
     _ = @import("services/plugins.zig");
     _ = @import("services/wallpaper_provider.zig");
@@ -99,6 +107,7 @@ test {
     _ = @import("surfaces/bar_weather.zig");
     _ = @import("surfaces/bar_battery.zig");
     _ = @import("surfaces/dock_layout.zig");
+    _ = @import("surfaces/dock_row.zig");
     _ = @import("surfaces/dock_capsule.zig");
     _ = @import("surfaces/bar_capsule.zig");
     _ = @import("surfaces/bar_shape.zig");

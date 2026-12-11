@@ -307,20 +307,35 @@ pub fn offsetSigned(j: usize, p: f32, n: usize) f32 {
     return m;
 }
 
-/// The stack position: a critically damped spring follows the target (no
-/// overshoot); a new target keeps the speed, so fast Tabs speed it up.
+/// The stack position: a spring follows the target. A new target keeps the
+/// speed, so fast Tabs speed it up.
 pub const Spring = struct {
     p: f32 = 0,
     v: f32 = 0,
     target: f32 = 0,
+    /// The natural frequency in rad/s.
+    omega: f32 = omega,
+    /// The damping ratio. 1 or more: no overshoot. Less than 1: an overshoot.
+    zeta: f32 = 1,
 
     pub fn advance(sp: *Spring, dt: f32) void {
         if (sp.settled()) return;
+        const w = sp.omega;
         const x = sp.p - sp.target;
-        const e = @exp(-omega * dt);
-        const t = (sp.v + omega * x) * dt;
-        sp.p = sp.target + (x + t) * e;
-        sp.v = (sp.v - omega * t) * e;
+        if (sp.zeta < 1) {
+            const a = sp.zeta * w;
+            const wd = w * @sqrt(1 - sp.zeta * sp.zeta);
+            const e = @exp(-a * dt);
+            const c = @cos(wd * dt);
+            const s = @sin(wd * dt);
+            sp.p = sp.target + e * (x * c + (sp.v + a * x) / wd * s);
+            sp.v = e * (sp.v * c - (a * sp.v + w * w * x) / wd * s);
+        } else {
+            const e = @exp(-w * dt);
+            const t = (sp.v + w * x) * dt;
+            sp.p = sp.target + (x + t) * e;
+            sp.v = (sp.v - w * t) * e;
+        }
         if (@abs(sp.p - sp.target) < 5e-4 and @abs(sp.v) < 5e-3) {
             sp.p = sp.target;
             sp.v = 0;

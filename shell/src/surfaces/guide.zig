@@ -392,18 +392,38 @@ pub const Guide = struct {
                 // The compositor of the session (the driver), not the tab of
                 // the panel: the tab is a UI selection and has a default of
                 // zero before the panel ever opens.
-                comp_names[switch (g.shell.comp.driver) {
-                    .niri, .none => @as(usize, 0),
-                    .hyprland => 1,
-                    .umbriel => 2,
-                    .cosmic => 3,
-                }],
+                comp_names[
+                    switch (g.shell.comp.driver) {
+                        .niri, .none => @as(usize, 0),
+                        .hyprland => 1,
+                        .umbriel => 2,
+                        .cosmic => 3,
+                    }
+                ],
             }) catch {};
         } else if (std.mem.eql(u8, sub, "open")) {
             g.open(null);
             w.writeAll("ok\n") catch {};
         } else if (std.mem.eql(u8, sub, "close")) {
             g.close();
+            w.writeAll("ok\n") catch {};
+        } else if (std.mem.eql(u8, sub, "keys")) {
+            if (!g.loaded) g.loadKeys();
+            for (0..n_comps) |ci| for (0..n_cards) |ki| w.print("{d}.{d}\t{s}\t{s}\n", .{
+                ci, ki, @tagName(cards[ki].act), g.keyLabel(ci, ki),
+            }) catch {};
+        } else if (std.mem.eql(u8, sub, "key")) {
+            if (!g.loaded) g.loadKeys();
+            const pos = it.next() orelse "";
+            const dot = std.mem.indexOfScalar(u8, pos, '.') orelse pos.len;
+            const ci = std.fmt.parseInt(usize, pos[0..dot], 10) catch n_comps;
+            const ki = std.fmt.parseInt(usize, pos[@min(dot + 1, pos.len)..], 10) catch n_cards;
+            if (ci >= n_comps or ki >= n_cards) {
+                w.writeAll("error: expected COMP.CARD (see: guide keys)\n") catch {};
+                return;
+            }
+            g.custom_keys[ci][ki].set(std.mem.trim(u8, it.rest(), " "));
+            g.saveKeys();
             w.writeAll("ok\n") catch {};
         } else if (std.mem.eql(u8, sub, "toggle")) {
             g.toggle(null);

@@ -114,8 +114,13 @@ pub const MonitorRow = struct {
     transform: i64 = 0,
     pub const jsonParse = Row(@This()).parse;
 
+    /// The scale of the monitor. A scale of 0 or less gives 1.
+    pub fn scaleFactor(m: MonitorRow) f32 {
+        return if (m.scale > 0) @floatCast(m.scale) else 1;
+    }
+
     pub fn logicalSize(m: MonitorRow) [2]f32 {
-        const sc: f32 = if (m.scale > 0) @floatCast(m.scale) else 1;
+        const sc = m.scaleFactor();
         const rot = @mod(m.transform, 2) == 1;
         const w: f32 = @floatFromInt(if (rot) m.height else m.width);
         const h: f32 = @floatFromInt(if (rot) m.width else m.height);

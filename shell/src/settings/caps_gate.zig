@@ -119,22 +119,39 @@ pub fn ruleCaps() ?api.RuleCaps {
 /// rule file of the driver in one atomic step. Then call the contribution
 /// `rulesWritten`. False when a step failed.
 pub fn applyRules(a: *App, list: []const api.rules.Rule) bool {
+    var pbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = renderRules(id, a.gpa, a.config_home.slice(), list, &pbuf) orelse return false;
     switch (id) {
         inline else => |d| {
-            const R = Rules(d);
-            if (!@hasDecl(R, "render")) return false;
-            var tmp: std.heap.ArenaAllocator = .init(a.gpa);
-            defer tmp.deinit();
-            const ta = tmp.allocator();
-            const home = a.config_home.slice();
-            const dir = api.files.joinZ(ta, &.{ home, api.config.dir_name }) orelse return false;
-            const path = api.files.joinZ(ta, &.{ dir, R.file_name }) orelse return false;
-            var buf: [api.rules.render_cap]u8 = undefined;
-            var w: std.Io.Writer = .fixed(&buf);
-            R.render(list, &w) catch return false;
-            if (!api.hook.sync(dir, path, w.buffered())) return false;
             const S = Settings(d);
             return if (@hasDecl(S, "rulesWritten")) S.rulesWritten(a, path) else true;
+        },
+    }
+}
+
+/// Render the rules with driver d into its rule file (also for calicoctl).
+/// Returns the path of the file in pbuf, or null when a step failed.
+pub fn renderRules(
+    d: api.DriverId,
+    gpa: std.mem.Allocator,
+    home: []const u8,
+    list: []const api.rules.Rule,
+    pbuf: []u8,
+) ?[]const u8 {
+    switch (d) {
+        inline else => |cd| {
+            const R = Rules(cd);
+            if (!@hasDecl(R, "render")) return null;
+            var tmp: std.heap.ArenaAllocator = .init(gpa);
+            defer tmp.deinit();
+            const ta = tmp.allocator();
+            const dir = api.files.joinZ(ta, &.{ home, api.config.dir_name }) orelse return null;
+            const path = std.fmt.bufPrint(pbuf, "{s}/{s}", .{ dir, R.file_name }) catch return null;
+            var buf: [api.rules.render_cap]u8 = undefined;
+            var w: std.Io.Writer = .fixed(&buf);
+            R.render(list, &w) catch return null;
+            if (!api.hook.sync(dir, path, w.buffered())) return null;
+            return path;
         },
     }
 }

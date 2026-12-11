@@ -45,7 +45,7 @@ const SlotItem = struct {
     arg: config.FixedText(32) = .{},
 };
 
-const Segment = struct {
+pub const Segment = struct {
     kind: SegKind = .applet_cluster,
     slots: [16]SlotItem = @splat(.{}),
     slot_n: usize = 0,
@@ -55,6 +55,8 @@ const Segment = struct {
     island_w: f32 = 0,
     accent: bool = false,
     custom_island: bool = false,
+    /// The index of the island in the layout of the user.
+    island: u8 = 0,
 };
 
 /// Grouping key: consecutive status-cluster items share one Control Capsule;
@@ -165,6 +167,7 @@ fn collectCustomZoneSegments(
             .kind = .applet_cluster,
             .custom_island = true,
             .accent = isl.accent,
+            .island = @intCast(ii),
         };
         for (0..lay.slot_count) |si| {
             const sl = &lay.slots[si];
@@ -350,7 +353,7 @@ fn drawOnePlugin(ui: *Ui, b: *Bar, idx: usize, x: f32, item_y: f32) void {
     const sh = b.shell;
     if (idx >= sh.plugins.n) return;
     const p = &sh.plugins.items[idx];
-    const txt = if (p.text.len > 0) p.text.slice() else p.name.slice();
+    const txt = if (p.text.len > 0) p.text.slice() else p.title();
     const pw = bar_mod.pluginItemW(ui, p);
     const w = pw.w;
     const bw = pw.bw;
@@ -375,7 +378,10 @@ fn drawOnePlugin(ui: *Ui, b: *Bar, idx: usize, x: f32, item_y: f32) void {
     ui.fitted(tr, txt, theme.caption, theme.text_primary, .medium, .start);
     if (p.badge.len > 0) {
         const br: Rect = .{
-            .x = r.x + w - bw - 4, .y = r.y + (r.h - 14) / 2, .w = bw, .h = 14,
+            .x = r.x + w - bw - 4,
+            .y = r.y + (r.h - 14) / 2,
+            .w = bw,
+            .h = 14,
         };
         ui.box(0, br, theme.controlRadius(14), acc);
         ui.label(br, p.badge.slice(), 9, theme.on_accent, .bold, .center);
@@ -414,8 +420,15 @@ fn drawSegment(ui: *Ui, b: *Bar, seg: Segment, x: f32, max_x: f32, row: Row) f32
             traybar.drawTight(ui, b, cur_x)
         else if (seg.custom_island)
             bar_slots.drawKind(
-                ui, b, sl.slot_idx, sl.kind, sl.arg.slice(),
-                cur_x, item_y, clock_text, ir.x + ir.w,
+                ui,
+                b,
+                sl.slot_idx,
+                sl.kind,
+                sl.arg.slice(),
+                cur_x,
+                item_y,
+                clock_text,
+                ir.x + ir.w,
             )
         else if (bar_slots.kindToApplet(sl.kind)) |ap|
             bar_mod.drawApplet(ui, b, ap, cur_x, item_y, clock_text, ir.x + ir.w)
@@ -424,6 +437,34 @@ fn drawSegment(ui: *Ui, b: *Bar, seg: Segment, x: f32, max_x: f32, row: Row) f32
         cur_x += w;
     }
     return seg.island_w;
+}
+
+/// Height of a floating island with no height of its own.
+pub fn floatHeight(isl: *const config.BarIsland) f32 {
+    const min_h = theme.item_height + 4;
+    return if (isl.h == 0) theme.item_height + 8 else @max(min_h, @as(f32, @floatFromInt(isl.h)));
+}
+
+/// The floating islands of the layout (zone `.off`) that have applets.
+pub fn floatSegments(ui: *Ui, b: *const Bar, clock_text: []const u8, out: *[16]Segment) usize {
+    return collectCustomZoneSegments(ui, b, .off, clock_text, theme.item_height + 8, out);
+}
+
+/// Draws one floating island at the origin of its own surface
+/// (surfaces/island_float.zig). `seg` null: the island has no applet.
+pub fn drawFloat(ui: *Ui, b: *Bar, seg: ?Segment, clock_text: []const u8) void {
+    const keep = b.island_n;
+    defer b.island_n = keep;
+    const s = seg orelse return drawIsland(ui, b, ui.bounds());
+    var fit = s;
+    fit.island_w = ui.width;
+    _ = drawSegment(ui, b, fit, 0, ui.width, .{
+        .island_y = 0,
+        .island_h = ui.height,
+        .item_y = @round((ui.height - theme.item_height) / 2),
+        .clock_text = clock_text,
+        .nest = false,
+    });
 }
 
 pub fn build(ui: *Ui, b: *Bar, clock_text: []const u8) void {
@@ -495,7 +536,7 @@ pub fn build(ui: *Ui, b: *Bar, clock_text: []const u8) void {
             .w = sd_w,
             .h = @max(14, island_h - 4),
         };
-        const sd_id = @intFromEnum(bar_mod.Id.show_desktop);
+        const sd_id = @backingInt(bar_mod.Id.show_desktop);
         b.anchors[sd_id] = nub;
         const pressed = ui.pressed == sd_id;
         const hovered = ui.hover == sd_id;
@@ -503,10 +544,7 @@ pub fn build(ui: *Ui, b: *Bar, clock_text: []const u8) void {
         fill[3] = @max(fill[3], 0.56);
         const col = if (pressed) theme.pressed else if (hovered) theme.hover else fill;
         const nub_style = islandStyle(b);
-        const nub_rad = if (nub_style == .rect) 0 else if (nub_style == .rounded) @min(
-            4,
-            nub.w * 0.5,
-        ) else nub.w * 0.5;
+        const nub_rad = if (nub_style == .rect) 0 else nub.w * 0.5;
         if (theme.is_liquid) {
             ui.drawLiquidChrome(nub, nub_rad, col, .l1, false);
         } else {
@@ -521,7 +559,7 @@ pub fn build(ui: *Ui, b: *Bar, clock_text: []const u8) void {
     }
 
     if (open != .none) if (Page.barItem(open)) |id| {
-        const r = if (b.active_slot) |as| b.slot_rects[as] else b.anchor(@enumFromInt(id));
+        const r = if (b.active_slot) |as| b.slot_rects[as] else b.anchor(@fromBackingInt(@intCast(id)));
         if (r.w > 0 and b.shell.popup.output == b.output) {
             ui.box(0, r, theme.controlRadius(r.h), theme.hover);
         }

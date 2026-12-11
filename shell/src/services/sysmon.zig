@@ -17,9 +17,61 @@ const devices = @import("../center/devices.zig");
 const bar_dock = @import("../surfaces/bar_dock.zig");
 const Shell = @import("../shell.zig").Shell;
 
+const loop_mod = @import("../core/loop.zig");
 const sample_interval_ms: u64 = 2000;
+
+/// The receive and send rates in bytes per second between two samples that
+/// are `dt_ns` apart. Null: the samples are too near or too far apart.
+pub fn netRate(prev: stats.NetTotals, cur: stats.NetTotals, dt_ns: u64) ?[2]u64 {
+    const max_ns = 3 * sample_interval_ms * std.time.ns_per_ms;
+    if (dt_ns < 500 * std.time.ns_per_ms or dt_ns > max_ns) return null;
+    const ms = dt_ns / std.time.ns_per_ms;
+    return .{
+        (cur.rx_bytes -| prev.rx_bytes) * 1000 / ms,
+        (cur.tx_bytes -| prev.tx_bytes) * 1000 / ms,
+    };
+}
+
+test "the network rate uses the real time and skips old samples" {
+    const a: stats.NetTotals = .{ .rx_bytes = 0, .tx_bytes = 0 };
+    const b: stats.NetTotals = .{ .rx_bytes = 4_000_000, .tx_bytes = 400 };
+    const s = std.time.ns_per_s;
+    try std.testing.expectEqual([2]u64{ 1_000_000, 100 }, netRate(a, b, 4 * s).?);
+    try std.testing.expect(netRate(a, b, 60 * s) == null);
+    try std.testing.expect(netRate(a, b, 100 * std.time.ns_per_ms) == null);
+}
 const gib_bytes: f32 = 1024.0 * 1024.0 * 1024.0;
 const gib_kib: f32 = 1024.0 * 1024.0;
+
+test "a value is a percent, or an amount in GiB" {
+    const Fake = struct {
+        buf: [32]u8 = undefined,
+        pub fn fmt(f: *@This(), comptime s: []const u8, args: anytype) []const u8 {
+            return std.fmt.bufPrint(&f.buf, s, args) catch "";
+        }
+    };
+    const eql = std.testing.expectEqualStrings;
+    var f: Fake = .{};
+    var m: SysMon = .{
+        .cpu_pct = 41.6,
+        .mem_pct = 38,
+        .mem_used_gib = 12.34,
+        .gpu_pct = 7,
+        .vram_pct = 30,
+        .vram_used_gib = 4.94,
+    };
+    try eql("38%", m.valueText(&f, .memory));
+    m.absolute = true;
+    try eql("42%", m.valueText(&f, .cpu));
+    try eql("12G", m.valueText(&f, .memory));
+    try eql("4.9G", m.valueText(&f, .gpu));
+    // No VRAM data: the GPU shows its percent.
+    m.vram_pct = null;
+    try eql("7%", m.valueText(&f, .gpu));
+}
+
+/// The metrics with a value in the Bar and the islands.
+pub const Metric = enum { cpu, memory, gpu };
 
 pub const SysMon = struct {
     shell: *Shell = undefined,
@@ -43,11 +95,16 @@ pub const SysMon = struct {
     root_used_gib: f32 = 0,
     root_total_gib: f32 = 0,
     net_prev: ?stats.NetTotals = null,
+    /// The time of net_prev (loop.nowNs).
+    net_prev_ns: u64 = 0,
     net_rx_bps: u64 = 0,
     net_tx_bps: u64 = 0,
     shell_pss_kib: u64 = 0,
     cpu_hist: stats.History = .{},
     mem_hist: stats.History = .{},
+    gpu_hist: stats.History = .{},
+    /// The system monitor cell beside the Dock shows its full view (bar_sysmon.zig).
+    island_open: bool = false,
     gpu_card: [16]u8 = @splat(0),
     gpu_card_len: u8 = 0,
     cpu_temp_path: [96]u8 = @splat(0),
@@ -59,6 +116,8 @@ pub const SysMon = struct {
     shown_gpu: u8 = 255,
     show_gpu: bool = true,
     show_vram: bool = true,
+    /// A copy of [resources] absolute_values.
+    absolute: bool = false,
     running: bool = false,
 
     /// The monitor must not move after init (the timer points into it).
@@ -68,6 +127,7 @@ pub const SysMon = struct {
             .shell = shell,
             .show_gpu = rc.show_gpu,
             .show_vram = rc.show_vram,
+            .absolute = rc.absolute_values,
         };
         try m.timer.init(&shell.loop, m, onTick);
         m.discover();
@@ -77,6 +137,24 @@ pub const SysMon = struct {
     pub fn deinit(m: *SysMon) void {
         m.running = false;
         m.timer.deinit(&m.shell.loop);
+    }
+
+    /// The text of the value of `k` in the arena of `ui`: a percent, or the used
+    /// amount when `absolute` is set (memory, and VRAM for the GPU, in GiB). The CPU
+    /// and a GPU without VRAM data have no amount: they show a percent.
+    pub fn valueText(m: *const SysMon, ui: anytype, k: Metric) []const u8 {
+        const gib: ?f32 = if (!m.absolute) null else switch (k) {
+            .cpu => null,
+            .memory => m.mem_used_gib,
+            .gpu => if (m.vram_pct != null) m.vram_used_gib else null,
+        };
+        if (gib) |g| return if (g < 10) ui.fmt("{d:.1}G", .{g}) else ui.fmt("{d:.0}G", .{g});
+        const pct = switch (k) {
+            .cpu => m.cpu_pct,
+            .memory => m.mem_pct,
+            .gpu => m.gpu_pct orelse 0,
+        };
+        return ui.fmt("{d:.0}%", .{std.math.clamp(pct, 0, 100)});
     }
 
     pub fn hasGpu(m: *const SysMon) bool {
@@ -93,6 +171,7 @@ pub const SysMon = struct {
         const cfg = m.shell.config.current;
         m.show_gpu = cfg.resources.show_gpu;
         m.show_vram = cfg.resources.show_vram;
+        m.absolute = cfg.resources.absolute_values;
         const pop_open = m.shell.popup.openPage() == .resources;
         const in_bar = cfg.bar.hasSlotKind(.resources, bar_dock.active(m.shell));
         const want = in_bar or pop_open;
@@ -158,12 +237,15 @@ pub const SysMon = struct {
             var net_buf: [2048]u8 = undefined;
             if (readStack("/proc/net/dev", &net_buf)) |nt| {
                 const cur = stats.NetTotals.parse(nt);
-                if (m.net_prev) |prev| {
-                    const sec: u64 = sample_interval_ms / 1000;
-                    m.net_rx_bps = (cur.rx_bytes -| prev.rx_bytes) / @max(1, sec);
-                    m.net_tx_bps = (cur.tx_bytes -| prev.tx_bytes) / @max(1, sec);
-                }
+                const now = loop_mod.nowNs();
+                // The rate uses the real time between the two samples. The network
+                // is read only while a view needs it, so an old sample gives no rate.
+                if (m.net_prev) |prev| if (netRate(prev, cur, now -| m.net_prev_ns)) |r| {
+                    m.net_rx_bps = r[0];
+                    m.net_tx_bps = r[1];
+                };
                 m.net_prev = cur;
+                m.net_prev_ns = now;
             }
             if (stats.statMount("/")) |ms| {
                 m.root_pct = ms.pct;
@@ -238,6 +320,7 @@ pub const SysMon = struct {
                 .vram_total = if (vram_total_text) |t| stats.number(t) else null,
             };
             if (g.busy_percent) |v| m.gpu_pct = @as(f32, @floatFromInt(@min(v, 100)));
+            if (m.gpu_pct) |gp| m.gpu_hist.push(gp / 100.0);
             m.vram_pct = g.vramPercent();
             if (g.vram_used) |u| m.vram_used_gib = @as(f32, @floatFromInt(u)) / gib_bytes;
             if (g.vram_total) |t| m.vram_total_gib = @as(f32, @floatFromInt(t)) / gib_bytes;
@@ -251,16 +334,19 @@ fn onTick(context: *anyopaque) void {
     if (!m.running) return;
     const sh = m.shell;
     const pop_open = sh.popup.openPage() == .resources;
-    m.sampleOpts(pop_open);
+    m.sampleOpts(pop_open or m.island_open);
     m.timer.after(sample_interval_ms);
-    if (sh.config.current.bar.hasSlotKind(.resources, bar_dock.active(sh))) {
+    const beside = bar_dock.active(sh);
+    if (sh.config.current.bar.hasSlotKind(.resources, beside)) {
         const rc: u8 = @intFromFloat(@round(std.math.clamp(m.cpu_pct, 0, 100)));
         const rm: u8 = @intFromFloat(@round(std.math.clamp(m.mem_pct, 0, 100)));
         const rg: u8 = if (m.gpu_pct) |g|
             @intFromFloat(@round(std.math.clamp(g, 0, 100)))
         else
             254;
-        if (rc != m.shown_cpu or rm != m.shown_mem or rg != m.shown_gpu) {
+        // Beside the Dock the cell draws charts: they move with each sample. An
+        // amount can change while its percent stays.
+        if (beside or m.absolute or rc != m.shown_cpu or rm != m.shown_mem or rg != m.shown_gpu) {
             m.shown_cpu = rc;
             m.shown_mem = rm;
             m.shown_gpu = rg;

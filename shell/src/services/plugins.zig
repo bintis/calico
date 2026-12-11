@@ -11,6 +11,7 @@ const config = @import("../core/config.zig");
 const files = @import("../core/files.zig");
 const loop_mod = @import("../core/loop.zig");
 const proc = @import("../core/proc.zig");
+const i18n = @import("../core/i18n.zig");
 const clipboard = @import("clipboard.zig");
 const timer_mod = @import("../core/timer.zig");
 const Shell = @import("../shell.zig").Shell;
@@ -103,6 +104,9 @@ pub const Plugin = struct {
     on_scroll_down: Text(256) = .{},
     /// One line shown in the settings program.
     description: Text(96) = .{},
+    /// The Chinese name and description. Empty: `name` and `description`.
+    name_zh: Text(64) = .{},
+    description_zh: Text(96) = .{},
     /// Command of the dropdown window. A click on the applet opens it in a
     /// terminal below the applet; the next click closes it.
     window: Text(256) = .{},
@@ -159,6 +163,18 @@ pub const Plugin = struct {
 
     pub fn hasMenu(p: *const Plugin) bool {
         return p.menu_n > 0 or p.act1_lbl.len > 0 or p.act2_lbl.len > 0;
+    }
+
+    /// The name in the language of the user. `name` stays the key of a slot.
+    pub fn title(p: *const Plugin) []const u8 {
+        if (i18n.lang == .zh and p.name_zh.len > 0) return p.name_zh.slice();
+        return p.name.slice();
+    }
+
+    /// The description in the language of the user.
+    pub fn about(p: *const Plugin) []const u8 {
+        if (i18n.lang == .zh and p.description_zh.len > 0) return p.description_zh.slice();
+        return p.description.slice();
     }
 };
 
@@ -373,6 +389,31 @@ pub const Manager = struct {
             p.w = std.math.clamp(pw, 140, 800);
             p.h = std.math.clamp(ph, 80, 600);
             _ = saveManifest(p);
+        } else if (eql(u8, sub, "options") or eql(u8, sub, "option")) {
+            if (eql(u8, sub, "options")) {
+                for (p.options.slice()) |*o| w.print("{s}\t{s}\t{s}\t{s}\n", .{
+                    o.key.slice(), @tagName(o.kind), o.current(), o.spec.slice(),
+                }) catch {};
+                return;
+            }
+            const key = it.next() orelse return errW(w, "missing key");
+            const value = std.mem.trim(u8, it.rest(), " ");
+            const o = p.options.find(key) orelse return errW(w, "unknown option\nusage: calicoctl plugins options ID");
+            const valid = switch (o.kind) {
+                .toggle => eql(u8, value, "true") or eql(u8, value, "false"),
+                .choice => for (0..o.choiceCount()) |i| {
+                    if (eql(u8, o.choiceAt(i).?.value, value)) break true;
+                } else false,
+            };
+            if (!valid) return errW(w, "invalid value\nusage: calicoctl plugins options ID");
+            p.options.set(key, value);
+            _ = saveManifest(p);
+            var cmd_buf: [2048]u8 = undefined;
+            const hook = p.on_settings.slice();
+            if (hook.len > 0) if (buildShellCmd(&cmd_buf, p, hook)) |cmd| {
+                _ = proc.launch(&.{ "/bin/sh", "-c", cmd });
+            };
+            w.writeAll("ok\n") catch {};
         } else if (eql(u8, sub, "trigger")) {
             const action = it.next() orelse "click";
             if (eql(u8, action, "window")) {
@@ -452,8 +493,8 @@ fn exportTheme(w: *std.Io.Writer) !void {
         "CALICO_THEME_ACCENT='#{x:0>6}' CALICO_THEME_OPACITY={d:.2} " ++
         "CALICO_GLASS_OPACITY={d:.2} CALICO_PANEL_OPACITY={d:.2} " ++
         "CALICO_THEME_LIGHT={d} && ", .{
-        theme.base_bg_hex,  theme.text_hex,  theme.accent_hex,
-        theme.window_bg[3], theme.glass_raw, std.math.clamp(theme.glass_l2[3], 0, 1),
+        theme.base_bg_hex,            theme.text_hex,  theme.accent_hex,
+        theme.window_bg[3],           theme.glass_raw, std.math.clamp(theme.glass_l2[3], 0, 1),
         @intFromBool(theme.is_light),
     });
 }
@@ -475,8 +516,8 @@ pub fn expandPath(buf: []u8, p: *const Plugin, raw: []const u8) ?[:0]const u8 {
         const name = raw[1..end];
         rest = raw[end..];
         const dirs = .{
-            .{ "XDG_RUNTIME_DIR", "" },          .{ "XDG_STATE_HOME", "/.local/state" },
-            .{ "XDG_CONFIG_HOME", "/.config" },  .{ "XDG_CACHE_HOME", "/.cache" },
+            .{ "XDG_RUNTIME_DIR", "" },            .{ "XDG_STATE_HOME", "/.local/state" },
+            .{ "XDG_CONFIG_HOME", "/.config" },    .{ "XDG_CACHE_HOME", "/.cache" },
             .{ "XDG_DATA_HOME", "/.local/share" }, .{ "HOME", "" },
         };
         inline for (dirs) |d| if (std.mem.eql(u8, name, d[0])) {
@@ -608,9 +649,9 @@ pub fn parseManifest(p: *Plugin, text: []const u8) void {
         const k = std.mem.trim(u8, line[0..eq], " \t");
         const v = unquote(line[eq + 1 ..]);
         inline for (.{
-            "name",           "icon",        "exec",     "on_click", "on_right_click",
-            "on_scroll_up",   "on_scroll_down", "description", "window", "terminal",
-            "on_settings",
+            "name",         "icon",           "exec",           "on_click", "on_right_click",
+            "on_scroll_up", "on_scroll_down", "description",    "window",   "terminal",
+            "on_settings",  "name_zh",        "description_zh",
         }) |f| if (eql(u8, k, f)) @field(p, f).set(v);
         if (eql(u8, k, "option")) p.options.define(v);
         if (std.mem.startsWith(u8, k, "wallpaper.")) p.wallpaper.setKey(k[10..], v);
@@ -721,14 +762,17 @@ pub fn saveManifest(p: *const Plugin) bool {
             "on_scroll_up = \"{s}\"\non_scroll_down = \"{s}\"\n" ++
             "x = {d}\ny = {d}\nw = {d}\nh = {d}\n",
         .{
-            p.name.slice(),           @tagName(p.kind),         @tagName(p.zone),
-            p.enabled,                p.interval_ms,            p.icon.slice(),
-            p.exec.slice(),           p.on_click.slice(),       p.on_right_click.slice(),
-            p.on_scroll_up.slice(),   p.on_scroll_down.slice(), p.x,
-            p.y,                      p.w,                      p.h,
+            p.name.slice(),         @tagName(p.kind),         @tagName(p.zone),
+            p.enabled,              p.interval_ms,            p.icon.slice(),
+            p.exec.slice(),         p.on_click.slice(),       p.on_right_click.slice(),
+            p.on_scroll_up.slice(), p.on_scroll_down.slice(), p.x,
+            p.y,                    p.w,                      p.h,
         },
     ) catch return false;
-    inline for (.{ "description", "window", "terminal", "on_settings" }) |f| {
+    const texts = .{
+        "description", "window", "terminal", "on_settings", "name_zh", "description_zh",
+    };
+    inline for (texts) |f| {
         if (@field(p, f).len > 0) w.print(f ++ " = \"{s}\"\n", .{@field(p, f).slice()}) catch
             return false;
     }
@@ -754,7 +798,7 @@ pub fn saveManifest(p: *const Plugin) bool {
 fn outputHash(p: *const Plugin) u64 {
     var h = std.hash.Wyhash.init(0);
     inline for (.{
-        &p.text, &p.sub, &p.detail, &p.badge, &p.out_icon,
+        &p.text,     &p.sub,      &p.detail,   &p.badge,    &p.out_icon,
         &p.act1_lbl, &p.act1_cmd, &p.act2_lbl, &p.act2_cmd,
     }) |f| h.update(f.slice());
     h.update(std.mem.asBytes(&p.menu_n));
@@ -771,10 +815,9 @@ pub fn parsePluginOutput(p: *Plugin, stdout: []const u8) bool {
     const eql = std.mem.eql;
     const before = outputHash(p);
     const kvs = .{
-        .{ "text", "text" }, .{ "sub", "sub" }, .{ "detail", "detail" },
-        .{ "badge", "badge" }, .{ "icon", "out_icon" },
-        .{ "action1_label", "act1_lbl" }, .{ "action1_cmd", "act1_cmd" },
-        .{ "action2_label", "act2_lbl" }, .{ "action2_cmd", "act2_cmd" },
+        .{ "text", "text" },            .{ "sub", "sub" },                .{ "detail", "detail" },
+        .{ "badge", "badge" },          .{ "icon", "out_icon" },          .{ "action1_label", "act1_lbl" },
+        .{ "action1_cmd", "act1_cmd" }, .{ "action2_label", "act2_lbl" }, .{ "action2_cmd", "act2_cmd" },
     };
     inline for (kvs) |pair| @field(p, pair[1]).len = 0;
     for (0..max_menu) |mi| {
@@ -859,7 +902,6 @@ pub fn scaffoldPlugin(base_override: ?[]const u8, id: []const u8, kind: Kind) bo
     _ = linux.chmod(sh_p.ptr, 0o755);
     return true;
 }
-
 
 // --- Install and remove -----------------------------------------------------
 
@@ -976,6 +1018,14 @@ test "wallpaper contribution keys and contribution paths" {
 test "plugin manifest, kv output parser, and scaffold round trip" {
     var p: Plugin = .{};
     parseManifest(&p, "name = \"Demo\"\nkind = \"both\"\nzone = \"left\"\ninterval_ms = 1000\n");
+    try std.testing.expectEqualStrings("Demo", p.title());
+    parseManifest(&p, "name_zh = \"Demo zh\"\n");
+    const was = i18n.lang;
+    defer i18n.lang = was;
+    i18n.lang = .zh;
+    try std.testing.expectEqualStrings("Demo zh", p.title());
+    i18n.lang = .en;
+    try std.testing.expectEqualStrings("Demo", p.title());
     try std.testing.expectEqualStrings("Demo", p.name.slice());
     try std.testing.expectEqual(Kind.both, p.kind);
     try std.testing.expectEqual(config.BarZone.left, p.zone);

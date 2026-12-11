@@ -88,7 +88,10 @@ pub const Icons = struct {
     }
 
     pub fn attachLoop(
-        ic: *Icons, lp: *loop_mod.Loop, ctx: *anyopaque, cb: *const fn (*anyopaque) void,
+        ic: *Icons,
+        lp: *loop_mod.Loop,
+        ctx: *anyopaque,
+        cb: *const fn (*anyopaque) void,
     ) void {
         if (ic.efd >= 0) return;
         const rc = linux.eventfd(0, linux.EFD.CLOEXEC | linux.EFD.NONBLOCK);
@@ -152,7 +155,6 @@ pub const Icons = struct {
         memory.trimHeap();
     }
 
-
     fn scanTheme(
         ic: *Icons,
         bases: []const []const u8,
@@ -169,7 +171,10 @@ pub const Icons = struct {
             const ts = theme_tmp.allocator();
             const root = std.fmt.bufPrint(&rbuf, "{s}/{s}", .{ base, name }) catch continue;
             const ip = std.fmt.bufPrintSentinel(
-                &ibuf, "{s}/index.theme", .{root}, 0,
+                &ibuf,
+                "{s}/index.theme",
+                .{root},
+                0,
             ) catch continue;
             const text = files.read(ts, ip, 256 << 10) orelse {
                 if (std.ascii.eqlIgnoreCase(name, "hicolor")) {
@@ -206,7 +211,10 @@ pub const Icons = struct {
             const p = files.joinZ(arena, &.{ root, sp.sub }) orelse continue;
             if (c.access(p.ptr, c.R_OK) != 0) continue;
             ic.dirs.append(ic.gpa, .{
-                .path = p, .size = sp.size, .scalable = sp.scal, .symbolic = false,
+                .path = p,
+                .size = sp.size,
+                .scalable = sp.scal,
+                .symbolic = false,
                 .theme = ic.themes,
             }) catch {};
         }
@@ -388,12 +396,16 @@ pub const Icons = struct {
                 if (strict and !d.scalable and d.size < 32) continue;
                 if (has_ext) {
                     const p = std.fmt.bufPrintSentinel(
-                        &buffer, "{s}/{s}", .{ d.path, name }, 0,
+                        &buffer,
+                        "{s}/{s}",
+                        .{ d.path, name },
+                        0,
                     ) catch continue;
                     if (c.access(p.ptr, c.R_OK) == 0) {
                         const z = files.joinZ(arena, &.{p}) orelse continue;
                         const cand: Found = .{
-                            .path = z, .svg = std.mem.endsWith(u8, name, ".svg"),
+                            .path = z,
+                            .svg = std.mem.endsWith(u8, name, ".svg"),
                             .size = if (d.scalable) 0 else d.size,
                         };
                         if (best == null) best_theme = d.theme;
@@ -403,12 +415,17 @@ pub const Icons = struct {
                 }
                 for ([_][]const u8{ "svg", "png", "webp", "jpg" }) |ext| {
                     const p = std.fmt.bufPrintSentinel(
-                        &buffer, "{s}/{s}.{s}", .{ d.path, name, ext }, 0,
+                        &buffer,
+                        "{s}/{s}.{s}",
+                        .{ d.path, name, ext },
+                        0,
                     ) catch continue;
                     if (c.access(p.ptr, c.R_OK) != 0) continue;
                     const z = files.joinZ(arena, &.{p}) orelse continue;
                     const cand: Found = .{
-                        .path = z, .svg = ext[0] == 's', .size = if (d.scalable) 0 else d.size,
+                        .path = z,
+                        .svg = ext[0] == 's',
+                        .size = if (d.scalable) 0 else d.size,
                     };
                     if (best == null) best_theme = d.theme;
                     if (best == null or better(cand, best.?, px)) best = cand;
@@ -417,7 +434,10 @@ pub const Icons = struct {
             if (best == null) for (ic.pixmaps.items) |dir| {
                 if (has_ext) {
                     const p = std.fmt.bufPrintSentinel(
-                        &buffer, "{s}/{s}", .{ dir, name }, 0,
+                        &buffer,
+                        "{s}/{s}",
+                        .{ dir, name },
+                        0,
                     ) catch continue;
                     if (best == null and c.access(p.ptr, c.R_OK) == 0) {
                         const z = files.joinZ(arena, &.{p}) orelse continue;
@@ -427,7 +447,10 @@ pub const Icons = struct {
                 }
                 for ([_][]const u8{ "svg", "png", "webp", "jpg" }) |ext| {
                     const p = std.fmt.bufPrintSentinel(
-                        &buffer, "{s}/{s}.{s}", .{ dir, name, ext }, 0,
+                        &buffer,
+                        "{s}/{s}.{s}",
+                        .{ dir, name, ext },
+                        0,
                     ) catch continue;
                     if (best == null and c.access(p.ptr, c.R_OK) == 0) {
                         const z = files.joinZ(arena, &.{p}) orelse continue;
@@ -445,7 +468,11 @@ pub const Icons = struct {
     }
 
     pub fn drawFirstExisting(
-        ic: *Icons, ui: *Ui, names: []const []const u8, r: Rect, label: []const u8,
+        ic: *Icons,
+        ui: *Ui,
+        names: []const []const u8,
+        r: Rect,
+        label: []const u8,
     ) bool {
         for (names) |nm| {
             if (ic.exists(nm)) {
@@ -516,13 +543,22 @@ pub const Icons = struct {
     }
 
     pub fn drawSystemFile(
-        ic: *Icons, ui: *Ui, filename: []const u8, r: Rect, label: []const u8,
+        ic: *Icons,
+        ui: *Ui,
+        filename: []const u8,
+        r: Rect,
+        label: []const u8,
     ) bool {
         return ic.drawFirstExisting(ui, fileMimeIcons(filename), r, label);
     }
 
     pub fn drawAt(
-        ic: *Icons, ui: *Ui, name: []const u8, r: Rect, raster_w: f32, label: []const u8,
+        ic: *Icons,
+        ui: *Ui,
+        name: []const u8,
+        r: Rect,
+        raster_w: f32,
+        label: []const u8,
     ) void {
         if (r.w <= 0 or r.h <= 0) return;
         const rw = if (raster_w > 0) raster_w else r.w;
@@ -608,7 +644,7 @@ pub const Icons = struct {
                 var tmp: std.heap.ArenaAllocator = .init(gpa);
                 defer tmp.deinit();
                 var loaded = false;
-            ic.decoded = true;
+                ic.decoded = true;
                 const a = tmp.allocator();
                 if (files.joinZ(a, &.{path})) |pz| if (files.read(a, pz, 4 << 20)) |bytes| {
                     if (images.decode(gpa, bytes, @min(px, 96))) |img| {
@@ -640,7 +676,7 @@ pub const Icons = struct {
         return false;
     }
 
-    fn markFailed(ic: *Icons, key: []const u8) void {
+    pub fn markFailed(ic: *Icons, key: []const u8) void {
         const stored = ic.arena.allocator().alloc(u8, key.len) catch return;
         var w = std.Io.Writer.fixed(stored);
         w.writeAll(key) catch return;
@@ -693,8 +729,10 @@ pub const Icons = struct {
         const rpx = @min(px, 96);
         if (ic.cacheGet(name, rpx)) |cached| {
             ui.canvas.atlas.picture(key, .{
-                .format = .rgba8, .width = cached.width,
-                .height = cached.height, .bytes = cached.pixels,
+                .format = .rgba8,
+                .width = cached.width,
+                .height = cached.height,
+                .bytes = cached.pixels,
             }) catch {};
             return;
         }
@@ -714,8 +752,10 @@ pub const Icons = struct {
                     if (ic.job_img) |img| {
                         ic.job_img = null;
                         ui.canvas.atlas.picture(jk, .{
-                            .format = .rgba8, .width = img.width,
-                            .height = img.height, .bytes = img.pixels,
+                            .format = .rgba8,
+                            .width = img.width,
+                            .height = img.height,
+                            .bytes = img.pixels,
                         }) catch {};
                         const jn = ic.job_name[0..ic.job_name_len];
                         const kept = jn.len > 0 and ic.cachePut(jn, ic.job_px, img);
@@ -732,8 +772,10 @@ pub const Icons = struct {
                     ic.resetJob(false);
                     if (ic.cacheGet(name, rpx)) |kept| {
                         ui.canvas.atlas.picture(key, .{
-                            .format = .rgba8, .width = kept.width,
-                            .height = kept.height, .bytes = kept.pixels,
+                            .format = .rgba8,
+                            .width = kept.width,
+                            .height = kept.height,
+                            .bytes = kept.pixels,
                         }) catch {};
                         return;
                     }
@@ -762,14 +804,19 @@ pub const Icons = struct {
             ic.job_img = null;
             ic.job_done = false;
             ic.thread = std.Thread.spawn(
-                .{ .stack_size = 512 << 10 }, workerMain, .{ic},
+                .{ .stack_size = 512 << 10 },
+                workerMain,
+                .{ic},
             ) catch null;
             if (ic.thread != null) return;
         }
         ic.decoded = true;
         const img = decodeFile(ic.gpa, f.path, rpx) orelse return ic.markFailed(key);
         ui.canvas.atlas.picture(key, .{
-            .format = .rgba8, .width = img.width, .height = img.height, .bytes = img.pixels,
+            .format = .rgba8,
+            .width = img.width,
+            .height = img.height,
+            .bytes = img.pixels,
         }) catch {};
         if (!ic.cachePut(name, rpx, img)) img.deinit(ic.gpa);
     }
@@ -902,8 +949,8 @@ pub fn fileMimeIcons(filename: []const u8) []const []const u8 {
 /// for the desktop icons.
 fn contextUsed(value: []const u8) bool {
     const used = [_][]const u8{
-        "Applications", "Apps", "Places", "MimeTypes", "Mimetypes",
-        "Status", "Panel", "Devices", "Categories",
+        "Applications", "Apps",  "Places",  "MimeTypes",  "Mimetypes",
+        "Status",       "Panel", "Devices", "Categories",
     };
     for (used) |u| if (std.mem.eql(u8, value, u)) return true;
     return false;
@@ -919,28 +966,12 @@ fn better(a: Found, b: Found, px: u32) bool {
 /// Opaque area (alpha 24 or more) of an RGBA image as fractions of its
 /// size: x0, y0, x1, y1. An image without opaque pixels gives all zeros.
 pub fn opaqueBounds(img: images.Image) [4]f32 {
-    var x0: u32 = img.width;
-    var y0: u32 = img.height;
-    var x1: u32 = 0;
-    var y1: u32 = 0;
-    var y: u32 = 0;
-    while (y < img.height) : (y += 1) {
-        const row = img.pixels[@as(usize, y) * img.width * 4 ..][0 .. @as(usize, img.width) * 4];
-        var x: u32 = 0;
-        while (x < img.width) : (x += 1) {
-            if (row[@as(usize, x) * 4 + 3] < 24) continue;
-            x0 = @min(x0, x);
-            x1 = @max(x1, x);
-            y0 = @min(y0, y);
-            y1 = @max(y1, y);
-        }
-    }
-    if (x1 < x0 or y1 < y0) return @splat(0);
+    const b = images.opaqueBox(img, 24) orelse return @splat(0);
     const w: f32 = @floatFromInt(img.width);
     const h: f32 = @floatFromInt(img.height);
     return .{
-        @as(f32, @floatFromInt(x0)) / w, @as(f32, @floatFromInt(y0)) / h,
-        @as(f32, @floatFromInt(x1 + 1)) / w, @as(f32, @floatFromInt(y1 + 1)) / h,
+        @as(f32, @floatFromInt(b[0])) / w, @as(f32, @floatFromInt(b[1])) / h,
+        @as(f32, @floatFromInt(b[2])) / w, @as(f32, @floatFromInt(b[3])) / h,
     };
 }
 
@@ -1065,9 +1096,17 @@ pub fn categoryIcon(name: []const u8, label: []const u8) ?ui_mod.Icon {
 
 fn jewelFor(name: []const u8, label: []const u8, cat: ?ui_mod.Icon) Jewel {
     const idx: ?usize = if (cat) |ic| switch (ic) {
-        .terminal => 5, .globe => 0, .folder => 3, .sliders => 6,
-        .music, .play => 4, .settings => 2, .file => 7, .bell => 1,
-        .trash => 4, .calculator => 6, else => null,
+        .terminal => 5,
+        .globe => 0,
+        .folder => 3,
+        .sliders => 6,
+        .music, .play => 4,
+        .settings => 2,
+        .file => 7,
+        .bell => 1,
+        .trash => 4,
+        .calculator => 6,
+        else => null,
     } else null;
     if (idx) |i| return aero_jewels[i];
     const h = std.hash.Wyhash.hash(11, if (label.len > 0) label else name);
@@ -1076,8 +1115,13 @@ fn jewelFor(name: []const u8, label: []const u8, cat: ?ui_mod.Icon) Jewel {
 
 fn neonFor(name: []const u8, label: []const u8, cat: ?ui_mod.Icon) NeonPair {
     const idx: ?usize = if (cat) |ic| switch (ic) {
-        .terminal, .settings => 0, .globe => 5, .folder => 3,
-        .sliders => 1, .music, .play => 2, .file, .bell => 4, else => null,
+        .terminal, .settings => 0,
+        .globe => 5,
+        .folder => 3,
+        .sliders => 1,
+        .music, .play => 2,
+        .file, .bell => 4,
+        else => null,
     } else null;
     if (idx) |i| return neon_colors[i];
     const h = std.hash.Wyhash.hash(29, if (label.len > 0) label else name);
@@ -1099,7 +1143,12 @@ fn firstGlyph(buf: *[4]u8, label: []const u8, name: []const u8) []const u8 {
 }
 
 pub fn ringAngle(
-    ui: *Ui, r: Rect, radius: f32, w: f32, angle: f32, stops: []const zui.Stop,
+    ui: *Ui,
+    r: Rect,
+    radius: f32,
+    w: f32,
+    angle: f32,
+    stops: []const zui.Stop,
 ) void {
     var commands: [24]zui.Command = undefined;
     var n: usize = 0;
@@ -1148,7 +1197,8 @@ pub fn drawMonoSquircle(ui: *Ui, r: Rect, rad: f32, light_surface: bool) void {
     const inner_rad = @max(@as(f32, 0), rad - 0.5);
     if (light_surface) {
         ui.scene.item(0, .{ .box = .{
-            .rect = r, .radii = @splat(rad),
+            .rect = r,
+            .radii = @splat(rad),
             .fill = .{ .gradient = .{ .linear = .{ .angle_degrees = 180, .stops = &.{
                 .{ .color = theme.rgb(0xF8FAFD, 0.91), .position = 0 },
                 .{ .color = theme.rgb(0xECEFF6, 0.87), .position = 1 },
@@ -1189,7 +1239,8 @@ fn drawAeroGlaze(ui: *Ui, r: Rect, rad: f32, top_a: f32, bot_a: f32) void {
 
 fn drawJewelBody(ui: *Ui, r: Rect, rad: f32, jewel: Jewel, mid_pos: f32, edge: zui.Color) void {
     ui.scene.item(0, .{ .box = .{
-        .rect = r, .radii = @splat(rad),
+        .rect = r,
+        .radii = @splat(rad),
         .fill = .{ .gradient = .{ .linear = .{ .angle_degrees = 180, .stops = &.{
             .{ .color = theme.rgb(jewel.top, 0.96), .position = 0 },
             .{ .color = theme.rgb(jewel.mid, 0.94), .position = mid_pos },
@@ -1200,8 +1251,14 @@ fn drawJewelBody(ui: *Ui, r: Rect, rad: f32, jewel: Jewel, mid_pos: f32, edge: z
 }
 
 fn drawShadowGlyph(
-    ui: *Ui, r: Rect, label: []const u8, name: []const u8,
-    sz: f32, dy: f32, sh: zui.Color, fg: zui.Color,
+    ui: *Ui,
+    r: Rect,
+    label: []const u8,
+    name: []const u8,
+    sz: f32,
+    dy: f32,
+    sh: zui.Color,
+    fg: zui.Color,
 ) void {
     var gbuf: [4]u8 = undefined;
     const g = firstGlyph(&gbuf, label, name);
@@ -1210,19 +1267,24 @@ fn drawShadowGlyph(
 }
 
 fn drawRadialGlow(
-    ui: *Ui, r: Rect, rad: f32, pad_px: f32, ctr: [2]f32, gr: [2]f32, hex: u24, a: f32,
+    ui: *Ui,
+    r: Rect,
+    rad: f32,
+    pad_px: f32,
+    ctr: [2]f32,
+    gr: [2]f32,
+    hex: u24,
+    a: f32,
 ) void {
     ui.scene.item(0, .{ .box = .{
-        .rect = ui_mod.inset(r, pad_px), .radii = @splat(@max(@as(f32, 0), rad - pad_px)),
+        .rect = ui_mod.inset(r, pad_px),
+        .radii = @splat(@max(@as(f32, 0), rad - pad_px)),
         .fill = .{ .gradient = .{ .radial = .{ .center = ctr, .radius = gr, .stops = &.{
             .{ .color = theme.rgb(hex, a), .position = 0 },
             .{ .color = theme.rgb(hex, 0), .position = 1 },
         } } } },
     } });
 }
-
-
-
 
 pub fn tile(ui: *Ui, r: Rect, label: []const u8) void {
     const moved = r.x != 0 or r.y != 0;
@@ -1235,7 +1297,14 @@ pub fn tile(ui: *Ui, r: Rect, label: []const u8) void {
     drawJewelBody(ui, lr, rad, jewel, 0.55, theme.rgb(0xFFFFFF, 0.26));
     drawAeroGlaze(ui, ui_mod.inset(lr, 1), @max(@as(f32, 0), rad - 1), 0.30, 0.02);
     drawShadowGlyph(
-        ui, lr, label, "", lr.w * 0.46, 1, theme.rgb(0, 0.30), theme.rgb(0xFFFFFF, 0.96),
+        ui,
+        lr,
+        label,
+        "",
+        lr.w * 0.46,
+        1,
+        theme.rgb(0, 0.30),
+        theme.rgb(0xFFFFFF, 0.96),
     );
 }
 

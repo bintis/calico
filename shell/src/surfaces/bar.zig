@@ -40,9 +40,25 @@ const Ui = ui_mod.Ui;
 const Rect = ui_mod.Rect;
 
 pub const Id = enum(u32) {
-    none = 0, launcher = 1, title, clock, tiling, volume, network,
-    notifications, power, media, show_desktop, resources, ime,
-    weather, battery, tray_more, workspace = 0x100, _,
+    none = 0,
+    launcher = 1,
+    title,
+    clock,
+    tiling,
+    volume,
+    network,
+    notifications,
+    power,
+    media,
+    show_desktop,
+    resources,
+    ime,
+    weather,
+    battery,
+    tray_more,
+    power_more,
+    workspace = 0x100,
+    _,
 };
 
 pub const RunningApp = struct { class: []const u8, address: []const u8 };
@@ -129,7 +145,7 @@ pub const Bar = struct {
     output: *Output,
     surface: *Surface,
     /// Item rectangles of the last build (popup anchors).
-    anchors: [16]Rect = @splat(.{}),
+    anchors: [@backingInt(Id.power_more) + 1]Rect = @splat(.{}),
     /// The clock/capsule rectangle (state command, measure script).
     pill: Rect = .{},
     indicator: bool = false,
@@ -163,6 +179,11 @@ pub const Bar = struct {
     pill_input_active: bool = false,
     /// Beside the Dock (bar_dock.zig): the group of the islands is at the hidden place.
     beside_off: bool = false,
+    /// Beside the Dock: the slide of the panels in this build (bar_dock.slidePanel).
+    beside_motion: bar_dock.Motion = .{},
+    /// Beside the Dock: how much each side (left, right) is one island with the
+    /// Dock, 0 to 1. The Dock reads it for its own ends (dock.zig).
+    fuse: [2]f32 = .{ 0, 0 },
     /// The canvas of the last build beside the Dock. A new canvas has a new scene.
     last_canvas: ?*zui.Canvas = null,
     /// The pointer is on the bar surface.
@@ -173,6 +194,10 @@ pub const Bar = struct {
     panel_w: [32]f32 = @splat(0),
     /// Beside the Dock: the tray items are in view (the chevron opens them).
     tray_open: bool = false,
+    /// Beside the Dock: the power item is in view (the arrow opens it).
+    power_open: bool = false,
+    /// Beside the Dock: the motion of the system monitor cell (bar_sysmon.zig).
+    sysmon_cell: @import("bar_sysmon.zig").Anim = .{},
     /// Per-slot anchors & metadata for custom multi-instance bar layouts.
     slot_rects: [config.max_slots]Rect = @splat(.{}),
     slot_kinds: [config.max_slots]config.AppletKind = @splat(.spacer),
@@ -216,22 +241,23 @@ pub const Bar = struct {
 
     pub fn destroy(b: *Bar) void {
         bar_dock.release(b);
+        b.shell.floats.forget(b.output);
         if (weather_mod.state.shell == b.shell) weather_mod.state.shell = null;
         b.surface.destroy();
         b.shell.gpa.destroy(b);
     }
 
     pub fn anchor(b: *const Bar, id: Id) Rect {
-        const i = @intFromEnum(id);
+        const i = @backingInt(id);
         return if (i < b.anchors.len) b.anchors[i] else .{};
     }
 
     pub fn hitId(b: *const Bar, id: Id) u32 {
-        return if (b.cur_slot_idx) |si| id_slot_base + si else @intFromEnum(id);
+        return if (b.cur_slot_idx) |si| id_slot_base + si else @backingInt(id);
     }
 
     pub fn recordSlot(b: *Bar, id: Id, r: Rect) void {
-        b.anchors[@intFromEnum(id)] = r;
+        b.anchors[@backingInt(id)] = r;
         if (b.cur_slot_idx) |si| {
             if (si < b.slot_rects.len) b.slot_rects[si] = r;
         }
@@ -380,26 +406,39 @@ fn collectApps(b: *Bar) void {
     if (has_normal_on_saved) b.saved_n = 0;
 }
 
-pub fn workspaceCount(b: *const Bar) usize {
+/// The workspaces with a cell in the bar, the islands and the Dock (dock_ws.zig), in
+/// ascending order: the workspaces of the monitor of the bar that exist, and the active
+/// workspace. The compositor keeps a workspace while it has windows, is active, or is
+/// persistent. Ids above 16 have no cell.
+pub fn workspaceIds(b: *const Bar, buf: *[16]i64) []const i64 {
     const snap = b.shell.comp.snapshot;
     const mon = snap.monitor(b.output.nameText());
     const active: i64 = if (mon) |m| m.activeWorkspace.id else 1;
-    var max_id: i64 = @max(active, 1);
-    for (snap.workspaces) |w| if (w.id > 0 and w.id <= 16) {
-        if (mon != null and !std.mem.eql(u8, w.monitor, mon.?.name)) continue;
-        max_id = @max(max_id, w.id);
-    };
-    return @intCast(@min(@max(max_id, 4), 16));
+    var n: usize = 0;
+    for (buf, 1..) |_, i| {
+        const id: i64 = @intCast(i);
+        const here = for (snap.workspaces) |w| {
+            if (w.id == id and (mon == null or std.mem.eql(u8, w.monitor, mon.?.name))) break true;
+        } else false;
+        if (!here and id != active) continue;
+        buf[n] = id;
+        n += 1;
+    }
+    return buf[0..n];
 }
 
-const res_seg_w: f32 = 46;
 const res_seg_gap: f32 = 8;
 const res_pad_x: f32 = 7;
+
+/// The width of one value segment. An amount ("12.3G") is wider than a percent.
+fn resSegW(sh: *const Shell) f32 {
+    return if (sh.sysmon.absolute) 52 else 46;
+}
 
 fn measureResources(sh: *const Shell) f32 {
     const st = readSysStats(sh);
     const segs: f32 = if (st.gpu_pct != null) 3 else 2;
-    return res_pad_x * 2 + segs * res_seg_w + (segs - 1) * res_seg_gap;
+    return res_pad_x * 2 + segs * resSegW(sh) + (segs - 1) * res_seg_gap;
 }
 
 pub fn measureApplet(ui: *Ui, b: *const Bar, a: Applet, clock_text: []const u8) f32 {
@@ -425,6 +464,17 @@ pub fn measureApplet(ui: *Ui, b: *const Bar, a: Applet, clock_text: []const u8) 
     };
 }
 
+/// The bar option ime_icon: the icon of the current input method in `r`.
+/// The text badge keeps the width of the cell, so the cell width stays stable.
+/// Returns false when the option is off or the method has no icon file.
+pub fn imeLogo(ui: *Ui, sh: *Shell, r: Rect) bool {
+    if (!sh.config.current.bar.ime_icon) return false;
+    const kp = &sh.kimpanel;
+    const im = kp.current_im.slice();
+    const ink = theme.text_primary;
+    return sh.icons.drawImLogo(&sh.tray.overrides, sh.gpa, ui, kp.imIcon(), im, r, ink);
+}
+
 fn iconSlot(ui: *Ui, b: *Bar, id: Id, x: f32, y: f32, icon: ui_mod.Icon, col: zui.Color) f32 {
     const r: Rect = .{ .x = x, .y = y, .w = 32, .h = theme.item_height };
     const rad = theme.controlRadius(r.h);
@@ -435,7 +485,17 @@ fn iconSlot(ui: *Ui, b: *Bar, id: Id, x: f32, y: f32, icon: ui_mod.Icon, col: zu
 }
 
 /// Without bars, the icon and the value move down to the vertical center of the item.
-fn drawResourceSeg(ui: *Ui, x: f32, y0: f32, icon: ui_mod.Icon, pct: f32, bars: bool) void {
+/// One value segment: the icon, the text `text`, and a usage bar for `pct`.
+fn drawResourceSeg(
+    ui: *Ui,
+    x: f32,
+    y0: f32,
+    seg_w: f32,
+    icon: ui_mod.Icon,
+    pct: f32,
+    text: []const u8,
+    bars: bool,
+) void {
     const y = if (bars) y0 else y0 + theme.item_height / 2 - 9.5;
     const clamped = std.math.clamp(pct, 0, 100);
     const bar_col = theme.usageColor(clamped);
@@ -443,8 +503,8 @@ fn drawResourceSeg(ui: *Ui, x: f32, y0: f32, icon: ui_mod.Icon, pct: f32, bars: 
     const txt_col = if (clamped >= 85) theme.destructive else theme.text_primary;
     ui.icon(.{ .x = x, .y = y + 2, .w = 15, .h = 15 }, icon, icon_col);
     ui.label(
-        .{ .x = x + 16, .y = y + 1, .w = res_seg_w - 16, .h = 17 },
-        ui.fmt("{d:.0}%", .{clamped}),
+        .{ .x = x + 16, .y = y + 1, .w = seg_w - 16, .h = 17 },
+        text,
         theme.caption,
         txt_col,
         .medium,
@@ -452,8 +512,8 @@ fn drawResourceSeg(ui: *Ui, x: f32, y0: f32, icon: ui_mod.Icon, pct: f32, bars: 
     );
     if (!bars) return;
     const ty = y + theme.item_height - 3.5;
-    ui.box(0, .{ .x = x, .y = ty, .w = res_seg_w, .h = 2 }, 1, theme.track);
-    const fw = @max(2, res_seg_w * (clamped / 100.0));
+    ui.box(0, .{ .x = x, .y = ty, .w = seg_w, .h = 2 }, 1, theme.track);
+    const fw = @max(2, seg_w * (clamped / 100.0));
     ui.box(0, .{ .x = x, .y = ty, .w = fw, .h = 2 }, 1, bar_col);
 }
 
@@ -504,12 +564,15 @@ pub fn drawApplet(
             _ = ui.button(b.hitId(.resources), r, theme.r_s);
             var sx = r.x + res_pad_x;
             const bars = sh.config.current.resources.usage_bars;
-            drawResourceSeg(ui, sx, r.y, .cpu, st.cpu_pct, bars);
-            sx += res_seg_w + res_seg_gap;
-            drawResourceSeg(ui, sx, r.y, .memory, st.mem_pct, bars);
+            const m = &sh.sysmon;
+            const sw = resSegW(sh);
+            drawResourceSeg(ui, sx, r.y, sw, .cpu, st.cpu_pct, m.valueText(ui, .cpu), bars);
+            sx += sw + res_seg_gap;
+            const mem_text = m.valueText(ui, .memory);
+            drawResourceSeg(ui, sx, r.y, sw, .memory, st.mem_pct, mem_text, bars);
             if (st.gpu_pct) |gp| {
-                sx += res_seg_w + res_seg_gap;
-                drawResourceSeg(ui, sx, r.y, .monitor, gp, bars);
+                sx += sw + res_seg_gap;
+                drawResourceSeg(ui, sx, r.y, sw, .monitor, gp, m.valueText(ui, .gpu), bars);
             }
             b.recordSlot(.resources, r);
             return rw;
@@ -521,7 +584,8 @@ pub fn drawApplet(
             const r: Rect = .{ .x = x, .y = item_y, .w = iw, .h = theme.item_height };
             const rad = theme.controlRadius(r.h);
             _ = ui.button(b.hitId(.ime), r, rad);
-            ui.label(r, badge, theme.caption, theme.text_primary, .bold, .center);
+            if (!imeLogo(ui, sh, ui_mod.centered(r, 18, 18)))
+                ui.label(r, badge, theme.caption, theme.text_primary, .bold, .center);
             b.recordSlot(.ime, r);
             return iw;
         },
@@ -625,7 +689,7 @@ pub fn pluginDot(ui: *Ui, p: *const Plugin, r: Rect) void {
 
 pub fn pluginItemW(ui: *Ui, p: *const Plugin) PluginWidth {
     if (p.icon_only) return .{ .w = 32, .bw = 0 };
-    const txt = if (p.text.len > 0) p.text.slice() else p.name.slice();
+    const txt = if (p.text.len > 0) p.text.slice() else p.title();
     const bw: f32 = if (p.badge.len > 0)
         @ceil(ui.textWidth(p.badge.slice(), 9, .bold)) + 12
     else
@@ -654,7 +718,7 @@ fn drawPluginZone(
     var x = start_x;
     for (sh.plugins.slice(), 0..) |*p, i| {
         if (!p.isApplet() or p.zone != zone) continue;
-        const txt = if (p.text.len > 0) p.text.slice() else p.name.slice();
+        const txt = if (p.text.len > 0) p.text.slice() else p.title();
         const pw = pluginItemW(ui, p);
         const w = pw.w;
         const bw = pw.bw;
@@ -723,6 +787,7 @@ fn build(context: *anyopaque, ui: *Ui) void {
         bar_cfg.clock_24h,
         bar_cfg.clock_seconds,
     );
+    sh.floats.measure(ui, b, clock_text);
 
     if (isVertical(bar_dock.edge(sh))) return buildVertical(ui, b, clock_text);
     if (sh.config.current.barIslands()) {
@@ -863,7 +928,7 @@ fn build(context: *anyopaque, ui: *Ui) void {
     if (sd_side != .off) {
         const strip_x: f32 = if (sd_side == .left) 0 else ui.width - strip_w;
         const strip: Rect = .{ .x = strip_x, .y = 0, .w = strip_w, .h = h };
-        const sd_id = @intFromEnum(Id.show_desktop);
+        const sd_id = @backingInt(Id.show_desktop);
         b.anchors[sd_id] = strip;
         const pressed = ui.pressed == sd_id;
         const hovered = ui.hover == sd_id;
@@ -875,7 +940,8 @@ fn build(context: *anyopaque, ui: *Ui) void {
     }
 
     if (open != .none) if (Page.barItem(open)) |id| {
-        const r = if (b.active_slot) |as| b.slot_rects[as] else b.anchor(@enumFromInt(id));
+        const own = b.anchor(@fromBackingInt(@intCast(id)));
+        const r = if (b.active_slot) |as| b.slot_rects[as] else own;
         if (r.w > 0 and b.shell.popup.output == b.output) ui.box(0, r, theme.r_s, theme.hover);
     };
 
@@ -895,7 +961,10 @@ fn appletHeightV(b: *Bar, a: Applet) f32 {
     const sh = b.shell;
     const ih = theme.item_height;
     return switch (a) {
-        .workspaces => @as(f32, @floatFromInt(workspaceCount(b))) * (ih + 2) - 2,
+        .workspaces => blk: {
+            var buf: [16]i64 = undefined;
+            break :blk @as(f32, @floatFromInt(workspaceIds(b, &buf).len)) * (ih + 2) - 2;
+        },
         .apps => if (b.app_n == 0) 0 else @as(f32, @floatFromInt(b.app_n)) * (ih + 2) - 2,
         .clock => 40,
         .media => if (sh.media.present()) ih else 0,
@@ -941,8 +1010,8 @@ fn drawAppletV(ui: *Ui, b: *Bar, a: Applet, y: f32, clock_text: []const u8) f32 
             const hour: u32 = if (h24) now.hour else if (now.hour % 12 == 0) 12 else now.hour % 12;
             const r: Rect = .{ .x = 3, .y = y, .w = w - 6, .h = 40 };
             b.pill = r;
-            b.anchors[@intFromEnum(Id.clock)] = r;
-            b.hover = ui.button(@intFromEnum(Id.clock), r, theme.r_s);
+            b.anchors[@backingInt(Id.clock)] = r;
+            b.hover = ui.button(@backingInt(Id.clock), r, theme.r_s);
             const top: Rect = .{ .x = r.x, .y = r.y + 2, .w = r.w, .h = 18 };
             const bot: Rect = .{ .x = r.x, .y = r.y + 20, .w = r.w, .h = 18 };
             ui.label(
@@ -966,30 +1035,31 @@ fn drawAppletV(ui: *Ui, b: *Bar, a: Applet, y: f32, clock_text: []const u8) f32 
         .media => {
             if (!sh.media.present()) return 0;
             const r: Rect = .{ .x = @round((w - 32) / 2), .y = y, .w = 32, .h = ih };
-            _ = ui.button(@intFromEnum(Id.media), r, theme.r_s);
+            _ = ui.button(@backingInt(Id.media), r, theme.r_s);
             const ic: ui_mod.Icon = if (sh.media.playing()) .music else .pause;
             ui.icon(ui_mod.centered(r, 16, 16), ic, theme.text_primary);
-            b.anchors[@intFromEnum(Id.media)] = r;
+            b.anchors[@backingInt(Id.media)] = r;
             return ih;
         },
         .resources => {
             const st = readSysStats(sh);
             const n: f32 = if (st.gpu_pct != null) 3 else 2;
             const r: Rect = .{ .x = 2, .y = y, .w = w - 4, .h = n * 30 };
-            _ = ui.button(@intFromEnum(Id.resources), r, theme.r_s);
+            _ = ui.button(@backingInt(Id.resources), r, theme.r_s);
             resSegV(ui, r.y, .cpu, st.cpu_pct);
             resSegV(ui, r.y + 30, .memory, st.mem_pct);
             if (st.gpu_pct) |gp| resSegV(ui, r.y + 60, .monitor, gp);
-            b.anchors[@intFromEnum(Id.resources)] = r;
+            b.anchors[@backingInt(Id.resources)] = r;
             return r.h;
         },
         .ime => {
             const badge = sh.kimpanel.shortBadge();
             const r: Rect = .{ .x = 3, .y = y, .w = w - 6, .h = ih };
             const rad = theme.controlRadius(r.h);
-            _ = ui.button(@intFromEnum(Id.ime), r, rad);
-            ui.fitted(r, badge, theme.caption, theme.text_primary, .bold, .center);
-            b.anchors[@intFromEnum(Id.ime)] = r;
+            _ = ui.button(@backingInt(Id.ime), r, rad);
+            if (!imeLogo(ui, sh, ui_mod.centered(r, 18, 18)))
+                ui.fitted(r, badge, theme.caption, theme.text_primary, .bold, .center);
+            b.anchors[@backingInt(Id.ime)] = r;
             return ih;
         },
         .weather => {
@@ -1102,7 +1172,7 @@ fn buildVertical(ui: *Ui, b: *Bar, clock_text: []const u8) void {
             .w = w,
             .h = nub,
         };
-        const sd_id = @intFromEnum(Id.show_desktop);
+        const sd_id = @backingInt(Id.show_desktop);
         b.anchors[sd_id] = strip;
         const pressed = ui.pressed == sd_id;
         const hovered = ui.hover == sd_id;
@@ -1114,7 +1184,7 @@ fn buildVertical(ui: *Ui, b: *Bar, clock_text: []const u8) void {
     }
     const open = b.shell.popup.openPage();
     if (open != .none) if (Page.barItem(open)) |id| {
-        const r = b.anchor(@enumFromInt(id));
+        const r = b.anchor(@fromBackingInt(@intCast(id)));
         if (r.w > 0 and b.shell.popup.output == b.output) ui.box(0, r, theme.r_s, theme.hover);
     };
 }
@@ -1156,7 +1226,8 @@ fn wsSlotW(ui: *Ui, name: []const u8) f32 {
 /// Width of the workspace applet in a horizontal bar.
 fn workspacesW(ui: *Ui, b: *const Bar) f32 {
     var w: f32 = -2;
-    for (1..workspaceCount(b) + 1) |id| w += wsSlotW(ui, ws_menu.nameOf(b.shell, @intCast(id))) + 2;
+    var buf: [16]i64 = undefined;
+    for (workspaceIds(b, &buf)) |id| w += wsSlotW(ui, ws_menu.nameOf(b.shell, id)) + 2;
     return w;
 }
 
@@ -1168,22 +1239,10 @@ fn workspacesDir(ui: *Ui, b: *Bar, start: f32, y0: f32, vert: bool) f32 {
     const snap = b.shell.comp.snapshot;
     const mon = snap.monitor(b.output.nameText());
     const active: i64 = if (mon) |m| m.activeWorkspace.id else 1;
-    var ids: [16]i64 = undefined;
-    var n: usize = 0;
-    var max_id: i64 = @max(active, 1);
-    for (snap.workspaces) |w| if (w.id > 0 and w.id <= 16) {
-        if (mon != null and !std.mem.eql(u8, w.monitor, mon.?.name)) continue;
-        max_id = @max(max_id, w.id);
-    };
-    max_id = @min(@max(max_id, 4), 16);
-    var i: i64 = 1;
-    while (i <= max_id) : (i += 1) {
-        ids[n] = i;
-        n += 1;
-    }
+    var buf: [16]i64 = undefined;
     var x = start;
     var y = y0;
-    for (ids[0..n]) |id| {
+    for (workspaceIds(b, &buf)) |id| {
         const name = if (vert) "" else ws_menu.nameOf(b.shell, id);
         const w = wsSlotW(ui, name);
         const r: Rect = .{ .x = x, .y = y, .w = w, .h = theme.item_height };
@@ -1298,8 +1357,11 @@ pub fn openWindowMenu(b: *Bar, class: []const u8, address: []const u8, at_x: f32
             .icon = .minus,
         },
         .{
-            .id = 0, .label = i18n.t("surfaces.window.move_to_ws"), .icon = .grid,
-            .kind = .submenu, .children = wsMenuEntries(),
+            .id = 0,
+            .label = i18n.t("surfaces.window.move_to_ws"),
+            .icon = .grid,
+            .kind = .submenu,
+            .children = wsMenuEntries(),
         },
         .{ .kind = .separator },
         .{ .id = 5, .label = i18n.t("surfaces.window.close"), .icon = .close, .danger = true },
@@ -1437,7 +1499,7 @@ pub fn toggleShowDesktop(b: *Bar) void {
     b.saved_n = 0;
 }
 
-fn event(context: *anyopaque, s: *Surface, ev: surface_mod.Event) void {
+pub fn event(context: *anyopaque, s: *Surface, ev: surface_mod.Event) void {
     const b = barOf(context);
     const sh = b.shell;
     switch (ev) {
@@ -1457,6 +1519,7 @@ fn event(context: *anyopaque, s: *Surface, ev: surface_mod.Event) void {
         .motion => bar_dock.pointer(b, true),
         .leave => {
             bar_beside.hover(b, 0);
+            bar_beside.leave(b);
             sh.ws_hover.onBarLeave();
             bar_dock.pointer(b, false);
         },
@@ -1501,7 +1564,7 @@ fn event(context: *anyopaque, s: *Surface, ev: surface_mod.Event) void {
                 return;
             }
             b.active_slot = null;
-            const id: Id = @enumFromInt(r.id);
+            const id: Id = @fromBackingInt(@intCast(r.id));
             if (r.button == .right and bar_menu.opensOn(id)) return bar_menu.openBar(b, r.at);
             switch (id) {
                 // A press on an item that ends on a different item has no id.
@@ -1513,7 +1576,9 @@ fn event(context: *anyopaque, s: *Surface, ev: surface_mod.Event) void {
                 .resources => sh.popup.toggle(.resources, b),
                 .weather => weather_mod.open(b, b.anchor(.weather)),
                 .battery => sh.popup.toggle(.power, b),
-                .tray_more => b.tray_open = !b.tray_open,
+                // With hover_expand the pointer opened the item: the click keeps it open.
+                .tray_more => b.tray_open = sh.config.current.bar.hover_expand or !b.tray_open,
+                .power_more => b.power_open = sh.config.current.bar.hover_expand or !b.power_open,
                 .ime => if (r.button == .right)
                     sh.kimpanel.toggle()
                 else
@@ -1522,10 +1587,7 @@ fn event(context: *anyopaque, s: *Surface, ev: surface_mod.Event) void {
                 .network => sh.popup.toggle(.network, b),
                 .notifications => if (r.button == .right) sh.notes.toggleDnd() else sh.popup.toggle(.notifications, b),
                 .power => sh.popup.toggle(.power, b),
-                .media => if (sh.popup.openPage() == .center) sh.popup.close() else {
-                    sh.popup.center.start_tab = .media;
-                    sh.popup.open(.center, b);
-                },
+                .media => bar_capsule.open(b, .media, b.anchor(.media), bar_dock.active(sh)),
                 .tiling => if (r.button == .right) {
                     const has_scroll = comp_mod.caps(sh.comp.driver).layout_scroll;
                     const next: config.LayoutMode = if (!has_scroll)
@@ -1570,7 +1632,7 @@ fn event(context: *anyopaque, s: *Surface, ev: surface_mod.Event) void {
                 }
                 return;
             }
-            const id: Id = @enumFromInt(sc.id);
+            const id: Id = @fromBackingInt(@intCast(sc.id));
             if (id == .volume) {
                 sh.audio.step(if (sc.dy < 0) 0.05 else -0.05);
                 sh.osd.showVolume();

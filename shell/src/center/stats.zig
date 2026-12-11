@@ -282,6 +282,18 @@ pub fn parseLoadAvg(text: []const u8, out: []u8) []const u8 {
     return std.fmt.bufPrint(out, "{s} · {s} · {s}", .{ a, b, d }) catch "";
 }
 
+/// True for an interface whose bytes also pass a physical interface (loopback,
+/// VPN tunnels, container and VM bridges). Counting them would count the
+/// same bytes two times.
+pub fn virtualIface(name: []const u8) bool {
+    const prefixes = [_][]const u8{
+        "lo",   "tailscale", "tun", "tap",   "wg",   "zt",
+        "veth", "docker",    "br-", "virbr", "vnet", "podman",
+    };
+    for (prefixes) |p| if (std.mem.startsWith(u8, name, p)) return true;
+    return false;
+}
+
 pub const NetTotals = struct {
     rx_bytes: u64 = 0,
     tx_bytes: u64 = 0,
@@ -294,7 +306,7 @@ pub const NetTotals = struct {
         while (lines.next()) |line| {
             const colon = std.mem.indexOfScalar(u8, line, ':') orelse continue;
             const iface = std.mem.trim(u8, line[0..colon], " \t");
-            if (iface.len == 0 or std.mem.eql(u8, iface, "lo")) continue;
+            if (iface.len == 0 or virtualIface(iface)) continue;
             var it = std.mem.tokenizeScalar(u8, line[colon + 1 ..], ' ');
             const rx = std.fmt.parseInt(u64, it.next() orelse continue, 10) catch continue;
             var skip: usize = 0;
@@ -521,7 +533,10 @@ pub const PidDrm = struct { vram_kib: u64 = 0, gfx_ns: u64 = 0 };
 pub fn samplePidDrm(pid: u32) PidDrm {
     var fd_dir_buf: [48]u8 = undefined;
     const fd_dir_path = std.fmt.bufPrintSentinel(
-        &fd_dir_buf, "/proc/{d}/fd", .{pid}, 0,
+        &fd_dir_buf,
+        "/proc/{d}/fd",
+        .{pid},
+        0,
     ) catch return .{};
     const dir = c.opendir(fd_dir_path.ptr) orelse return .{};
     defer _ = c.closedir(dir);
@@ -539,13 +554,19 @@ pub fn samplePidDrm(pid: u32) PidDrm {
         const dname = std.mem.sliceTo(@as([*:0]const u8, @ptrCast(&ep.d_name)), 0);
         if (dname.len == 0 or !std.ascii.isDigit(dname[0])) continue;
         const lp = std.fmt.bufPrintSentinel(
-            &link_pbuf, "/proc/{d}/fd/{s}", .{ pid, dname }, 0,
+            &link_pbuf,
+            "/proc/{d}/fd/{s}",
+            .{ pid, dname },
+            0,
         ) catch continue;
         const rc = linux.readlink(lp.ptr, &target_buf, target_buf.len);
         if (linux.errno(rc) != .SUCCESS or rc < 9) continue;
         if (!std.mem.startsWith(u8, target_buf[0..rc], "/dev/dri/")) continue;
         const ip = std.fmt.bufPrintSentinel(
-            &info_pbuf, "/proc/{d}/fdinfo/{s}", .{ pid, dname }, 0,
+            &info_pbuf,
+            "/proc/{d}/fdinfo/{s}",
+            .{ pid, dname },
+            0,
         ) catch continue;
         const text = files.readStack(ip, &ibuf) orelse continue;
         const s = parseFdInfoDrm(text);
@@ -676,7 +697,10 @@ pub fn sampleAllTopProcs(
 
         if (next_n < max_tracked_pids) {
             next_prev[next_n] = .{
-                .pid = pid, .ticks = ps.ticks, .io_bytes = io_bytes, .gfx_ns = drm.gfx_ns,
+                .pid = pid,
+                .ticks = ps.ticks,
+                .io_bytes = io_bytes,
+                .gfx_ns = drm.gfx_ns,
             };
             next_n += 1;
         }
@@ -685,7 +709,9 @@ pub fn sampleAllTopProcs(
             const pt = prev_opt orelse break :blk 0;
             const dt = ps.ticks -| pt.ticks;
             break :blk std.math.clamp(
-                @as(f32, @floatFromInt(dt)) / @as(f32, @floatFromInt(dtotal)) * 100.0, 0, 100,
+                @as(f32, @floatFromInt(dt)) / @as(f32, @floatFromInt(dtotal)) * 100.0,
+                0,
+                100,
             );
         } else 0;
         const mem_kib = ps.rss_pages *| page_kib;
@@ -698,7 +724,9 @@ pub fn sampleAllTopProcs(
             const pt = prev_opt orelse break :blk 0;
             const dg = drm.gfx_ns -| pt.gfx_ns;
             break :blk std.math.clamp(
-                @as(f32, @floatFromInt(dg)) / @as(f32, @floatFromInt(dt_ns)) * 100.0, 0, 100,
+                @as(f32, @floatFromInt(dg)) / @as(f32, @floatFromInt(dt_ns)) * 100.0,
+                0,
+                100,
             );
         } else 0;
 
@@ -751,7 +779,7 @@ pub fn sampleTopProcs(
     var all: [proc_cat_count][max_top_procs]TopProc = @splat(@splat(.{}));
     var ns: [proc_cat_count]u8 = @splat(0);
     sampleAllTopProcs(tracker, total_cpu_ticks, 0, &all, &ns);
-    const idx = @intFromEnum(sort);
+    const idx = @backingInt(sort);
     out.* = all[idx];
     return ns[idx];
 }

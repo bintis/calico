@@ -23,6 +23,10 @@ const widgets_desk = @import("widgets_desk.zig");
 const edit_snap = @import("edit_snap.zig");
 const edit_app = @import("edit_appearance.zig");
 const edit_bar = @import("edit_bar.zig");
+const edit_obj = @import("edit_objects.zig");
+const edit_field = @import("edit_field.zig");
+const bar_dock = @import("bar_dock.zig");
+const schema = @import("edit_schema.zig");
 const menu_mod = @import("menu.zig");
 const wopt = @import("widgets/options.zig");
 const plugins_mod = @import("../services/plugins.zig");
@@ -37,9 +41,13 @@ const Rect = ui_mod.Rect;
 pub const namespace = "calico-edit";
 pub const studio_bar_h: f32 = 52;
 
-pub const Popover = enum(u8) { none, widgets, appearance, bar, arrange };
+pub const Popover = enum(u8) { none, widgets, appearance, bar, dock, arrange, all, inspect };
 
-const Drag = struct {
+pub const Drag = struct {
+    /// Not `.none`: a drag of an object of edit_objects.zig.
+    obj: edit_obj.DragKind = .none,
+    /// The value at the start of the drag (a height).
+    base: f32 = 0,
     resize: bool = false,
     idx: usize = 0,
     corner: u8 = 0,
@@ -49,7 +57,7 @@ const Drag = struct {
     plugin: bool = false,
 };
 
-const max_hist = 12;
+const max_hist = 24;
 const History = struct {
     items: [max_hist]config.Config = undefined,
     len: usize = 0,
@@ -75,15 +83,14 @@ const History = struct {
 
 const id_bar_bg: u32 = 0x100;
 const id_pop_bg: u32 = 0x101;
-const id_tab_w: u32 = 0x110;
-const id_tab_a: u32 = 0x111;
-const id_tab_b: u32 = 0x112;
-const id_tab_l: u32 = 0x113;
-const id_undo: u32 = 0x114;
-const id_reset: u32 = 0x115;
-const id_cancel: u32 = 0x116;
-const id_done: u32 = 0x117;
-const id_pop_sbar: u32 = 0x118;
+const id_tab_w: u32 = 0x110; // + 0..5: the tabs, in the order of Popover
+const id_undo: u32 = 0x120;
+const id_redo: u32 = 0x121;
+const id_reset: u32 = 0x122;
+const id_cancel: u32 = 0x123;
+const id_done: u32 = 0x124;
+const id_pop_sbar: u32 = 0x125;
+const id_grid: u32 = 0x126;
 
 const id_w_body: u32 = 0x200; // + idx
 const id_w_corner: u32 = 0x240; // + idx*4 + corner(0..3)
@@ -110,7 +117,7 @@ const id_desk_ic: u32 = 0x378;
 pub const id_isl_en: u32 = 0x37A;
 pub const id_isl_look: u32 = 0x37C; // + 0..1
 pub const id_isl_dock: u32 = 0x37E;
-const id_auto_align: u32 = 0x380;
+pub const id_auto_align: u32 = 0x380;
 
 pub const themes = [_]theme.ThemeMode{ .auto, .glass, .liquid, .dark, .light, .custom };
 const shapes = [_]theme.ShapeStyle{ .rect, .rounded, .pill };
@@ -126,6 +133,10 @@ pub const EditMode = struct {
     output: ?*Output = null,
     popover: Popover = .none,
     selected: ?usize = null,
+    /// The selection of other objects, the grid and the band (edit_objects.zig).
+    obj: edit_obj.State = .{},
+    /// True while the Studio is open: a Dock that hides stays in view.
+    dock_hold: bool = false,
     /// The widget of the open context menu (index and kind at open time).
     menu_idx: usize = 0,
     menu_kind: config.WidgetKind = .clock,
@@ -190,6 +201,7 @@ pub const EditMode = struct {
         em.output = o;
         em.closing = false;
         em.initial_cfg = sh.config.current;
+        em.obj = .{};
         em.popover = .none;
         em.selected = null;
         em.drag = null;
@@ -202,6 +214,7 @@ pub const EditMode = struct {
         if (em.hist) |h| h.* = History.initWith(sh.config.current);
         ui_mod.motion.slideIn(s, tag_bar, 0, -16);
         s.invalidate();
+        em.holdDock(true);
     }
 
     pub fn cancel(em: *EditMode) void {
@@ -209,12 +222,15 @@ pub const EditMode = struct {
         const old = sh.config.current;
         sh.config.current = em.initial_cfg;
         sh.config.applyLive(old);
+        em.holdDock(em.dock_hold);
         em.close(false);
     }
 
     pub fn close(em: *EditMode, save: bool) void {
         const sh = em.shell;
         if (em.closing) return;
+        em.holdDock(false);
+        edit_field.stop(em);
         sh.setCursorShape(c.WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT);
         em.selected = null;
         em.closeMenu();
@@ -275,6 +291,26 @@ pub const EditMode = struct {
         const old = em.shell.config.current;
         em.shell.config.current = h.items[h.cur];
         em.shell.config.applyLive(old);
+        em.holdDock(em.dock_hold);
+        if (em.surface) |s| s.invalidate();
+    }
+
+    /// Keeps the Dock of the output in view while the Studio is open.
+    fn holdDock(em: *EditMode, on: bool) void {
+        em.dock_hold = on;
+        const o = em.output orelse return;
+        if (o.bar) |b| return bar_dock.syncHold(b);
+        if (o.dock) |d| d.hold(on);
+    }
+
+    pub fn redo(em: *EditMode) void {
+        const h = em.hist orelse return;
+        if (h.cur + 1 >= h.len) return;
+        h.cur += 1;
+        const old = em.shell.config.current;
+        em.shell.config.current = h.items[h.cur];
+        em.shell.config.applyLive(old);
+        em.holdDock(em.dock_hold);
         if (em.surface) |s| s.invalidate();
     }
 
@@ -283,6 +319,7 @@ pub const EditMode = struct {
         const old = sh.config.current;
         sh.config.current = next;
         sh.config.applyLive(old);
+        em.holdDock(em.dock_hold);
         if (push) if (em.hist) |h| h.push(next);
         if (em.surface) |s| s.invalidate();
     }
@@ -294,7 +331,7 @@ pub const EditMode = struct {
 
     /// The rectangle of the drag `d` after a pointer move of `delta` and the
     /// magnetic snap. Keeps the guide lines of the snap for the next frame.
-    fn snapDrag(
+    pub fn snapDrag(
         em: *EditMode,
         d: *const Drag,
         delta: [2]f32,
@@ -338,6 +375,8 @@ pub const EditMode = struct {
             em.cancel();
         } else if (eql(u8, sub, "undo")) {
             em.undo();
+        } else if (eql(u8, sub, "reset")) {
+            if (em.isOpen()) handleClick(em, id_reset);
         } else if (eql(u8, sub, "popover")) {
             const p = words.next() orelse "none";
             em.popover = std.meta.stringToEnum(Popover, p) orelse .none;
@@ -353,13 +392,19 @@ pub const EditMode = struct {
             const fmt = "edit open={} bar_h={d:.0} popover={s} widgets={d}" ++
                 " theme={s} shape={s} undo={}\n";
             w.print(fmt, .{
-                em.isOpen(), studio_bar_h, @tagName(em.popover), wn,
-                @tagName(cfg.appearance.theme), @tagName(cfg.appearance.shape), can_undo,
+                em.isOpen(), studio_bar_h,                   @tagName(em.popover),
+                wn,          @tagName(cfg.appearance.theme), @tagName(cfg.appearance.shape),
+                can_undo,
             }) catch {};
+            edit_obj.writeState(em, w);
             return;
-        } else {
-            w.print("unknown edit command: {s}\n", .{rest}) catch {};
-            return;
+        } else switch (edit_obj.command(em, sub, words.rest(), w)) {
+            .ok => {},
+            .failed => return,
+            .unknown => {
+                w.print("unknown edit command: {s}\n", .{rest}) catch {};
+                return;
+            },
         }
         w.writeAll("ok\n") catch {};
     }
@@ -378,20 +423,23 @@ fn emOf(ctx: *anyopaque) *EditMode {
 const StudioText = struct {
     title: []const u8,
     title_w: f32,
-    tabs: [4][]const u8,
+    /// In the order of Popover: add, appearance, bar, dock, desktop, all.
+    tabs: [6][]const u8,
     tab_w: f32,
-    btns: [4][]const u8, // done, cancel, reset, undo
-    btn_w: [4]f32,
+    btns: [5][]const u8, // done, cancel, reset, undo, redo
+    btn_w: [5]f32,
 
     fn of(ui: *Ui) StudioText {
         var s: StudioText = .{
             .title = i18n.t("surfaces.edit.title"),
             .title_w = 0,
             .tabs = .{
-                i18n.t("surfaces.edit.tab_widgets"),
+                i18n.t("surfaces.edit.tab_add"),
                 i18n.t("surfaces.edit.tab_appearance"),
                 i18n.t("surfaces.edit.tab_bar"),
-                i18n.t("surfaces.edit.tab_arrange"),
+                i18n.t("surfaces.edit.tab_dock"),
+                i18n.t("surfaces.edit.tab_desktop"),
+                i18n.t("surfaces.edit.tab_all"),
             },
             .tab_w = 0,
             .btns = .{
@@ -399,6 +447,7 @@ const StudioText = struct {
                 i18n.t("surfaces.common.cancel"),
                 i18n.t("surfaces.edit.reset"),
                 i18n.t("surfaces.edit.undo"),
+                i18n.t("surfaces.edit.redo"),
             },
             .btn_w = undefined,
         };
@@ -408,27 +457,28 @@ const StudioText = struct {
             @ceil(ui.textWidth(t, theme.footnote, .medium)) + 20,
         );
         s.btn_w[0] = @max(60, @ceil(ui.textWidth(s.btns[0], theme.body, .bold)) + 24);
-        for (1..4) |i| s.btn_w[i] = @max(
+        for (1..s.btns.len) |i| s.btn_w[i] = @max(
             52,
             @ceil(ui.textWidth(s.btns[i], theme.footnote, .medium)) + 20,
         );
         return s;
     }
 
-    /// The tab control is at least 280 wide.
+    /// The tab control is at least 380 wide.
     fn segW(s: StudioText) f32 {
-        return @max(280, s.tab_w * 4);
+        return @max(380, s.tab_w * 6);
     }
 
-    /// The bar width that shows all texts in full.
+    /// The bar width that shows all texts in full. 38: the grid switch.
     fn need(s: StudioText) f32 {
-        return 22 + s.title_w + 12 + s.segW() + 10 +
-            s.btn_w[0] + s.btn_w[1] + s.btn_w[2] + s.btn_w[3] + 3 * 6 + 12;
+        var w = 22 + s.title_w + 12 + s.segW() + 10 + 38 + 12;
+        for (s.btn_w) |bw| w += bw + 6;
+        return w;
     }
 };
 
 fn studioBarRect(ui: *Ui, bar_cfg: config.Config.Bar) Rect {
-    const w: f32 = @min(@max(660, StudioText.of(ui).need()), ui.width - 32);
+    const w: f32 = @min(@max(860, StudioText.of(ui).need()), ui.width - 32);
     const top_y: f32 = if (bar_cfg.enabled and bar_cfg.position == .top)
         @as(f32, @floatFromInt(bar_cfg.height)) + 14
     else
@@ -520,63 +570,43 @@ fn drawStudioBar(em: *EditMode, ui: *Ui, bar: Rect) void {
     const btn_h: f32 = 32;
     const by = bar.y + (bar.h - btn_h) / 2;
     const br = theme.controlRadius(btn_h);
-    const done_r: Rect = .{
-        .x = bar.x + bar.w - 12 - st.btn_w[0],
-        .y = by,
-        .w = st.btn_w[0],
-        .h = btn_h,
-    };
-    studioBtn(
-        ui,
-        id_done,
-        done_r,
-        br,
-        theme.primary_btn,
-        null,
-        st.btns[0],
-        theme.on_primary_btn,
-        true,
-    );
-    const can_r: Rect = .{ .x = done_r.x - 6 - st.btn_w[1], .y = by, .w = st.btn_w[1], .h = btn_h };
-    studioBtn(
-        ui,
-        id_cancel,
-        can_r,
-        br,
-        theme.card_hover,
-        theme.outline,
-        st.btns[1],
-        theme.text_primary,
-        false,
-    );
-    const rst_r: Rect = .{ .x = can_r.x - 6 - st.btn_w[2], .y = by, .w = st.btn_w[2], .h = btn_h };
-    studioBtn(
-        ui,
-        id_reset,
-        rst_r,
-        br,
-        theme.card,
-        theme.outline,
-        st.btns[2],
-        theme.text_secondary,
-        false,
-    );
     const can_undo = if (em.hist) |h| h.cur > 0 else false;
-    const und_r: Rect = .{ .x = rst_r.x - 6 - st.btn_w[3], .y = by, .w = st.btn_w[3], .h = btn_h };
-    const ucol = if (can_undo) theme.text_primary else theme.text_tertiary;
-    const uid: ?u32 = if (can_undo) id_undo else null;
-    studioBtn(ui, uid, und_r, br, theme.card, theme.outline, st.btns[3], ucol, false);
+    const can_redo = if (em.hist) |h| h.cur + 1 < h.len else false;
+    const ids = [_]?u32{
+        id_done,
+        id_cancel,
+        id_reset,
+        if (can_undo) id_undo else null,
+        if (can_redo) id_redo else null,
+    };
+    var x = bar.x + bar.w - 12;
+    for (st.btns, ids, 0..) |txt, id, i| {
+        x -= st.btn_w[i];
+        const rr: Rect = .{ .x = x, .y = by, .w = st.btn_w[i], .h = btn_h };
+        if (i == 0) {
+            studioBtn(ui, id, rr, br, theme.primary_btn, null, txt, theme.on_primary_btn, true);
+        } else {
+            const fill = if (i == 1) theme.card_hover else theme.card;
+            const fg = if (id == null) theme.text_tertiary else theme.text_primary;
+            studioBtn(ui, id, rr, br, fill, theme.outline, txt, fg, false);
+        }
+        x -= 6;
+    }
+    // The grid switch (edit_objects.zig).
+    const grid_on = em.obj.grid_on;
+    const grid_r: Rect = .{ .x = x - 32, .y = by, .w = 32, .h = btn_h };
+    const grid_fill = if (grid_on) theme.alpha(theme.accent, 0.24) else theme.card;
+    studioBtn(ui, id_grid, grid_r, br, grid_fill, theme.outline, "", theme.text_primary, false);
+    const grid_col = if (grid_on) theme.accent else theme.text_secondary;
+    ui.icon(ui_mod.centered(grid_r, 14, 14), .grid, grid_col);
 
     // The tabs are between the title and the buttons.
     const seg_x = br_r.x + st.title_w + 12;
-    const seg_room = @max(0, und_r.x - 10 - seg_x);
+    const seg_room = @max(0, grid_r.x - 10 - seg_x);
     const seg_r: Rect = .{ .x = seg_x, .y = bar.y + 9, .w = @min(seg_room, st.segW()), .h = 34 };
     const active_tab: ?usize = switch (em.popover) {
-        .none => null,
-        .widgets => 0,
-        .appearance => 1,
-        .bar => 2,
-        .arrange => 3,
+        .none, .inspect => null,
+        else => @as(usize, @backingInt(em.popover)) - 1,
     };
     drawSeg(ui, id_tab_w, seg_r, &st.tabs, active_tab);
 }
@@ -610,7 +640,7 @@ pub fn popStepper(
     value: []const u8,
 ) void {
     const bw: f32 = 28;
-    const vw: f32 = 52;
+    const vw: f32 = @max(52, @ceil(ui.textWidth(value, theme.footnote, .medium)) + 12);
     const lr: Rect = .{ .x = ix, .y = y, .w = iw - 2 * bw - vw - 8, .h = 24 };
     ui.fitted(lr, txt, theme.body, theme.text_primary, .medium, .start);
     const plus_r: Rect = .{ .x = ix + iw - bw, .y = y - 2, .w = bw, .h = bw };
@@ -629,12 +659,6 @@ pub fn popStepper(
     ui.label(val_r, value, theme.footnote, theme.text_secondary, .medium, .center);
 }
 
-/// Height of the arrange popover. The look row and the Dock row of the
-/// islands show only when the islands are on.
-fn arrangePopH(islands: bool) f32 {
-    return if (islands) 466 else 394;
-}
-
 const tag_bar = ui_mod.tag("edit.bar", 0);
 const tag_pop = ui_mod.tag("edit.pop", 0);
 const tag_pop_scroll = ui_mod.tag("edit.pop_scroll", 0);
@@ -644,13 +668,16 @@ fn drawPopover(em: *EditMode, ui: *Ui, bar: Rect) void {
     ui.push(tag_pop, .{});
     defer ui.pop();
     const cfg = em.shell.config.current;
-    const pw: f32 = if (em.popover == .bar or em.popover == .appearance) 440 else 380;
+    const pw: f32 = if (em.popover == .inspect) 360 else 440;
     const raw_h: f32 = switch (em.popover) {
         .none => 0,
-        .widgets => widgets_pop_h,
+        .widgets => widgets_pop_h + edit_obj.add_cards_h,
         .appearance => edit_app.contentHeight(em, cfg),
-        .bar => edit_bar.contentHeight(em, cfg),
-        .arrange => arrangePopH(cfg.barIslands()),
+        .bar => edit_bar.contentHeight(em, cfg) + edit_obj.barExtraHeight() + 8,
+        .dock => edit_obj.dockHeight(),
+        .arrange => edit_obj.deskHeight(),
+        .all => edit_obj.allHeight(em),
+        .inspect => edit_obj.inspectHeight(em, &cfg),
     };
     const py = bar.y + bar.h + 10;
     const max_h = @max(@as(f32, 180), ui.height - py - 18);
@@ -660,7 +687,10 @@ fn drawPopover(em: *EditMode, ui: *Ui, bar: Rect) void {
     const sy = ui.snap(em.pop_vscroll.pos);
 
     const max_px = @max(@as(f32, 16), ui.width - pw - 16);
-    const px = std.math.clamp(@round(bar.x + (bar.w - pw) / 2), 16, max_px);
+    // The inspector is at the side that has no selected item.
+    const mid_px = @round(bar.x + (bar.w - pw) / 2);
+    const side_px: f32 = if (edit_obj.inspectLeft(em, ui.width)) 16 else max_px;
+    const px = std.math.clamp(if (em.popover == .inspect) side_px else mid_px, 16, max_px);
     const pr: Rect = .{ .x = px, .y = py, .w = pw, .h = ph };
     ui.glass(pr, .l3, theme.r_l);
     ui.hit(pr, id_pop_bg);
@@ -714,6 +744,7 @@ fn drawPopover(em: *EditMode, ui: *Ui, bar: Rect) void {
                 .start,
             );
             y += 24;
+            y = edit_obj.drawAddCards(ui, ix, y, iw);
             const cw = (iw - 10) / 2;
             for (wopt.kinds, 0..) |k, i| {
                 const col: f32 = @floatFromInt(i % 2);
@@ -740,123 +771,26 @@ fn drawPopover(em: *EditMode, ui: *Ui, bar: Rect) void {
             }
         },
         .appearance => edit_app.draw(em, ui, ix, y, iw),
-        .bar => edit_bar.draw(em, ui, ix, y, iw),
-        .arrange => {
-            popToggle(ui, id_bar_en, ix, y, iw, i18n.t("surfaces.edit.show_bar"), cfg.bar.enabled);
-            y += 34;
-            const bp_r: Rect = .{ .x = ix, .y = y, .w = iw, .h = 30 };
-            drawSeg(
-                ui,
-                id_bar_pos,
-                bp_r,
-                &.{
-                    i18n.t("surfaces.edit.top"),
-                    i18n.t("surfaces.edit.bottom"),
-                    i18n.t("surfaces.edit.left"),
-                    i18n.t("surfaces.edit.right"),
-                },
-                @intFromEnum(cfg.bar.position),
-            );
-            y += 38;
-            const islands = cfg.barIslands();
-            popToggle(ui, id_isl_en, ix, y, iw, i18n.t("settings.bar.islands"), islands);
-            y += 34;
-            if (islands) {
-                const il_r: Rect = .{ .x = ix, .y = y, .w = iw, .h = 30 };
-                const il_l = [_][]const u8{
-                    i18n.t("settings.bar.look_separate"),
-                    i18n.t("settings.bar.look_nested"),
-                };
-                drawSeg(ui, id_isl_look, il_r, &il_l, @intFromEnum(cfg.bar.look(cfg.barBeside())));
-                y += 38;
-                popToggle(
-                    ui,
-                    id_isl_dock,
-                    ix,
-                    y,
-                    iw,
-                    i18n.t("settings.bar.beside_dock"),
-                    cfg.besideWanted(),
-                );
-                y += 34;
-            }
-            y += 2;
-            popToggle(
-                ui,
-                id_dock_en,
-                ix,
-                y,
-                iw,
-                i18n.t("surfaces.edit.show_dock"),
-                cfg.dock.enabled,
-            );
-            y += 34;
-            const dp_r: Rect = .{ .x = ix, .y = y, .w = iw, .h = 30 };
-            drawSeg(
-                ui,
-                id_dock_pos,
-                dp_r,
-                &.{
-                    i18n.t("surfaces.edit.bottom"),
-                    i18n.t("surfaces.edit.left"),
-                    i18n.t("surfaces.edit.right"),
-                    i18n.t("surfaces.edit.top"),
-                },
-                @intFromEnum(cfg.dock.position),
-            );
-            y += 38;
-            const ds_r: Rect = .{ .x = ix, .y = y, .w = iw, .h = 30 };
-            const ds_l = [_][]const u8{
-                i18n.t("surfaces.edit.dock_glass"),
-                i18n.t("surfaces.edit.dock_pill"),
-                i18n.t("surfaces.edit.dock_full"),
-                i18n.t("surfaces.edit.dock_minimal"),
-            };
-            drawSeg(ui, id_dock_st, ds_r, &ds_l, @intFromEnum(cfg.dock.style));
-            y += 38;
-            popToggle(
-                ui,
-                id_desk_ic,
-                ix,
-                y,
-                iw,
-                i18n.t("surfaces.desktop.show_icons"),
-                cfg.desktop.icons,
-            );
-            y += 36;
-            ui.label(
-                .{ .x = ix, .y = y + 18, .w = iw - 116, .h = 24 },
-                i18n.t("surfaces.edit.osd_anchor"),
-                theme.body,
-                theme.text_primary,
-                .medium,
-                .start,
-            );
-            edit_app.drawOsdGrid(ui, ix + iw - 108, y, @intFromEnum(cfg.osd.anchor));
-            y += 76;
-            studioBtn(
-                ui,
-                id_auto_align,
-                .{ .x = ix, .y = y, .w = iw, .h = 30 },
-                theme.controlRadius(30),
-                theme.card_hover,
-                theme.outline,
-                i18n.t("surfaces.edit.auto_align"),
-                theme.text_primary,
-                false,
-            );
+        .bar => {
+            edit_bar.draw(em, ui, ix, y, iw);
+            const more_y = y + edit_bar.contentHeight(em, cfg) - 16;
+            edit_obj.drawBarExtra(em, ui, ix, more_y, iw);
         },
+        .dock => edit_obj.drawDock(em, ui, ix, y, iw),
+        .arrange => edit_obj.drawDesk(em, ui, ix, y, iw),
+        .all => edit_obj.drawAll(em, ui, ix, y, iw),
+        .inspect => edit_obj.drawInspect(em, ui, ix, y, iw),
     }
     ui.pop();
     ui.pop();
     ui.scrollbarWithId(id_pop_sbar, em.pop_sbar_rect, raw_h, em.pop_vscroll.pos);
 }
 
-fn pluginRect(pl: *const plugins_mod.Plugin, w: f32, h: f32, bar: config.Config.Bar) Rect {
+pub fn pluginRect(pl: *const plugins_mod.Plugin, w: f32, h: f32, bar: config.Config.Bar) Rect {
     return widgets_desk.resolvePluginRect(pl.x, pl.y, pl.w, pl.h, w, h, bar);
 }
 
-fn invalidateDesktops(sh: *Shell) void {
+pub fn invalidateDesktops(sh: *Shell) void {
     for (&sh.outputs) |*o| if (o.used) if (o.desktop) |d| d.surface.invalidate();
 }
 
@@ -911,7 +845,8 @@ fn drawWidgetsOverlay(em: *EditMode, ui: *Ui) void {
         if (!p.isWidget()) continue;
         const r = pluginRect(p, ui.width, ui.height, cfg.bar);
         const pid = id_p_body + @as(u32, @intCast(pi));
-        drawSelFrame(ui, r, pid, theme.alpha(theme.accent, 0.06), theme.accent, 1.5);
+        const p_fill: f32 = if (edit_obj.pluginPicked(em, pi)) 0.16 else 0.06;
+        drawSelFrame(ui, r, pid, theme.alpha(theme.accent, p_fill), theme.accent, 1.5);
         const cid = id_p_corner + @as(u32, @intCast(pi * 4 + 2));
         drawCornerHandle(ui, .{ r.x + r.w, r.y + r.h }, cid);
     }
@@ -927,7 +862,9 @@ fn build(ctx: *anyopaque, ui: *Ui) void {
     for (em.guides_y.slice()) |gy| {
         ui.box(0, .{ .x = 0, .y = gy, .w = ui.width, .h = 1 }, 0, snap_c);
     }
+    edit_obj.drawGrid(em, ui);
     drawWidgetsOverlay(em, ui);
+    edit_obj.drawOverlay(em, ui);
     const bar = studioBarRect(ui, em.shell.config.current.bar);
     ui.push(tag_bar, .{});
     drawStudioBar(em, ui, bar);
@@ -944,7 +881,7 @@ comptime {
 
 /// The alignment frame of an output: its size, the work area of the widgets
 /// (the limits of widgets_desk.resolveRectForBar) and the gap of neighbours.
-fn snapFrame(w: f32, h: f32, bar: config.Config.Bar) edit_snap.Frame {
+pub fn snapFrame(w: f32, h: f32, bar: config.Config.Bar) edit_snap.Frame {
     const m = widgets_desk.margin;
     const clear = widgets_desk.barClearance(bar);
     return .{
@@ -956,16 +893,16 @@ fn snapFrame(w: f32, h: f32, bar: config.Config.Bar) edit_snap.Frame {
 }
 
 /// A list of widget rectangles of one output (output-local logical px).
-const Rects = struct {
+pub const Rects = struct {
     items: [config.max_widgets + plugins_mod.max_plugins]Rect = undefined,
     n: usize = 0,
 
-    fn slice(l: *const Rects) []const Rect {
+    pub fn slice(l: *const Rects) []const Rect {
         return l.items[0..l.n];
     }
 
     /// Adds the desktop widgets. `skip` is the index of a widget to leave out.
-    fn addWidgets(l: *Rects, em: *const EditMode, w: f32, h: f32, skip: ?usize) void {
+    pub fn addWidgets(l: *Rects, em: *const EditMode, w: f32, h: f32, skip: ?usize) void {
         const cfg = &em.shell.config.current;
         if (!cfg.widgets.enabled) return;
         const wl = cfg.widgetList();
@@ -977,7 +914,7 @@ const Rects = struct {
     }
 
     /// Adds the plugin widgets. `skip` is the index of a plugin to leave out.
-    fn addPlugins(l: *Rects, em: *const EditMode, w: f32, h: f32, skip: ?usize) void {
+    pub fn addPlugins(l: *Rects, em: *const EditMode, w: f32, h: f32, skip: ?usize) void {
         for (em.shell.plugins.slice(), 0..) |*p, i| {
             if (!p.isWidget()) continue;
             if (skip != null and skip.? == i) continue;
@@ -1017,25 +954,35 @@ fn autoAlign(em: *EditMode, next: *config.Config) bool {
 }
 
 fn handleClick(em: *EditMode, id: u32) void {
+    if (edit_field.click(em, id)) return;
     const sh = em.shell;
     var next = sh.config.current;
     switch (id) {
         id_done => return em.close(true),
         id_cancel => return em.cancel(),
         id_undo => return em.undo(),
+        id_redo => return em.redo(),
+        id_grid => {
+            em.obj.grid_on = !em.obj.grid_on;
+            if (em.surface) |s| s.invalidate();
+            return;
+        },
         id_reset => {
-            next.widgets.items = config.defaultWidgets();
-            next.widgets.enabled = true;
+            // Reset discards the changes of this session. With no change in the
+            // session, it gives the default widgets.
+            const changed = if (em.hist) |h| h.len > 1 else false;
+            if (changed) {
+                next = em.initial_cfg;
+            } else {
+                next.widgets.items = config.defaultWidgets();
+                next.widgets.enabled = true;
+            }
             em.selected = null;
+            em.obj.clear();
             return em.applyMut(next, true);
         },
-        id_tab_w, id_tab_a, id_tab_b, id_tab_l => {
-            const want: Popover = switch (id) {
-                id_tab_w => .widgets,
-                id_tab_a => .appearance,
-                id_tab_b => .bar,
-                else => .arrange,
-            };
+        id_tab_w...id_tab_w + 5 => {
+            const want: Popover = @fromBackingInt(@intCast(id - id_tab_w + 1));
             em.popover = if (em.popover == want) .none else want;
             em.pop_vscroll.reset();
             if (em.surface) |s| {
@@ -1081,7 +1028,9 @@ fn handleClick(em: *EditMode, id: u32) void {
                 next.dock.style = dock_st[id - id_dock_st];
             } else if (edit_app.handleClick(em, id, &next)) {
                 // applied
-            } else if (edit_bar.handleClick(em, id, &next)) {
+            } else if (schema.handleClick(id, &next) or edit_obj.handleClick(em, id, &next) or
+                edit_bar.handleClick(em, id, &next))
+            {
                 // applied
             } else return;
         },
@@ -1095,7 +1044,7 @@ const menu_reset_size: u32 = 2;
 const menu_remove: u32 = 3;
 
 /// The default size (w, h) of a widget kind.
-fn defaultSize(kind: config.WidgetKind) [2]u16 {
+pub fn defaultSize(kind: config.WidgetKind) [2]u16 {
     const spec = wopt.defaultSpec(kind, 0);
     return .{ spec.w, spec.h };
 }
@@ -1183,6 +1132,7 @@ fn event(ctx: *anyopaque, s: *Surface, ev: surface_mod.Event) void {
         .press => |p| {
             if (p.button != .left) return;
             em.pointer = p.at;
+            if (edit_obj.press(em, p.id, p.at)) return s.invalidate();
             const wl = cfg.widgetList();
             const is_wc = p.id >= id_w_corner and p.id < id_w_corner + config.max_widgets * 4;
             const is_wb = p.id >= id_w_body and p.id < id_w_body + config.max_widgets;
@@ -1192,7 +1142,7 @@ fn event(ctx: *anyopaque, s: *Surface, ev: surface_mod.Event) void {
                 const idx = if (is_wc) (p.id - id_w_corner) / 4 else p.id - id_w_body;
                 if (idx < wl.n) {
                     em.selected = idx;
-                    if (is_wb) em.popover = .none;
+                    edit_obj.pickWidget(em, idx, is_wb);
                     const sp = wl.items[idx];
                     const orig = widgets_desk.resolveRectForBar(sp, out_w, out_h, cfg.bar);
                     em.drag = .{
@@ -1211,6 +1161,7 @@ fn event(ctx: *anyopaque, s: *Surface, ev: surface_mod.Event) void {
                 const idx = if (is_pc) (p.id - id_p_corner) / 4 else p.id - id_p_body;
                 if (idx < em.shell.plugins.n) {
                     const orig = pluginRect(&em.shell.plugins.items[idx], out_w, out_h, cfg.bar);
+                    edit_obj.pickPlugin(em, idx, is_pb);
                     em.drag = .{
                         .resize = is_pc,
                         .idx = idx,
@@ -1234,7 +1185,7 @@ fn event(ctx: *anyopaque, s: *Surface, ev: surface_mod.Event) void {
                 em.drag_dirty = true;
                 const tr = em.slider_tracks[si];
                 const frac = (p.at[0] - tr.x) / @max(1.0, tr.w);
-                edit_app.applySlider(em, @enumFromInt(si), frac, false);
+                edit_app.applySlider(em, @fromBackingInt(@intCast(si)), frac, false);
                 return;
             }
             if (p.id == 0) {
@@ -1253,10 +1204,11 @@ fn event(ctx: *anyopaque, s: *Surface, ev: surface_mod.Event) void {
             if (em.drag_slider) |si| {
                 const tr = em.slider_tracks[si];
                 const frac = (at[0] - tr.x) / @max(1.0, tr.w);
-                edit_app.applySlider(em, @enumFromInt(si), frac, false);
+                edit_app.applySlider(em, @fromBackingInt(@intCast(si)), frac, false);
                 return;
             }
             const d = &(em.drag orelse return);
+            if (d.obj != .none) return edit_obj.dragMove(em, at);
             const dx = at[0] - d.start[0];
             const dy = at[1] - d.start[1];
             const thr: f32 = if (d.resize) 2 else 3;
@@ -1278,6 +1230,8 @@ fn event(ctx: *anyopaque, s: *Surface, ev: surface_mod.Event) void {
                 } else {
                     pl.x = widgets_desk.specXFromRect(r.x, r.w, out_w);
                     pl.y = @intFromFloat(std.math.clamp(@round(r.y), 0, out_h));
+                    const delta: [2]f32 = .{ r.x - d.orig.x, r.y - d.orig.y };
+                    edit_obj.groupFromPlugin(em, d.idx, delta, .{ out_w, out_h });
                 }
                 invalidateDesktops(em.shell);
                 s.invalidate();
@@ -1300,7 +1254,12 @@ fn event(ctx: *anyopaque, s: *Surface, ev: surface_mod.Event) void {
                     .y = if (d.corner == 0 or d.corner == 1) .lo else .hi,
                 };
             }
-            const r = em.snapDrag(d, .{ dx, dy }, grab, &others, fr, lim);
+            var r = em.snapDrag(d, .{ dx, dy }, grab, &others, fr, lim);
+            if (!d.resize) {
+                r = edit_obj.gridSnap(em, r);
+                const delta: [2]f32 = .{ r.x - d.orig.x, r.y - d.orig.y };
+                edit_obj.moveOthers(em, &next, delta, .{ out_w, out_h }, d.idx, null, null);
+            }
             it.x = widgets_desk.specXFromRect(r.x, r.w, out_w);
             it.y = @intFromFloat(std.math.clamp(@round(r.y), 0, out_h));
             if (d.resize) {
@@ -1330,6 +1289,7 @@ fn event(ctx: *anyopaque, s: *Surface, ev: surface_mod.Event) void {
             if (r.button == .right) return openWidgetMenu(em, s, r.id, r.at);
             if (r.button != .left) return;
             const pls = &em.shell.plugins;
+            edit_obj.release(em);
             var was_drag = false;
             if (em.drag) |d| {
                 was_drag = d.moved;
@@ -1347,12 +1307,14 @@ fn event(ctx: *anyopaque, s: *Surface, ev: surface_mod.Event) void {
             s.invalidate();
         },
         .key => |k| {
+            if (edit_field.key(em, k.sym, k.text, k.ctrl)) return;
             if (k.sym == 0xff1b) {
                 // Esc closes the context menu first: Edit Mode keeps the keyboard.
                 if (em.menuOpen()) return em.closeMenu();
                 return em.cancel();
             }
             if (k.sym == 0xff0d) return em.close(true);
+            if (edit_obj.key(em, k.sym, k.ctrl, k.shift)) return;
             if (k.ctrl and (k.sym == 'z' or k.sym == 'Z')) return em.undo();
             // Delete or Backspace removes the selected widget at once: the key
             // press is already a deliberate action on the selection.

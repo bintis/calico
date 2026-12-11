@@ -677,7 +677,8 @@ test "a layout that starts beside the Dock writes the beside_dock key" {
     b.ensureCustom(m.cfg.barBeside());
     m.setBarLayout(&b);
     try std.testing.expect(m.err == null and m.cfg.bar.custom_layout and m.cfg.barBeside());
-    const key = "layout = \"L:weather | R:tray,ime,network,volume,battery,notifications,clock\"";
+    const key =
+        "layout = \"L:weather,media | R:tray,ime,network,volume,battery,notifications,clock\"";
     try std.testing.expect(std.mem.indexOf(u8, m.text, key) != null);
     m.setBool("bar", "custom_layout", true);
     b.resetLayout();

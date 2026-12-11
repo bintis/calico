@@ -32,9 +32,9 @@ pub const Namespace = struct {
 
 const on_off = &[_][]const u8{ "on", "off", "toggle" };
 pub const settings_pages = [_][]const u8{
-    "appearance", "bar",        "dock",          "launcher",   "desktop",   "displays",
-    "center",     "compositor", "hyprland",      "workspaces", "shortcuts", "ime",
-    "sound",      "network",    "notifications", "lock",       "resources", "plugins",
+    "appearance", "bar",        "dock",          "launcher",     "desktop",   "displays",
+    "center",     "compositor", "hyprland",      "workspaces",   "shortcuts", "ime",
+    "sound",      "network",    "notifications", "lock",         "resources", "plugins",
     "advanced",   "about",      "rules",         "window_rules",
 };
 pub const theme_modes = [_][]const u8{ "dark", "light", "auto", "glass", "liquid", "custom" };
@@ -67,6 +67,8 @@ pub const namespaces = [_]Namespace{
         .{ .name = "open", .help = "Open the interactive guide HUD." },
         .{ .name = "close", .help = "Close the guide HUD." },
         .{ .name = "toggle", .help = "Toggle the guide HUD." },
+        .{ .name = "keys", .help = "Print COMP.CARD, action and key label." },
+        .{ .name = "key", .args = "COMP.CARD [LABEL]", .help = "Set a key label (none: default)." },
     } },
     .{ .name = "log", .summary = "Control runtime file logging ($XDG_STATE_HOME).", .commands = &.{
         .{ .name = "state", .help = "Print logging state and file path." },
@@ -102,6 +104,12 @@ pub const namespaces = [_]Namespace{
                 .help = "Print every key as section.key=value.",
             },
             .{ .name = "keys", .help = "Print every key name (section.key)." },
+            .{
+                .name = "describe",
+                .args = "[SECTION|SECTION.KEY]",
+                .help = "Print the type, the valid values, the range and the default of each key.",
+                .dynamic = keys_cmd,
+            },
             .{
                 .name = "get",
                 .args = "KEY",
@@ -272,7 +280,47 @@ pub const namespaces = [_]Namespace{
         .{ .name = "cancel", .help = "Leave the edit mode and discard the changes." },
         .{ .name = "toggle", .help = "Enter or leave the edit mode." },
         .{ .name = "undo", .help = "Undo the last change." },
-        .{ .name = "popover", .args = "NAME", .help = "Open a popover of the edit mode." },
+        .{ .name = "redo", .help = "Do the last undone change again." },
+        .{ .name = "reset", .help = "Discard the changes of this edit session." },
+        .{
+            .name = "popover",
+            .args = "NAME",
+            .help = "Open a page: none, widgets, appearance, bar, dock, arrange, all, inspect.",
+        },
+        .{
+            .name = "set",
+            .args = "SECTION.KEY VALUE",
+            .help = "Change a key with undo; no file write.",
+        },
+        .{ .name = "grid", .args = "on|off|STEP", .help = "Set the snap grid of the edit mode." },
+        .{ .name = "section", .args = "NAME", .help = "Open the page of all keys at a section." },
+        .{
+            .name = "select",
+            .args = "none|all|bar|dock|widget N...|island N...|plugin N...",
+            .help = "Select items of the desktop.",
+        },
+        .{
+            .name = "island",
+            .args = "add ZONE [X Y]|remove N|place N X Y [H]|zone N ZONE|" ++
+                "slot N KIND [ARG]|accent N on|off",
+            .help = "Edit the islands of the bar. ZONE: float, left, center, right.",
+        },
+        .{
+            .name = "widget",
+            .args = "place N X Y [W H]",
+            .help = "Move or size a desktop widget.",
+        },
+        .{
+            .name = "align",
+            .args = "left|center|right|top|middle|bottom|distribute-h|distribute-v",
+            .help = "Align the selection.",
+        },
+        .{
+            .name = "nudge",
+            .args = "DX DY",
+            .help = "Move the selection by a distance in pixels.",
+        },
+        .{ .name = "remove", .help = "Remove the selected widgets and islands." },
     } },
     .{
         .name = "desktop",
@@ -532,6 +580,8 @@ pub const namespaces = [_]Namespace{
         .{ .name = "resize", .args = "ID W H", .help = "Resize a plugin widget." },
         .{ .name = "zone", .args = "ID ZONE", .help = "Move a bar plugin to a zone." },
         .{ .name = "trigger", .args = "ID ACTION", .help = "Run a plugin action." },
+        .{ .name = "options", .args = "ID", .help = "Print the options of a plugin." },
+        .{ .name = "option", .args = "ID KEY VALUE", .help = "Set a plugin option." },
     } },
     .{ .name = "screenshot", .summary = "Take a screenshot (file and clipboard).", .commands = &.{
         .{ .name = "full", .help = "Capture the focused output." },
@@ -556,7 +606,26 @@ pub const namespaces = [_]Namespace{
     .{ .name = "taskmgr", .summary = "Control the task manager window.", .commands = &.{
         .{ .name = "state", .help = "Print if the task manager is installed." },
         .{ .name = "open", .help = "Open the task manager, or raise its window." },
+        .{ .name = "set", .args = "KEY VALUE", .help = "Set a key of taskmgr.toml (open window)." },
     } },
+    .{
+        .name = "island",
+        .summary = "Show the progress of a long task beside the Dock. Without a command: list.",
+        .commands = &.{
+            .{
+                .name = "push",
+                .args = "--id ID --label TEXT [--progress 0..1] [--icon NAME]",
+                .help = "Add or update an item. The last push is shown.",
+            },
+            .{
+                .name = "done",
+                .args = "--id ID [--status N]",
+                .help = "Finish an item (N: exit code, 0 is success).",
+            },
+            .{ .name = "list", .help = "Print the items." },
+            .{ .name = "clear", .args = "[--id ID]", .help = "Remove one item or all items." },
+        },
+    },
     .{ .name = "settings", .summary = "Control the settings program.", .commands = &.{
         .{
             .name = "open",
@@ -573,6 +642,39 @@ pub const namespaces = [_]Namespace{
         .{ .name = "state", .help = "Print the state of the settings window." },
         .{ .name = "close", .help = "Close the settings window." },
         .{ .name = "pages", .help = "Print the page names." },
+    } },
+    .{ .name = "rules", .summary = "Edit the window rules (window-rules.toml).", .commands = &.{
+        .{ .name = "list", .help = "Print the rules as TOML (index = order)." },
+        .{ .name = "describe", .help = "Print the rule fields, types and choices." },
+        .{ .name = "add", .args = "FIELD=VALUE...", .help = "Add a rule and apply it live." },
+        .{ .name = "set", .args = "INDEX FIELD=VALUE...", .help = "Change fields of a rule." },
+        .{ .name = "remove", .args = "INDEX", .help = "Remove a rule." },
+    } },
+    .{ .name = "binds", .summary = "Edit the Hyprland key binds (binds.lua).", .commands = &.{
+        .{ .name = "list", .help = "Print COMBO, action, source and state of each bind." },
+        .{ .name = "describe", .help = "Print the columns and the syntax." },
+        .{ .name = "set", .args = "COMBO = ACTION", .help = "Add or change a bind live." },
+        .{ .name = "remove", .args = "COMBO", .help = "Remove a bind (a base bind: unbind it)." },
+        .{ .name = "toggle", .args = "COMBO", .help = "Disable or enable a bind." },
+    } },
+    .{ .name = "center-config", .summary = "Edit calico-center/config.toml.", .commands = &.{
+        .{ .name = "list", .help = "Print the settings as TOML." },
+        .{ .name = "describe", .help = "Print the keys and their types." },
+        .{ .name = "set", .args = "SECTION.KEY VALUE", .help = "Change one key." },
+    } },
+    .{ .name = "apps", .summary = "Edit the launcher apps (launcher.toml).", .commands = &.{
+        .{ .name = "list", .help = "Print launcher.toml." },
+        .{ .name = "hide", .args = "APP_ID", .help = "Hide an app." },
+        .{ .name = "show", .args = "APP_ID", .help = "Show a hidden app." },
+        .{ .name = "tag", .args = "APP_ID [TAG]", .help = "Set the category tag." },
+        .{ .name = "icon", .args = "APP_ID [PATH]", .help = "Set a custom icon." },
+        .{ .name = "folder", .args = "NAME", .help = "Make a folder." },
+        .{ .name = "rename-folder", .args = "INDEX NAME", .help = "Rename a folder." },
+        .{ .name = "remove-folder", .args = "INDEX", .help = "Remove a folder." },
+        .{ .name = "move", .args = "APP_ID [FOLDER_ID]", .help = "Move an app to a folder." },
+    } },
+    .{ .name = "icons", .summary = "Move desktop icons.", .commands = &.{
+        .{ .name = "move", .args = "NAME COL ROW", .help = "Put an icon in a grid cell." },
     } },
 };
 

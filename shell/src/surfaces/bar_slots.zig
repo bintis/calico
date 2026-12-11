@@ -9,6 +9,8 @@ const comp_mod = @import("../compositor/api.zig");
 const surface_mod = @import("../core/surface.zig");
 const bar_mod = @import("bar.zig");
 const weather_mod = @import("bar_weather.zig");
+const bar_dock = @import("bar_dock.zig");
+const bar_capsule = @import("bar_capsule.zig");
 const Shell = @import("../shell.zig").Shell;
 
 const Bar = bar_mod.Bar;
@@ -42,6 +44,7 @@ pub fn findPlugin(sh: *const Shell, name: []const u8) ?usize {
     for (sh.plugins.slice(), 0..) |*p, i| {
         if (!p.hasSlot()) continue;
         if (std.mem.eql(u8, p.name.slice(), name) or
+            std.mem.eql(u8, p.name_zh.slice(), name) or
             std.mem.eql(u8, p.id.slice(), name)) return i;
     }
     return null;
@@ -76,7 +79,7 @@ pub fn measureKind(
 pub fn drawPluginSlot(ui: *Ui, sh: *Shell, idx: usize, x: f32, y: f32) f32 {
     if (idx >= sh.plugins.n) return 0;
     const p = &sh.plugins.items[idx];
-    const txt = if (p.text.len > 0) p.text.slice() else p.name.slice();
+    const txt = if (p.text.len > 0) p.text.slice() else p.title();
     const pw = bar_mod.pluginItemW(ui, p);
     const w = pw.w;
     const bw = pw.bw;
@@ -231,10 +234,7 @@ pub fn triggerKind(
         else
             sh.popup.toggle(.notifications, b),
         .power => sh.popup.toggle(.power, b),
-        .media => if (sh.popup.openPage() == .center) sh.popup.close() else {
-            sh.popup.center.start_tab = .media;
-            sh.popup.open(.center, b);
-        },
+        .media => bar_capsule.open(b, .media, null, bar_dock.active(sh)),
         .tiling => if (btn == .right) {
             const has_scroll = comp_mod.caps(sh.comp.driver).layout_scroll;
             const next: config.LayoutMode = if (!has_scroll)

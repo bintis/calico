@@ -515,6 +515,7 @@ pub const @"res.no_answer_sub" = Text{
 pub const @"res.opener" = Text{ .en = "Open with", .zh = "打开方式" };
 pub const @"res.opener_command" = Text{ .en = "Command", .zh = "命令" };
 pub const @"res.opener_dashboard" = Text{ .en = "Dashboard", .zh = "仪表盘" };
+pub const @"res.absolute" = Text{ .en = "Show amounts (GiB)", .zh = "显示绝对数值（GiB）" };
 pub const @"res.presets" = Text{ .en = "Presets", .zh = "预设" };
 pub const @"res.run" = Text{ .en = "Run", .zh = "运行" };
 pub const @"res.settings" = Text{ .en = "Settings process", .zh = "设置进程" };

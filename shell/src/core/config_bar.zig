@@ -4,6 +4,7 @@
 //! custom-island layout DSL ("L:launcher,workspaces | L!:ime,volume | C:clock").
 const std = @import("std");
 const extra = @import("config_extra.zig");
+const svg_path = @import("svg_path.zig");
 const FixedText = extra.FixedText;
 const FixedPath = extra.FixedPath;
 
@@ -12,9 +13,10 @@ pub const bar_height_max: u16 = 48;
 
 pub const CapsuleMode = enum(u8) { smart, combo };
 pub const IslandLook = enum(u8) { separate, nested };
+/// The outline of the bar islands. Each style gives a different shape.
+/// The old value "rounded" loads as pill: at bar height the two were the same.
 pub const BarStyle = enum(u8) {
     rect,
-    rounded,
     pill,
     parallelogram,
     diamond,
@@ -29,21 +31,34 @@ pub const EdgeSide = enum(u8) { off, left, right };
 pub const BarZone = enum(u8) { off, left, center, right };
 
 pub const BarApplet = enum(u8) {
-    launcher, workspaces, apps, clock, media, tray, resources,
-    ime, tiling, volume, network, notifications, power, weather, battery,
+    launcher,
+    workspaces,
+    apps,
+    clock,
+    media,
+    tray,
+    resources,
+    ime,
+    tiling,
+    volume,
+    network,
+    notifications,
+    power,
+    weather,
+    battery,
 };
 pub const AppletOrder = [std.enums.values(BarApplet).len]BarApplet;
 pub const default_applet_order: AppletOrder = .{
     .launcher, .workspaces, .apps,   .clock,   .media,         .tray,  .resources,
-    .ime,      .tiling,     .volume, .network, .notifications, .power,
-    .weather,  .battery,
+    .ime,      .tiling,     .volume, .network, .notifications, .power, .weather,
+    .battery,
 };
 /// The order of the applets beside the Dock when item_order has its default:
 /// the tray, the input method, the network, the sound, the battery, the notifications.
 /// The clock is in the center zone, and that zone is after the right zone there.
 pub const beside_applet_order: AppletOrder = .{
-    .weather,   .launcher, .workspaces, .apps,   .media,
-    .resources, .tiling,   .tray,       .ime,    .network,
+    .weather,   .launcher, .workspaces,    .apps,  .media,
+    .resources, .tiling,   .tray,          .ime,   .network,
     .volume,    .battery,  .notifications, .clock, .power,
 };
 
@@ -51,7 +66,7 @@ pub const beside_applet_order: AppletOrder = .{
 /// the Dock. The Dock then has the launcher and the applications.
 pub fn defaultZone(a: BarApplet, beside: bool) BarZone {
     if (beside) return switch (a) {
-        .weather => .left,
+        .weather, .media => .left,
         .tray, .ime, .network, .volume, .battery, .notifications => .right,
         .clock => .center,
         else => .off,
@@ -99,13 +114,27 @@ pub const AppletKind = enum(u8) {
 pub const max_islands: usize = 16;
 pub const max_slots: usize = 28;
 
+/// Largest height of a floating island, in logical pixels.
+pub const max_island_h: u16 = 400;
+
 pub const BarIsland = struct {
+    /// `.off`: the island floats. It is not in a zone of the bar.
     zone: BarZone = .left,
     accent: bool = false,
     label: FixedText(24) = .{},
+    /// The top left corner of a floating island on the output, in logical pixels.
+    x: i16 = 0,
+    y: i16 = 0,
+    /// The height of a floating island. 0: the height of the islands in the bar.
+    h: u16 = 0,
 
     pub fn eql(a: *const BarIsland, b: *const BarIsland) bool {
-        return a.zone == b.zone and a.accent == b.accent and a.label.eql(b.label);
+        return a.zone == b.zone and a.accent == b.accent and a.label.eql(b.label) and
+            a.x == b.x and a.y == b.y and a.h == b.h;
+    }
+
+    pub fn floating(a: *const BarIsland) bool {
+        return a.zone == .off;
     }
 };
 
@@ -169,8 +198,17 @@ pub const Bar = struct {
     beside_dock: ?bool = null,
     /// The hover tips of the workspace and application applets (ws_hover.zig).
     hover_hud: bool = true,
+    /// Tray icons in the style of the line icons (surfaces/traybar.zig).
+    tray_mono: bool = true,
+    /// Beside the Dock: the tray and the power arrow open while the pointer is
+    /// on them, and close when it goes away. False: a click opens them.
+    hover_expand: bool = true,
+    /// The input method applet shows the icon of the current input method.
+    /// False, or no icon: the applet shows the short text badge.
+    ime_icon: bool = false,
     style: ?BarStyle = null,
-    custom_shape: FixedText(96) = .{},
+    /// SVG path data of the custom left end (svg_path.zig).
+    custom_shape: FixedText(svg_path.max_text) = .{},
     custom_end: ShapeEnd = .mirror,
     icon_override: bool = true,
     icon_override_dir: FixedPath = .{},
@@ -270,6 +308,27 @@ pub const Bar = struct {
         if (label.len > 0) b.islands_def[idx].label.set(label);
         b.island_count += 1;
         return idx;
+    }
+
+    /// Adds a floating island at (x, y) of the output.
+    pub fn addFloat(b: *Bar, beside: bool, x: i16, y: i16) ?u8 {
+        b.ensureCustom(beside);
+        if (b.island_count >= max_islands) return null;
+        const idx = b.island_count;
+        b.islands_def[idx] = .{ .zone = .off, .x = x, .y = y };
+        b.island_count += 1;
+        return idx;
+    }
+
+    /// Puts an island at (x, y) of the output. `zone` `.off`: the island floats.
+    /// Another zone: the island goes back into the bar.
+    pub fn placeIsland(b: *Bar, idx: u8, zone: BarZone, x: i16, y: i16, h: u16) void {
+        if (idx >= b.island_count) return;
+        const isl = &b.islands_def[idx];
+        isl.zone = zone;
+        isl.x = x;
+        isl.y = y;
+        isl.h = @min(h, max_island_h);
     }
 
     pub fn removeIsland(b: *Bar, idx: u8) void {
@@ -474,7 +533,7 @@ fn zoneChar(z: BarZone) u8 {
         .left => 'L',
         .center => 'C',
         .right => 'R',
-        .off => 'O',
+        .off => 'F',
     };
 }
 
@@ -483,6 +542,7 @@ fn parseZoneChar(ch: u8) ?BarZone {
         'L', 'l' => .left,
         'C', 'c' => .center,
         'R', 'r' => .right,
+        'F', 'f' => .off,
         else => null,
     };
 }
@@ -515,10 +575,27 @@ pub fn parseLayout(b: *Bar, raw: []const u8) bool {
             accent = true;
             pos += 1;
         }
+        // "@x,y,h": the place of a floating island.
+        var geom: [3]i32 = .{ 0, 0, 0 };
+        if (pos < head.len and head[pos] == '@') {
+            const end = std.mem.indexOfScalarPos(u8, head, pos, '(') orelse head.len;
+            var nums = std.mem.splitScalar(u8, head[pos + 1 .. end], ',');
+            for (&geom) |*g| {
+                const t = std.mem.trim(u8, nums.next() orelse break, " \t");
+                g.* = std.fmt.parseInt(i32, t, 10) catch return false;
+            }
+            pos = end;
+        }
         if (pos < head.len and head[pos] == '(' and head[head.len - 1] == ')') {
             label_slice = head[pos + 1 .. head.len - 1];
         } else if (pos < head.len) return false;
-        islands[island_n] = .{ .zone = zone, .accent = accent };
+        islands[island_n] = .{
+            .zone = zone,
+            .accent = accent,
+            .x = @intCast(std.math.clamp(geom[0], 0, std.math.maxInt(i16))),
+            .y = @intCast(std.math.clamp(geom[1], 0, std.math.maxInt(i16))),
+            .h = @intCast(std.math.clamp(geom[2], 0, max_island_h)),
+        };
         if (label_slice.len > 0) islands[island_n].label.set(label_slice);
         const body = std.mem.trim(u8, seg[colon + 1 ..], " \t");
         if (body.len > 0) {
@@ -557,6 +634,7 @@ fn formatLayoutImpl(b: *const Bar, buf: []u8) []const u8 {
         const isl = &b.islands_def[ii];
         w.writeByte(zoneChar(isl.zone)) catch break;
         if (isl.accent) w.writeByte('!') catch break;
+        if (isl.floating()) w.print("@{d},{d},{d}", .{ isl.x, isl.y, isl.h }) catch break;
         if (isl.label.len > 0) w.print("({s})", .{isl.label.slice()}) catch break;
         w.writeByte(':') catch break;
         var first = true;
@@ -599,10 +677,29 @@ test "bar layout mutators add, reorder, and delete islands and slots" {
     try std.testing.expectEqual(before - 1, b.island_count);
 }
 
+test "bar layout DSL keeps the place of a floating island" {
+    var b: Bar = .{};
+    try std.testing.expect(parseLayout(&b, "L:clock | F!@120,300,48(Pad):media,volume"));
+    try std.testing.expect(b.islands_def[1].floating() and b.islands_def[1].accent);
+    try std.testing.expectEqual(@as(i16, 300), b.islands_def[1].y);
+    const f = b.addFloat(false, 40, 80).?;
+    b.placeIsland(f, .off, 44, 88, 900);
+    try std.testing.expectEqual(max_island_h, b.islands_def[f].h);
+    var buf: [256]u8 = undefined;
+    try std.testing.expectEqualStrings(
+        "L:clock | F!@120,300,48(Pad):media,volume | F@44,88,400:",
+        formatLayout(&b, &buf),
+    );
+    var c: Bar = .{};
+    try std.testing.expect(parseLayout(&c, formatLayout(&b, &buf)));
+    try std.testing.expect(b.layoutEql(&c));
+}
+
 test "beside the Dock the default is weather at the left and status at the right" {
     var b: Bar = .{};
     var buf: AppletOrder = undefined;
-    try std.testing.expectEqualSlices(BarApplet, &.{.weather}, b.sideApplets(false, &buf));
+    const music = [_]BarApplet{ .weather, .media };
+    try std.testing.expectEqualSlices(BarApplet, &music, b.sideApplets(false, &buf));
     const status = [_]BarApplet{ .tray, .ime, .network, .volume, .battery, .notifications, .clock };
     try std.testing.expectEqualSlices(BarApplet, &status, b.sideApplets(true, &buf));
 
@@ -610,7 +707,7 @@ test "beside the Dock the default is weather at the left and status at the right
     b.item_workspaces = .left;
     b.item_volume = .off;
     b.item_power = .right;
-    const left = [_]BarApplet{ .weather, .workspaces };
+    const left = [_]BarApplet{ .weather, .workspaces, .media };
     try std.testing.expectEqualSlices(BarApplet, &left, b.sideApplets(false, &buf));
     const right = [_]BarApplet{ .tray, .ime, .network, .battery, .notifications, .clock, .power };
     try std.testing.expectEqualSlices(BarApplet, &right, b.sideApplets(true, &buf));
@@ -629,7 +726,7 @@ test "a layout that starts beside the Dock stays beside the Dock" {
     var b: Bar = .{};
     b.ensureCustom(true);
     var buf: [1024]u8 = undefined;
-    const want = "L:weather | R:tray,ime,network,volume,battery,notifications,clock";
+    const want = "L:weather,media | R:tray,ime,network,volume,battery,notifications,clock";
     try std.testing.expectEqualStrings(want, formatLayout(&b, &buf));
     try std.testing.expectEqual(true, b.beside_dock.?);
 
@@ -638,4 +735,11 @@ test "a layout that starts beside the Dock stays beside the Dock" {
     try std.testing.expect(usual.beside_dock == null);
     usual.resetLayout();
     try std.testing.expect(std.meta.eql(Bar{}, usual));
+}
+
+test "beside the Dock the music has a place in the left island" {
+    const eq = std.testing.expectEqual;
+    try eq(BarZone.left, defaultZone(.media, true));
+    try eq(BarZone.left, defaultZone(.weather, true));
+    try eq(BarZone.right, defaultZone(.media, false));
 }

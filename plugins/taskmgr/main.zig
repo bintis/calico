@@ -47,6 +47,7 @@ const app_mod = @import("app.zig");
 const table = @import("table.zig");
 const view = @import("view.zig");
 const vlist = @import("vlist.zig");
+const zui = @import("zui");
 
 const Window = window_mod.Window;
 const App = app_mod.App;
@@ -70,6 +71,7 @@ const help =
     \\  enter / escape      the matching key of the focused input
     \\  refresh             force one sample now (F5)
     \\  pause               pause or resume the updates (Space)
+    \\  set KEY VALUE       set one key of taskmgr.toml and apply it
     \\options:
     \\  --exit-after MS     exit after MS milliseconds (tests)
     \\  -h, --help          print this help and exit
@@ -103,6 +105,11 @@ pub fn main(init: std.process.Init) !u8 {
             std.mem.eql(u8, arg, "pause") or std.mem.eql(u8, arg, "inspect"))
         {
             return queryIpc(arg);
+        } else if (std.mem.eql(u8, arg, "set") and i + 2 < args.len) {
+            var cmd: [256]u8 = undefined;
+            const text = std.fmt.bufPrint(&cmd, "set {s} {s}", .{ args[i + 1], args[i + 2] }) catch
+                return 2;
+            return queryIpc(text);
         } else {
             const msg = "error: unknown argument (run calico-taskmgr --help)\n";
             _ = linux.write(2, msg.ptr, msg.len);
@@ -186,6 +193,8 @@ const Session = struct {
     press_ns: u64 = 0,
     hover_row: ?usize = null,
     hidden: bool = false,
+    /// The atlas of the lean canvas (see openCanvas).
+    atlas: ?*zui.Atlas = null,
 
     fn of(context: *anyopaque) *Session {
         return @ptrCast(@alignCast(context));
@@ -897,12 +906,35 @@ fn onScanReady(context: *anyopaque, _: u32) void {
 /// Runs after each batch of events. A hidden window stops its process scans.
 fn afterEvents(context: *anyopaque, w: *Window) void {
     const s = Session.of(context);
+    openCanvas(s, w);
     if (w.suspended == s.hidden) return;
     s.hidden = w.suspended;
     s.setScanMode();
-    if (s.hidden) return;
+    // A hidden window shows nothing. Give back the canvas image, the layers
+    // and the staging memory of the GPU. The next frame makes them again.
+    if (s.hidden) {
+        if (w.canvas) |cv| cv.trim();
+        return;
+    }
     if (s.app.page == .connections) s.scheduleConns(0);
     w.invalidate();
+}
+
+/// Open the canvas before the window does. The default canvas of the window
+/// uses mailbox present with four swapchain images. It also keeps spare
+/// atlas pages and up to 4 MB of staging memory in each frame slot. This
+/// canvas uses FIFO present, the fewest swapchain images and lean buffers,
+/// like the surfaces of the shell. It needs about 30 MB less GPU memory.
+/// If this fails, the window opens its default canvas.
+fn openCanvas(s: *Session, w: *Window) void {
+    if (w.canvas != null or w.canvas_failed or !w.configured) return;
+    if (w.width == 0 or w.height == 0) return;
+    const surface = w.surface orelse return;
+    const atlas = s.atlas orelse zui.Atlas.open(s.gpa, w.display) catch return;
+    s.atlas = atlas;
+    const sf: zui.Surface = .{ .display = w.display, .window = surface };
+    const options: zui.Options = .{ .present = .fifo };
+    w.canvas = zui.Canvas.openShared(s.gpa, atlas, sf, w.size(), options) catch null;
 }
 
 fn onExitTimer(context: *anyopaque) void {
@@ -1327,6 +1359,14 @@ fn runIpc(s: *Session, cmd: []const u8, out: []u8) []const u8 {
         s.forceSample();
     } else if (eql(u8, verb, "pause")) {
         s.setSpeed(if (a.update_speed == .paused) .normal else .paused);
+    } else if (eql(u8, verb, "set")) {
+        const usage = "error: usage: set KEY VALUE\n";
+        const sp = std.mem.indexOfScalar(u8, arg, ' ') orelse return usage;
+        var text: [4096]u8 = undefined;
+        const line = saved.setKey(a, arg[0..sp], std.mem.trim(u8, arg[sp..], " "), &text) orelse
+            return "error: bad key or value of taskmgr.toml\nusage: calicoctl taskmgr set KEY VALUE\n";
+        s.setSpeed(a.update_speed);
+        return std.fmt.bufPrint(out, "ok {s}\n", .{line}) catch "ok\n";
     } else return "error: unknown command\n";
     s.busy();
     s.window.invalidate();
@@ -1407,6 +1447,8 @@ fn run(gpa: std.mem.Allocator, exit_after_ms: u64) u8 {
     s.app.users.load();
     s.app.self_uid = linux.getuid();
 
+    // The window closes the canvas. The atlas closes after it.
+    defer if (s.atlas) |atlas| atlas.close();
     s.window = Window.create(gpa, &s.loop, .{
         .title = i18n.tZ("taskmgr.window.title"),
         .app_id = "com.calico.Taskmgr",

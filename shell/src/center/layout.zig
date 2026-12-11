@@ -294,6 +294,9 @@ pub const Model = struct {
     /// Tab bar at the top (panel at the bottom edge). The tab bar is always
     /// on the side away from the panel.
     nav_top: bool = false,
+    /// No tab bar: the page uses the full panel. An island beside the Dock opens
+    /// its own page so.
+    bare: bool = false,
 };
 
 pub const Builder = struct {
@@ -425,6 +428,11 @@ pub fn panel() Rect {
     return .{ .w = size[0], .h = size[1] };
 }
 
+/// The area of the page. `bare`: no tab bar, so the page uses the full panel.
+pub fn pageArea(nav_top: bool, bare: bool) Rect {
+    return if (bare) panel().inset(theme.padding) else contentArea(nav_top);
+}
+
 pub fn contentArea(nav_top: bool) Rect {
     const inner = panel().inset(theme.padding);
     const skip = if (nav_top) theme.nav_height + theme.gap else 0;
@@ -461,7 +469,7 @@ pub fn buildSplit(arena: std.mem.Allocator, model: Model, tab: Tab) !Built {
     try b.add(.{ .box = .{
         .rect = panel(), .radius = theme.radiusPanel(), .fill = st.glass_l2, .outline = st.outline,
     } });
-    const area = contentArea(model.nav_top);
+    const area = pageArea(model.nav_top, model.bare);
     switch (tab) {
         .overview => try overview(&b, model, Grid.init(area)),
         .media => try player.mediaPage(&b, model, area),
@@ -471,7 +479,10 @@ pub fn buildSplit(arena: std.mem.Allocator, model: Model, tab: Tab) !Built {
         .system => try system(&b, model, area),
     }
     const nav_start = b.ops.items.len;
-    const active_tab_rect = try navigation(&b, model.tabs, tab, model.nav_top);
+    const active_tab_rect = if (model.bare)
+        null
+    else
+        try navigation(&b, model.tabs, tab, model.nav_top);
     return .{
         .ops = b.ops.items,
         .nav_start = nav_start,

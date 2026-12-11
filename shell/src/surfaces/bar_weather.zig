@@ -14,6 +14,7 @@ const ui_mod = @import("../ui/ui.zig");
 const weather = @import("../center/weather.zig");
 const center_settings = @import("../center/settings.zig");
 const bar_dock = @import("bar_dock.zig");
+const bar_capsule = @import("bar_capsule.zig");
 const bar_mod = @import("bar.zig");
 const Shell = @import("../shell.zig").Shell;
 const Bar = bar_mod.Bar;
@@ -234,6 +235,7 @@ fn onForecast(_: *anyopaque, output: []const u8) void {
 /// second click closes the popup.
 pub fn open(b: *Bar, r: Rect) void {
     const p = &b.shell.popup;
+    if (bar_dock.active(b.shell)) return bar_capsule.open(b, .weather, r, true);
     if (p.openPage() == .center and p.bar == b) if (p.center.app) |app| {
         if (app.tab == .weather) {
             p.anchor_override = null;

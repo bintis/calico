@@ -18,7 +18,7 @@ pub const Media = struct {
 
     pub fn start(m: *Media) void {
         m.job = m.pool.watch(&.{
-            "playerctl", "--follow", "metadata", "--format",
+            "playerctl",                                         "--follow", "metadata", "--format",
             "{{status}}\t{{playerName}}\t{{artist}}\t{{title}}",
         }, m, onLine);
     }
@@ -37,6 +37,16 @@ pub const Media = struct {
 
     pub fn artistText(m: *const Media) []const u8 {
         return m.artist.slice();
+    }
+
+    /// A key of the song: a hash of the title and the artist. 0: no song.
+    pub fn songKey(m: *const Media) u64 {
+        if (m.title().len == 0) return 0;
+        var h = std.hash.Wyhash.init(0);
+        h.update(m.title());
+        h.update("\x00");
+        h.update(m.artist.slice());
+        return h.final();
     }
 
     pub fn playerText(m: *const Media) []const u8 {

@@ -107,7 +107,7 @@ fn launch(p: *const plugins_mod.Plugin, cls: []const u8) void {
         opt_term
     else if (p.terminal.len > 0) p.terminal.slice() else "ghostty";
     const eql = std.mem.eql;
-    const title = p.name.slice();
+    const title = p.title();
     // The window follows the shell appearance. The plugin option
     // "background" = "terminal" keeps the colors of the terminal.
     const opt_bg: []const u8 = if (p.options.find("background")) |o| o.current() else "";

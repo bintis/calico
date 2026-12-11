@@ -87,9 +87,9 @@ pub fn draw(a: *App, f: *Form) void {
     }
     for (first..end) |i| {
         const p = &a.plugins_list[i];
-        f.section(p.name.slice());
+        f.section(p.title());
         _ = f.card(@as(f32, @floatFromInt(rowCount(p))) * widgets.row_h);
-        const sub = if (p.description.len > 0) p.description.slice() else p.id.slice();
+        const sub = if (p.about().len > 0) p.about() else p.id.slice();
         const hr = f.rowR(
             if (p.enabled) i18n.t("system.common.enabled") else i18n.t("system.common.disabled"),
             sub,
@@ -202,7 +202,7 @@ fn clickDelete(a: *App, i: usize) void {
     a.plugin_del_armed = null;
     const p = &a.plugins_list[i];
     var nb: [64]u8 = undefined;
-    const name = std.fmt.bufPrint(&nb, "{s}", .{p.name.slice()}) catch "";
+    const name = std.fmt.bufPrint(&nb, "{s}", .{p.title()}) catch "";
     var buf: [160]u8 = undefined;
     if (plugins_mod.removeUserPlugin(null, p.id.slice())) {
         a.plugin_status.set(i18n.fmtBuf(&buf, "system.plugins.removed", .{name}));

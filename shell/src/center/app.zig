@@ -56,6 +56,8 @@ pub const App = struct {
     values: settings.Settings,
     settings_path: []const u8,
     tab: layout.Tab = .overview,
+    /// The page shows without the tab bar, and the arrow keys keep the tab.
+    bare: bool = false,
     hover: ?layout.Action = null,
     visible: bool = false,
     show_gpu: bool = true,
@@ -408,11 +410,10 @@ pub const App = struct {
         var nbuf: [2048]u8 = undefined;
         if (sysmon.readStack("/proc/net/dev", &nbuf)) |nt| {
             const cur = stats.NetTotals.parse(nt);
-            if (app.net_prev) |prev| {
-                const drx: f64 = @floatFromInt(cur.rx_bytes -| prev.rx_bytes);
-                const dtx: f64 = @floatFromInt(cur.tx_bytes -| prev.tx_bytes);
-                app.net_rx_bps = @intFromFloat(drx / dt_s);
-                app.net_tx_bps = @intFromFloat(dtx / dt_s);
+            const dt_ns: u64 = @intFromFloat(dt_s * std.time.ns_per_s);
+            const rate = if (app.net_prev) |prev| sysmon.netRate(prev, cur, dt_ns) else null;
+            if (rate) |r| {
+                app.net_rx_bps, app.net_tx_bps = r;
                 const rx_f: f32 = @floatFromInt(app.net_rx_bps);
                 app.net_peak_bps = @max(@as(f32, 64 * 1024), @max(app.net_peak_bps * 0.92, rx_f));
                 app.net_history.push(std.math.clamp(rx_f / app.net_peak_bps, 0, 1));
@@ -441,7 +442,11 @@ pub const App = struct {
         }
         if (app.tab == .system) if (app.cpu_prev) |cp| {
             stats.sampleAllTopProcs(
-                &app.proc_tracker, cp.total, now_ns, &app.top_procs_all, &app.top_proc_ns,
+                &app.proc_tracker,
+                cp.total,
+                now_ns,
+                &app.top_procs_all,
+                &app.top_proc_ns,
             );
         };
 
@@ -735,12 +740,16 @@ pub const App = struct {
                     const wm = layout.wallpaperMetrics(false, app.wallpaper_paths.len);
                     app.wallpaper_scroll = std.math.clamp(app.wallpaper_scroll, 0, wm.max_scroll);
                     app.wallpaper_scroll_target = std.math.clamp(
-                        app.wallpaper_scroll_target, 0, wm.max_scroll,
+                        app.wallpaper_scroll_target,
+                        0,
+                        wm.max_scroll,
                     );
                     const pre_n = @min(list.len, 64);
                     for (list[0..pre_n], app.wallpaper_keys[0..pre_n]) |p, k| {
                         const job: worker_mod.Job = .{ .picture = .{
-                            .path = p, .key = k, .width = worker_mod.thumb_width,
+                            .path = p,
+                            .key = k,
+                            .width = worker_mod.thumb_width,
                         } };
                         _ = app.want(k, job);
                     }
@@ -840,7 +849,7 @@ pub const App = struct {
 
     pub fn switchTab(app: *App, to: layout.Tab) Effect {
         if (to == app.tab) return .{};
-        const slide: i8 = if (@intFromEnum(to) > @intFromEnum(app.tab)) 1 else -1;
+        const slide: i8 = if (@backingInt(to) > @backingInt(app.tab)) 1 else -1;
         app.tab = to;
         app.sys_proc_menu = false;
         if (to == .system and app.top_proc_ns[0] == 0) app.sample();
@@ -848,6 +857,7 @@ pub const App = struct {
     }
 
     pub fn stepTab(app: *App, delta: i32) Effect {
+        if (app.bare) return .{};
         var tabs: [6]layout.Tab = undefined;
         const list = app.shownTabs(&tabs);
         for (list, 0..) |t, i| if (t == app.tab) {
@@ -865,7 +875,10 @@ pub const App = struct {
         const nav_top = false;
         switch (app.tab) {
             .media, .overview => {
-                const area = if (app.tab == .media) layout.contentArea(nav_top) else layout.mediaCardRect(nav_top);
+                const area = if (app.tab == .media)
+                    layout.pageArea(nav_top, app.bare)
+                else
+                    layout.mediaCardRect(nav_top);
                 if (!area.contains(point)) return .{};
                 const m = app.mediaSnapshot() orelse return .{};
                 const now: i32 = m.volume orelse return .{};
@@ -875,7 +888,8 @@ pub const App = struct {
                 return .{};
             },
             .wallpapers => return app.onWallpaperWheelPx(
-                @as(f32, @floatFromInt(steps)) * 72.0, nav_top,
+                @as(f32, @floatFromInt(steps)) * 72.0,
+                nav_top,
             ),
             .calendar => {
                 const dir: i32 = if (steps > 0) 1 else -1;
@@ -905,7 +919,7 @@ pub const App = struct {
         }
         switch (action.kind) {
             .none => return .{},
-            .tab => return app.switchTab(@enumFromInt(i)),
+            .tab => return app.switchTab(@fromBackingInt(@intCast(i))),
             .play_pause => app.command(.play_pause, 0, false),
             .next => app.command(.next, 0, false),
             .previous => app.command(.previous, 0, false),
@@ -921,13 +935,17 @@ pub const App = struct {
             .page_previous => {
                 const wm = layout.wallpaperMetrics(false, app.wallpaperList().len);
                 app.wallpaper_scroll_target = std.math.clamp(
-                    app.wallpaper_scroll_target - wm.grid.h, 0, wm.max_scroll,
+                    app.wallpaper_scroll_target - wm.grid.h,
+                    0,
+                    wm.max_scroll,
                 );
             },
             .page_next => {
                 const wm = layout.wallpaperMetrics(false, app.wallpaperList().len);
                 app.wallpaper_scroll_target = std.math.clamp(
-                    app.wallpaper_scroll_target + wm.grid.h, 0, wm.max_scroll,
+                    app.wallpaper_scroll_target + wm.grid.h,
+                    0,
+                    wm.max_scroll,
                 );
             },
             .wall_scroll => {
@@ -980,7 +998,7 @@ pub const App = struct {
             },
             .sys_proc_pick => {
                 const idx: u8 = @intCast(@min(i, stats.proc_cat_count - 1));
-                app.sys_proc_sort = @enumFromInt(idx);
+                app.sys_proc_sort = @fromBackingInt(@intCast(idx));
                 app.sys_proc_menu = false;
             },
             .weather_refresh => app.refreshWeather(true),
@@ -1037,6 +1055,7 @@ pub const App = struct {
             .unit = if (app.values.unit == .celsius) "°" else "°F",
             .usage = app.usage,
             .hover = app.hover,
+            .bare = app.bare,
         };
         const tabs = a.create([6]layout.Tab) catch unreachable;
         m.tabs = app.shownTabs(tabs);
@@ -1051,7 +1070,7 @@ pub const App = struct {
         m.usage.gpu_power_w = app.gpu_power_w;
         m.usage.per_core = app.sys_per_core;
         m.usage.proc_by_mem = app.sys_proc_sort == .memory;
-        m.usage.proc_sort = @intFromEnum(app.sys_proc_sort);
+        m.usage.proc_sort = @backingInt(app.sys_proc_sort);
         m.usage.proc_menu_open = app.sys_proc_menu;
         var rbuf: [24]u8 = undefined;
         m.usage.net_rx_text = fmtArena(a, "{s}", .{stats.formatRate(&rbuf, app.net_rx_bps)});
@@ -1094,7 +1113,7 @@ pub const App = struct {
         const net_values = a.alloc(f32, 120) catch unreachable;
         m.net_history = app.net_history.ordered(net_values);
         m.core_usages = app.core_usages[0..app.core_count];
-        const cat = @intFromEnum(app.sys_proc_sort);
+        const cat = @backingInt(app.sys_proc_sort);
         const pcount = app.top_proc_ns[cat];
         if (pcount > 0) if (a.alloc(layout.ProcItem, pcount)) |plist| {
             const src_arr = &app.top_procs_all[cat];
@@ -1156,8 +1175,11 @@ pub const App = struct {
                     },
                 }
                 dst.* = .{
-                    .name = src.nameSlice(), .pid = src.pid,
-                    .value = val, .sub = sub, .frac = frac,
+                    .name = src.nameSlice(),
+                    .pid = src.pid,
+                    .value = val,
+                    .sub = sub,
+                    .frac = frac,
                 };
             }
             m.top_procs = plist;
@@ -1202,10 +1224,14 @@ pub const App = struct {
         if (app.tab == .wallpapers and list.len > 0) {
             const wm = layout.wallpaperMetrics(false, list.len);
             const lo_sy = std.math.clamp(
-                @min(app.wallpaper_scroll, app.wallpaper_scroll_target), 0, wm.max_scroll,
+                @min(app.wallpaper_scroll, app.wallpaper_scroll_target),
+                0,
+                wm.max_scroll,
             );
             const hi_sy = std.math.clamp(
-                @max(app.wallpaper_scroll, app.wallpaper_scroll_target), 0, wm.max_scroll,
+                @max(app.wallpaper_scroll, app.wallpaper_scroll_target),
+                0,
+                wm.max_scroll,
             );
             const fr: usize = @as(usize, @intFromFloat(@floor(lo_sy / wm.stride))) -| 2;
             const ceil_r: usize = @intFromFloat(@ceil((hi_sy + wm.grid.h) / wm.stride));
@@ -1214,7 +1240,9 @@ pub const App = struct {
             const vis_end = @min(list.len, lr * 4);
             for (list[vis_start..vis_end], app.wallpaper_keys[vis_start..vis_end]) |p, k| {
                 const job: worker_mod.Job = .{ .picture = .{
-                    .path = p, .key = k, .width = worker_mod.thumb_width,
+                    .path = p,
+                    .key = k,
+                    .width = worker_mod.thumb_width,
                 } };
                 _ = app.want(k, job);
             }

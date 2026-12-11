@@ -209,7 +209,7 @@ pub const Genie = struct {
         g.runs += 1;
 
         const mon = sh.comp.snapshot.monitor(output.nameText());
-        const scale: f32 = if (mon) |m| (if (m.scale > 0) @floatCast(m.scale) else 1) else 1;
+        const scale: f32 = if (mon) |m| m.scaleFactor() else 1;
         const cap_w: u32 = @min(max_tex, @max(64, @as(u32, @intFromFloat(@round(win.w * scale)))));
         const cap_h: u32 = @min(max_tex, @max(64, @as(u32, @intFromFloat(@round(win.h * scale)))));
         sh.capture.request(g.address.slice(), cap_w, cap_h);
@@ -220,9 +220,10 @@ pub const Genie = struct {
         if (g.phase != .capturing) return;
         const sh = g.shell;
         const addr = g.address.slice();
-        const thumb = sh.capture.take(addr) orelse {
-            if (!sh.capture.busy(addr)) g.fallbackImmediate();
-            return;
+        // No fresh capture: the cached thumbnail of the window is the next choice.
+        const thumb = sh.capture.take(addr) orelse blk: {
+            if (sh.capture.busy(addr)) return;
+            break :blk sh.capture.cached(addr) orelse return g.fallbackImmediate();
         };
         const px = thumb.pixels orelse {
             sh.capture.done(thumb);

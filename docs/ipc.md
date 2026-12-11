@@ -73,6 +73,7 @@ New sections and keys (for example the focus keys) work with no change.
 |---|---|
 | `config list [SECTION]` | `section.key=value` lines |
 | `config keys` | `section.key` lines |
+| `config describe [SECTION\|SECTION.KEY]` | one schema line for each key (see below) |
 | `config get SECTION.KEY` | the value (enums: the tag name; colors: `#RRGGBB`; arrays: the TOML literal) |
 | `config set SECTION.KEY VALUE` | `ok`. The value is checked first. Then it is written and applied live. |
 | `config unset SECTION.KEY` | `ok`. The key is removed; the default applies. |
@@ -82,6 +83,47 @@ Validation: the server makes the new file text with `config.setValue` and parses
 When the parse fails, the file stays unchanged and the reply is an error with the parser message.
 Enum and bool errors list the valid values. An unknown key gets a "did you mean" key.
 The server quotes enum, text and color values. Write arrays as TOML literals (`[...]`).
+
+`config describe` lets an agent find the keys and their valid values without the source.
+Each line has the key and then `word=value` fields:
+
+- `type`: `bool`, `int`, `float`, `enum`, `color` (`#RRGGBB`), `text`, `order`
+  (a comma list of enum words), `strings`, `widgets`, `monitors`, `workspace_modes`
+  or `layout`.
+- `optional=true`: the key can be absent. `config unset` removes it.
+- `choices`: the valid enum words, separated by commas.
+- `min` and `max`: the range of a number key. A number key with no range accepts any value of its type.
+- `default`: the value when the key is absent.
+
+Example: `calicoctl config describe dock.position` prints
+`dock.position type=enum choices=bottom,left,right,top default=bottom`.
+
+`bar.layout` is the island layout of the bar, for example `"L:workspaces | R:clock"`.
+Islands are separated by `|`. Each island has a zone letter, `:` and a comma list of applets.
+An empty value means the default layout.
+
+## Stores outside shell.toml
+
+These namespaces edit the other settings files. Each command calls the module that owns the file (`shell/src/ctl/stores.zig`).
+A bad value gets exit code 2 and an error. `describe` prints the fields and their valid values.
+
+| Namespace | Commands | File | Live apply |
+|---|---|---|---|
+| `rules` | `list`, `describe`, `add FIELD=VALUE...`, `set INDEX FIELD=VALUE...`, `remove INDEX` | `window-rules.toml` | The active driver renders the rules. Hyprland evaluates them. The reply has `live=B`. |
+| `binds` | `list`, `describe`, `set COMBO = ACTION`, `remove COMBO`, `toggle COMBO` | `binds.lua` (Hyprland) | Hyprland evaluates the change. The reply has `live=B`. |
+| `center-config` | `list`, `describe`, `set SECTION.KEY VALUE` | `calico-center/config.toml` | calico-center reads the file when it changes. |
+| `apps` | `list`, `hide`, `show`, `tag`, `icon`, `folder`, `rename-folder`, `remove-folder`, `move` | `launcher.toml` | Yes |
+| `icons` | `move NAME COL ROW` | `desktop-<output>.tsv` | Yes. `desktop state` prints the cells. |
+| `plugins` | `options ID`, `option ID KEY VALUE` | `plugin.toml` of the plugin | The plugin hook `on_settings` runs. |
+| `guide` | `keys`, `key COMP.CARD [LABEL]` | `guide.toml` | Yes |
+| `taskmgr` | `set KEY VALUE` | `taskmgr.toml` | The task manager window must be open. |
+
+The bar shape SVG (`bar-shape.svg`) needs no command: `config set bar.custom_shape "SVG path data"` sets the same shape.
+Examples:
+
+- `calicoctl rules add class=foot place=float opacity=90`
+- `calicoctl binds set SUPER + F9 = exec foot`
+- `calicoctl center-config set weather.city Paris`
 
 ## Inventory
 
@@ -107,7 +149,7 @@ The server quotes enum, text and color values. Write arrays as TOML literals (`[
 | `launcher` (`library`) | `state`, `open`, `close`, `toggle`, `query TEXT`, `view VIEW` | `launcher open=B ...` + `item` lines / `ok` | surfaces/launcher.zig |
 | `switcher` | `state`, `next`, `prev`, `commit`, `cancel`, `filter TEXT`, `close-selected` | `switcher ...` state lines / `ok` | surfaces/switcher.zig |
 | `clipboard` | `state`, `open`, `close`, `toggle`, `list`, `pick INDEX`, `pin INDEX`, `delete INDEX`, `clear`, `paste`, `copy-files PATH...`, `cut-files PATH...` | `clipboard open=B ...` / entry lines / `ok` | surfaces/clipboard.zig, services/clipboard.zig |
-| `edit` | `state`, `open`, `enter`, `close`, `exit`, `cancel`, `toggle`, `undo`, `popover NAME` | `edit open=B ...` / `ok` | surfaces/editmode.zig |
+| `edit` | `state`, `open`, `enter`, `close`, `exit`, `cancel`, `toggle`, `undo`, `redo`, `reset`, `popover NAME`, `set SECTION.KEY VALUE`, `grid on\|off\|STEP`, `section NAME`, `select none\|all\|bar\|dock\|widget N...\|island N...\|plugin N...`, `island add ZONE [X Y]\|remove N\|place N X Y [H]\|zone N ZONE\|slot N KIND [ARG]\|accent N on\|off`, `widget place N X Y [W H]`, `align MODE`, `nudge DX DY`, `remove` | `edit open=B ...`, `edit redo=B grid=... selected=N ...`, one `island N zone=... x= y= h= w= ...` line for each island / `ok` / `island N` / `error: ...` | surfaces/editmode.zig, surfaces/edit_objects.zig (design: docs/edit-mode.md) |
 | `desktop` | `state`, `list`, `rescan`, `refresh`, `size SIZE`, `sort KEY`, `toggle-icons`, `select NAME`, `clear-selection`, `new-folder NAME`, `new-file NAME`, `rename OLD NEW`, `delete NAME`, `trash NAME`, `copy NAME`, `cut NAME`, `paste`, `duplicate NAME`, `clean-up`, `[state|rescan|size S|sort S|...]` | `desktop dir=..` state / item lines / `ok` | surfaces/desktop.zig |
 | `wallpaper` | `state`, `next`, `clear`, `set PATH`, `PATH` | the path / `ok` | surfaces/desktop.zig, services/wallpaper.zig |
 | `lock` | `status`, `--wait`, `[--wait]` | `ok locked` / `ok state=.. screens=N ...` (status) | surfaces/lock.zig, services/auth.zig |
@@ -136,6 +178,7 @@ The server quotes enum, text and color values. Write arrays as TOML literals (`[
 | `weather` *new* | `state`, `refresh` | `weather available=B pending=B unit=U code=N sky=S temperature=F ...` / `ok` | center/app.zig, center/weather.zig |
 | `calendar` *new* | `month [YYYY-MM]` | `calendar year=Y month=M days=N today=D` + a Monday-first month grid | core/calendar.zig |
 | `taskmgr` *new* | `state`, `open` | `taskmgr installed=B` / `ok` | services/taskmgr.zig |
+| `island` *new* | `list`, `push --id ID --label TEXT [--progress 0..1] [--icon NAME]`, `done --id ID [--status N]`, `clear [--id ID]` | `count=N` + `item id=.. state=S progress=F age_ms=N icon=.. label=..` lines / `ok` | services/island_items.zig, surfaces/dock_capsule.zig |
 | `settings` *new* | `open [PAGE]`, `page PAGE`, `state`, `close`, `pages` | `settings open=B page=P` (from the settings program) / page names / `ok` | settings/app.zig |
 
 ### Notes
@@ -147,6 +190,7 @@ The server quotes enum, text and color values. Write arrays as TOML literals (`[
 - `weather` needs the center data. Open the center one time first.
 - `settings state|close|page` talk to the settings program socket directly. `settings open` starts it through the shell.
 - Settings pages: `appearance bar dock launcher desktop displays center hyprland ime sound network notifications lock resources plugins about`.
+- `island` shows the progress of a long task in the main capsule of the Dock. The last push is shown. `--status` is an exit code: 0 is success, other values are failure. A finished item shows a full ring for 1.5 s, then it fades out. A push or a `done` peeks a hidden Dock. A full-screen window stops the peek. The store keeps 8 items. Example: `calicoctl island push --id build --label rebuild --progress 0.3; make; calicoctl island done --id build --status $?`.
 
 ## Add a namespace
 

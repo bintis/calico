@@ -9,7 +9,7 @@ fi
 if command -v calico-taskmgr >/dev/null 2>&1; then
     exec calico-taskmgr
 fi
-here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 for cand in \
     "$here/../../shell/zig-out/bin/calico-taskmgr" \
     "$CALICO_TASKMGR"

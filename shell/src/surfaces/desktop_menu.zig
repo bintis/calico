@@ -40,7 +40,7 @@ fn openWith(
     shown_on_files = on_files;
     var idx: [user_cmds.max]u8 = undefined;
     const picks = shown_cmds.forMenu(on_files, &idx);
-    if (picks.len == 0) return d.shared.menu.open(d.output, at, out, base, d, onMenu);
+    if (picks.len == 0) return d.shared.menu.open(d.output, besideCursor(at), out, base, d, onMenu);
     var split = base.len;
     for (base, 0..) |e, i| if (e.kind == .separator) {
         split = i;
@@ -63,7 +63,7 @@ fn openWith(
         buf[n] = e;
         n += 1;
     }
-    d.shared.menu.open(d.output, at, out, buf[0..n], d, onMenu);
+    d.shared.menu.open(d.output, besideCursor(at), out, buf[0..n], d, onMenu);
 }
 
 /// Menu ids of the plugin widget menu. The shell owns this menu: a plugin
@@ -77,6 +77,14 @@ pub const id_widget_remove: u32 = 93;
 var widget_remove_items: [1]menu_mod.Entry = undefined;
 
 /// Open the menu of plugin widget idx at `at`.
+/// The space between the pointer and the corner of a menu, so the menu does
+/// not touch the pointer.
+const cursor_gap: f32 = 6;
+
+fn besideCursor(at: [2]f32) [2]f32 {
+    return .{ at[0] + cursor_gap, at[1] + cursor_gap };
+}
+
 pub fn openWidgetMenu(d: *Desktop, at: [2]f32, idx: usize) void {
     const plugs = d.shell.plugins.slice();
     if (idx >= plugs.len) return;
@@ -104,7 +112,7 @@ pub fn openWidgetMenu(d: *Desktop, at: [2]f32, idx: usize) void {
     // A plugin from a package (read-only) cannot be removed.
     const n = if (plugins_mod.isUserPlugin(p)) list.len else list.len - 2;
     const out: [2]f32 = .{ @floatFromInt(d.surface.width), @floatFromInt(d.surface.height) };
-    d.shared.menu.open(d.output, at, out, list[0..n], d, onMenu);
+    d.shared.menu.open(d.output, besideCursor(at), out, list[0..n], d, onMenu);
 }
 
 /// Disable or remove the plugin of the open widget menu (by id, so a plugin

@@ -23,7 +23,7 @@ const tag_root = ui_mod.tag("ime_osd.root", 0);
 const w: f32 = 208;
 const h: f32 = 148;
 const tile: f32 = 60;
-const icon_side: f32 = 40;
+const icon_side: f32 = 60;
 const max_dots = 8;
 pub const visible_ms = 1000;
 
@@ -162,7 +162,6 @@ fn build(context: *anyopaque, ui: *Ui) void {
         ui.boxEdge(0, r, 28, theme.glass_l2, theme.outline);
     }
     const t: Rect = .{ .x = r.x + (w - tile) / 2, .y = r.y + 20, .w = tile, .h = tile };
-    ui.box(0, t, 18, theme.alpha(theme.accent, 0.22));
     const logo = o.shell.icons.drawImLogo(
         &o.shell.tray.overrides,
         o.shell.gpa,
@@ -174,7 +173,7 @@ fn build(context: *anyopaque, ui: *Ui) void {
     );
     // No icon file: the text badge.
     if (!logo) {
-        ui.fitted(ui_mod.insetXY(t, 6, 0), kp.shortBadge(), 26, theme.text_primary, .bold, .center);
+        ui.fitted(ui_mod.insetXY(t, 2, 0), kp.shortBadge(), 34, theme.text_primary, .bold, .center);
     }
     const name_r: Rect = .{ .x = r.x + 16, .y = t.y + tile + 10, .w = w - 32, .h = 22 };
     ui.fitted(name_r, imName(kp), theme.body, theme.text_primary, .medium, .center);

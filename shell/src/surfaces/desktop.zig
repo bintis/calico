@@ -240,7 +240,7 @@ pub const Shared = struct {
         sh.pal_thread = std.Thread.spawn(.{}, paletteWorker, .{sh}) catch null;
     }
 
-    fn eachDesktop(sh: *Shared) DesktopIterator {
+    pub fn eachDesktop(sh: *Shared) DesktopIterator {
         return .{ .shell = sh.shell };
     }
 
@@ -410,7 +410,7 @@ fn onProviderReady(context: *anyopaque) void {
 const DesktopIterator = struct {
     shell: *Shell,
     i: usize = 0,
-    fn next(it: *DesktopIterator) ?*Desktop {
+    pub fn next(it: *DesktopIterator) ?*Desktop {
         while (it.i < it.shell.outputs.len) {
             const o = &it.shell.outputs[it.i];
             it.i += 1;
@@ -586,7 +586,7 @@ pub const Desktop = struct {
         d.select(name, true);
     }
 
-    fn setPosition(d: *Desktop, name: []const u8, cell: [2]u16) void {
+    pub fn setPosition(d: *Desktop, name: []const u8, cell: [2]u16) void {
         const gpa = d.shell.gpa;
         if (d.positions.getPtr(name)) |p| {
             p.* = cell;
@@ -636,7 +636,7 @@ pub const Desktop = struct {
         parsePositions(d, text);
     }
 
-    fn save(d: *Desktop) void {
+    pub fn save(d: *Desktop) void {
         var tmp: std.heap.ArenaAllocator = .init(d.shell.gpa);
         defer tmp.deinit();
         const a = tmp.allocator();
@@ -655,7 +655,7 @@ pub const Desktop = struct {
 
     // --- layout ---
 
-    fn layout(d: *Desktop) void {
+    pub fn layout(d: *Desktop) void {
         const gpa = d.shell.gpa;
         const sh = d.shared;
         d.layout_dirty = false;
@@ -811,7 +811,10 @@ pub const Desktop = struct {
             else
                 std.fmt.bufPrint(&name_buf, "{s} {d}{s}", .{ base, n, ext }) catch return;
             const path = std.fmt.bufPrintSentinel(
-                &path_buf, "{s}/{s}", .{ dir, name }, 0,
+                &path_buf,
+                "{s}/{s}",
+                .{ dir, name },
+                0,
             ) catch return;
             const rc = if (is_dir)
                 linux.mkdir(path.ptr, 0o755)
@@ -999,7 +1002,11 @@ pub const Desktop = struct {
         const from = std.fmt.bufPrintSentinel(&b1, "{s}/{s}", .{ dir, old }, 0) catch return false;
         const to = std.fmt.bufPrintSentinel(&b2, "{s}/{s}", .{ dir, next }, 0) catch return false;
         const rn = linux.renameat2(
-            linux.AT.FDCWD, from.ptr, linux.AT.FDCWD, to.ptr, .{ .NOREPLACE = true },
+            linux.AT.FDCWD,
+            from.ptr,
+            linux.AT.FDCWD,
+            to.ptr,
+            .{ .NOREPLACE = true },
         );
         if (linux.errno(rn) != .SUCCESS) return false;
         if (d.positions.get(old)) |p| {
@@ -1113,8 +1120,11 @@ pub const Desktop = struct {
             return;
         }
         d.surface.animateAfterBuild(ui_mod.tag("desk.wall", next.serial), .{
-            .property = .opacity, .from = .{ 0, 0 }, .to = .{ 1, 1 },
-            .duration_ms = fade_ms, .curve = theme.inout,
+            .property = .opacity,
+            .from = .{ 0, 0 },
+            .to = .{ 1, 1 },
+            .duration_ms = fade_ms,
+            .curve = theme.inout,
         });
         d.fade_timer.after(@intFromFloat(fade_ms + 20));
         d.surface.invalidate();
@@ -1131,6 +1141,7 @@ pub const Desktop = struct {
                 .height = img.height,
                 .levels = 1,
                 .bytes = img.pixels,
+                .mips = false,
             }) catch return false;
         }
         var b0: [32]u8 = undefined;
@@ -1139,8 +1150,14 @@ pub const Desktop = struct {
 
     fn layerFromTiles(set: u8, t: *const wallpaper.Tiles) Layer {
         return .{
-            .kind = .tiles, .set = set, .width = t.width, .height = t.height,
-            .cols = t.cols, .rows = t.rows, .tile_w = t.tile_w, .tile_h = t.tile_h,
+            .kind = .tiles,
+            .set = set,
+            .width = t.width,
+            .height = t.height,
+            .cols = t.cols,
+            .rows = t.rows,
+            .tile_w = t.tile_w,
+            .tile_h = t.tile_h,
         };
     }
 
@@ -1167,7 +1184,10 @@ pub const Desktop = struct {
             return;
         }
         if (!t.bc7) return;
-        const path = switch (d.shared.source) { .path => |p| p, else => return };
+        const path = switch (d.shared.source) {
+            .path => |p| p,
+            else => return,
+        };
         var rgba = wallpaper.decodeFileRgba(d.shell.gpa, path, t.width, t.height) catch return;
         defer rgba.deinit(d.shell.gpa);
         d.applyPaletteIfChanged(rgba.pal);
@@ -1177,7 +1197,10 @@ pub const Desktop = struct {
     fn restoreCurrentFromCache(d: *Desktop, ui: *Ui, path: []const u8, w: u32, h: u32) bool {
         if (d.isDynamic() or w == 0 or h == 0 or path.len == 0) return false;
         var t = wallpaper.loadCached(d.shell.gpa, path, w, h) orelse return false;
-        defer { t.deinit(d.shell.gpa); memory.trimHeap(); }
+        defer {
+            t.deinit(d.shell.gpa);
+            memory.trimHeap();
+        }
         var fb: ?wallpaper.Tiles = null;
         defer if (fb) |*x| x.deinit(d.shell.gpa);
         const src = if (uploadTileSet(ui, d.current.set, &t)) &t else blk: {
@@ -1462,7 +1485,12 @@ fn drawItem(d: *Desktop, ui: *Ui, i: usize, offset: [2]f32, ghost: bool) void {
     switch (e.kind) {
         .dir => {
             const custom = desktop_icons.drawCustomSetIcon(
-                d.shell.gpa, ui, iset, true, e.name, icon_r,
+                d.shell.gpa,
+                ui,
+                iset,
+                true,
+                e.name,
+                icon_r,
             );
             if (!custom and !d.shell.icons.drawSystemFolder(ui, icon_r, e.label)) {
                 desktop_icons.drawFolderIcon(ui, icon_r);
@@ -1470,7 +1498,12 @@ fn drawItem(d: *Desktop, ui: *Ui, i: usize, offset: [2]f32, ghost: bool) void {
         },
         .file => {
             const custom = desktop_icons.drawCustomSetIcon(
-                d.shell.gpa, ui, iset, false, e.name, icon_r,
+                d.shell.gpa,
+                ui,
+                iset,
+                false,
+                e.name,
+                icon_r,
             );
             if (!custom and !d.shell.icons.drawSystemFile(ui, e.name, icon_r, e.label)) {
                 desktop_icons.drawFileIcon(ui, icon_r, e.name);
@@ -1616,8 +1649,14 @@ fn pressed(d: *Desktop, s: *Surface, p: anytype) void {
         },
         .right => if (icon) |i| {
             const name = d.entryOf(d.placed.items[i]).name;
-            if (!d.isSelected(name)) { d.selectOnly(name); changed = true; }
-        } else if (!ctrl and had_sel) { d.clearSelection(); changed = true; },
+            if (!d.isSelected(name)) {
+                d.selectOnly(name);
+                changed = true;
+            }
+        } else if (!ctrl and had_sel) {
+            d.clearSelection();
+            changed = true;
+        },
         else => {},
     }
     if (changed) s.invalidate();
@@ -1892,7 +1931,10 @@ pub fn command(shell: *Shell, verb: []const u8, rest: []const u8, w: *std.Io.Wri
                     return errW(w, "mkdir failed");
             } else {
                 const rc = linux.open(path.ptr, .{
-                    .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .CLOEXEC = true,
+                    .ACCMODE = .WRONLY,
+                    .CREAT = true,
+                    .EXCL = true,
+                    .CLOEXEC = true,
                 }, 0o644);
                 if (linux.errno(rc) != .SUCCESS) return errW(w, "create file failed");
                 _ = linux.close(@intCast(rc));

@@ -1,12 +1,12 @@
 // Copyright (c) 2026 Calico contributors
 // SPDX-License-Identifier: LicenseRef-Calico
 //! The main capsule in the Dock, when the islands of the bar are beside the
-//! Dock (bar_dock.zig). It comes after the launcher button.
+//! Dock (bar_dock.zig). It comes after the workspace indicator (dock_ws.zig).
 //! - It shows the live items of [bar] capsule_*: the application with the
 //!   focus, the music and the weather. The clock is in the panel at the right.
 //! - Each item has two lines: the application name above the window title, the
-//!   song above the artist. An item with a title has a fixed width, so the
-//!   Dock icons keep their places when the title changes.
+//!   song above the artist. An item is as wide as its text, to a limit of
+//!   3 icons.
 //! - A click opens the center popup at the page of the item.
 const std = @import("std");
 const config = @import("../core/config.zig");
@@ -18,6 +18,11 @@ const bar_capsule = @import("bar_capsule.zig");
 const bar_dock = @import("bar_dock.zig");
 const dock_mod = @import("dock.zig");
 const weather = @import("bar_weather.zig");
+const dock_peek = @import("dock_peek.zig");
+const motion = @import("../ui/motion.zig");
+const island_edge = @import("island_edge.zig");
+const island_items = @import("../services/island_items.zig");
+const Shell = @import("../shell.zig").Shell;
 
 const Dock = dock_mod.Dock;
 const Item = config.CapsuleItem;
@@ -43,7 +48,17 @@ const Cell = struct {
 };
 
 /// The items of one build. The texts are valid in that build only.
-pub const Content = struct { cells: [4]Cell = undefined, n: usize = 0 };
+pub const Content = struct {
+    cells: [4]Cell = undefined,
+    n: usize = 0,
+    /// The item of "calicoctl island" (services/island_items.zig) after the other cells.
+    island: ?Island = null,
+};
+
+const Island = struct { item: *const island_items.Item, cell: Cell };
+
+/// The group of the island cell and its ring. A finished item fades out.
+const tag_island = ui_mod.tag("dock.capsule.island", 0);
 
 pub const State = struct {
     /// The length with all the text. 0: no live item.
@@ -56,6 +71,12 @@ pub const State = struct {
     title: u64 = 0,
     /// The press closed the center popup. Its release must not open it again.
     closed: bool = false,
+    /// The hash of the song that the last build showed. 0: no song.
+    song: u64 = 0,
+    /// The events that the peek saw last (dock_peek.zig).
+    seen: dock_peek.Seen = .{},
+    /// The island cell faded out. The next island cell fades in.
+    island_faded: bool = false,
 
     const Part = struct { kind: Item, x1: f32 };
 
@@ -93,7 +114,7 @@ pub fn collect(ui: *Ui, d: *Dock) Content {
             .app_icon = s.app_icon,
             .head = s.text,
             .note = "",
-            .w = 3 * m.icon,
+            .w = 0,
         };
         switch (s.kind) {
             .clock => continue,
@@ -107,25 +128,68 @@ pub fn collect(ui: *Ui, d: *Dock) Content {
                     cell.note = s.text;
                 }
             },
-            .weather => {
-                cell.note = weather.note();
-                const tw = @max(ui.textWidth(cell.head, m.t1, .bold), ui.textWidth(cell.note, m.t2, .medium));
-                cell.w = std.math.clamp(@ceil(tw) + 2, 48, 3 * m.icon);
-            },
+            .weather => cell.note = weather.note(),
         }
         if (std.mem.eql(u8, cell.head, cell.note)) cell.note = "";
+        // The cell is as wide as its text, to 3 icons. The Dock moves to a new
+        // length in some frames (dock_layout.capsuleLen).
+        const head_w = ui.textWidth(cell.head, m.t1, .bold);
+        const tw = @max(head_w, ui.textWidth(cell.note, m.t2, .medium));
+        cell.w = std.math.clamp(@ceil(tw) + 2, 48, 3 * m.icon);
         if (out.n > 0) st.want += item_gap;
         st.want += iconSize(m.icon) + icon_gap + cell.w;
         out.cells[out.n] = cell;
         out.n += 1;
     }
-    if (out.n > 0) {
+    if (sh.islands.store.shown()) |it| {
+        const cell = islandCell(ui, sh, it, m);
+        if (out.n > 0) st.want += item_gap;
+        st.want += iconSize(m.icon) + icon_gap + cell.w;
+        out.island = .{ .item = it, .cell = cell };
+    }
+    if (out.n > 0 or out.island != null) {
         st.want += 2 * dock_mod.plateInset(cfg);
     } else if (d.genie_hold) {
         // The genie effect goes to an icon: the icons keep their places until it ends.
         st.want = before;
     }
     return out;
+}
+
+/// The cell of an island item: its icon and its label.
+fn islandCell(ui: *Ui, sh: *Shell, it: *const island_items.Item, m: bar_beside.Metrics) Cell {
+    const name = it.icon.slice();
+    const app = name.len > 0 and std.meta.stringToEnum(ui_mod.Icon, name) == null and
+        sh.icons.exists(name);
+    const icon: ui_mod.Icon = switch (it.state) {
+        .ok => .check,
+        .failed => .close,
+        .running => std.meta.stringToEnum(ui_mod.Icon, name) orelse .terminal,
+    };
+    const label = it.label.slice();
+    const tw = ui.textWidth(label, m.t1, .bold);
+    return .{
+        .kind = .window,
+        .icon = icon,
+        .icon_col = switch (it.state) {
+            .ok => theme.success,
+            .failed => theme.destructive,
+            .running => theme.text_secondary,
+        },
+        .app_icon = if (app and it.state == .running) name else "",
+        .head = label,
+        .note = "",
+        .w = std.math.clamp(@ceil(tw) + 2, 48, 3 * m.icon),
+    };
+}
+
+/// Fade out the island cell of each Dock (the finished item goes away).
+pub fn fadeIsland(sh: *Shell) void {
+    if (!ui_mod.animOn()) return;
+    for (&sh.outputs) |*o| if (o.used) if (o.dock) |d| {
+        d.capsule.island_faded = true;
+        motion.fadeOut(d.surface, tag_island);
+    };
 }
 
 fn iconSize(icon: f32) f32 {
@@ -148,30 +212,78 @@ pub fn draw(ui: *Ui, d: *Dock, content: *const Content, r: Rect, id: u32) void {
     st.part_n = 0;
     _ = ui.button(id, r, rad);
     if (popupHere(d, r)) ui.box(0, r, rad, theme.hover);
-    if (content.n == 0) return;
+    if (content.n == 0 and content.island == null) return;
 
     const g = iconSize(m.icon);
     // A long Dock: the icon of the first item only.
     if (r.w <= r.h) {
+        if (content.n == 0) return drawIsland(ui, d, content.island.?, r, rad, null);
         st.add(content.cells[0].kind, r.x + r.w);
         return drawIcon(ui, d, content.cells[0], ui_mod.centered(r, g, g));
     }
-    const l1 = @round(m.t1 * 1.25);
-    const l2 = @round(m.t2 * 1.3);
     var x = r.x + dock_mod.plateInset(cfg);
     for (content.cells[0..content.n]) |cell| {
-        drawIcon(ui, d, cell, .{ .x = x, .y = r.y + @round((r.h - g) / 2), .w = g, .h = g });
-        x += g + icon_gap;
-        const two = cell.note.len > 0;
-        const y = r.y + @round((r.h - l1 - if (two) l2 else 0) / 2);
-        const hr: Rect = .{ .x = x, .y = y, .w = cell.w, .h = l1 };
-        ui.fitted(hr, cell.head, m.t1, theme.text_primary, .bold, .start);
-        const nr: Rect = .{ .x = x, .y = y + l1, .w = cell.w, .h = l2 };
-        if (two) ui.fitted(nr, cell.note, m.t2, theme.text_secondary, .medium, .start);
-        x += cell.w;
+        drawCell(ui, d, m, cell, r, x);
+        x += g + icon_gap + cell.w;
         st.add(cell.kind, x + item_gap / 2);
         x += item_gap;
     }
+    if (content.island) |isl| drawIsland(ui, d, isl, r, rad, x);
+}
+
+/// Draw the icon of a cell at x and its text after the icon.
+fn drawCell(ui: *Ui, d: *Dock, m: bar_beside.Metrics, cell: Cell, r: Rect, x0: f32) void {
+    const g = iconSize(m.icon);
+    const l1 = @round(m.t1 * 1.25);
+    const l2 = @round(m.t2 * 1.3);
+    drawIcon(ui, d, cell, .{ .x = x0, .y = r.y + @round((r.h - g) / 2), .w = g, .h = g });
+    const x = x0 + g + icon_gap;
+    const two = cell.note.len > 0;
+    const y = r.y + @round((r.h - l1 - if (two) l2 else 0) / 2);
+    const hr: Rect = .{ .x = x, .y = y, .w = cell.w, .h = l1 };
+    // A new song comes in from below with a fade (ui/motion.zig).
+    const song = cell.kind == .music;
+    if (song) songMotion(ui, d);
+    defer if (song) ui.pop();
+    ui.fitted(hr, cell.head, m.t1, theme.text_primary, .bold, .start);
+    const nr: Rect = .{ .x = x, .y = y + l1, .w = cell.w, .h = l2 };
+    if (two) ui.fitted(nr, cell.note, m.t2, theme.text_secondary, .medium, .start);
+}
+
+/// Draw the island item: its progress on the edge of the capsule r, and its
+/// cell at x. Null x: the icon only, in the middle of r (a long Dock).
+fn drawIsland(ui: *Ui, d: *Dock, isl: Island, r: Rect, rad: f32, x: ?f32) void {
+    const st = &d.capsule;
+    const it = isl.item;
+    ui.push(tag_island, .{});
+    defer ui.pop();
+    if (st.island_faded and !it.fading) {
+        st.island_faded = false;
+        motion.fadeIn(d.surface, tag_island, 0);
+    }
+    if (it.percent()) |pct| {
+        const full = if (it.state == .failed) theme.destructive else theme.success;
+        island_edge.drawTinted(ui, r, rad, pct, full);
+    }
+    const m: bar_beside.Metrics = .of(&d.shell.config.current.dock);
+    const g = iconSize(m.icon);
+    const x0 = x orelse return drawIcon(ui, d, isl.cell, ui_mod.centered(r, g, g));
+    // One line: the ring on the edge shows the progress, a number would read
+    // as a different value.
+    drawCell(ui, d, m, isl.cell, r, x0);
+}
+
+/// The group of the text of the song. Pop it after the text.
+const tag_song = ui_mod.tag("dock.capsule.song", 0);
+
+/// Push the group of the song text. A new song starts the motion of the group.
+fn songMotion(ui: *Ui, d: *Dock) void {
+    ui.push(tag_song, .{});
+    const song = d.shell.media.songKey();
+    if (song == d.capsule.song) return;
+    const first = d.capsule.song == 0;
+    d.capsule.song = song;
+    if (!first and ui_mod.animOn()) motion.slideIn(d.surface, tag_song, 0, 6);
 }
 
 /// `r` of the Dock surface in the coordinates of the output.
@@ -201,7 +313,7 @@ pub fn click(d: *Dock, r: Rect, x: f32) void {
         d.capsule.closed = false;
         return;
     }
-    bar_capsule.open(b, d.capsule.at(x), onOutput(d, r));
+    bar_capsule.open(b, bar_capsule.pageOf(d.capsule.at(x)), onOutput(d, r), false);
 }
 
 /// Music, the weather, a popup or the configuration changed. A hidden Dock

@@ -27,7 +27,10 @@ const bar_mod = @import("bar.zig");
 const bar_slots = @import("bar_slots.zig");
 const bar_dock = @import("bar_dock.zig");
 const bar_pill = @import("bar_pill.zig");
+const bar_sysmon = @import("bar_sysmon.zig");
 const traybar = @import("traybar.zig");
+const island_edge = @import("island_edge.zig");
+const island_bridge = @import("island_bridge.zig");
 const ws_menu = @import("ws_menu.zig");
 const weather = @import("bar_weather.zig");
 const battery = @import("bar_battery.zig");
@@ -37,6 +40,7 @@ const Applet = bar_mod.Applet;
 const Id = bar_mod.Id;
 const Ui = ui_mod.Ui;
 const Rect = ui_mod.Rect;
+const Shell = @import("../shell.zig").Shell;
 const Page = popup_mod.Page;
 
 /// The smallest margin at the two ends of the screen. The Dock margin can be larger.
@@ -54,17 +58,73 @@ const nub_w: f32 = 10;
 const zoom: f32 = 1.18;
 /// The same for a cell with text. A wide cell must stay in its panel.
 const zoom_wide: f32 = 1.06;
+/// The gap that a full side leaves to the Dock body: the bodies flow together.
+const fuse_gap: f32 = 0;
+/// A side that is one island with the Dock stays one while its content is at
+/// most this much narrower than its room (hysteresis, see fit).
+const fuse_hold: f32 = 24;
+/// No limit for the width of the system monitor cell.
+const no_cap: f32 = 1e6;
 /// The time constant of the width of a panel.
 const width_tau_ms: f32 = 55;
 const applet_n = std.enums.values(Applet).len;
 /// The applets that leave a side with too little room, the first one first. The plugins
 /// leave before the applets.
 const drop_order = [applet_n]Applet{
-    .media,         .resources, .tray,       .ime,     .tiling,
-    .battery,       .network,   .volume,     .notifications,
-    .apps,          .workspaces, .weather,   .clock,   .launcher,
-    .power,
+    .media,      .resources, .tray,   .ime,           .tiling,
+    .battery,    .network,   .volume, .notifications, .apps,
+    .workspaces, .weather,   .clock,  .launcher,      .power,
 };
+
+/// The text of the cell of workspace `id`: its name, else its number.
+pub fn wsText(ui: *Ui, sh: *const Shell, id: i64) []const u8 {
+    const name = ws_menu.nameOf(sh, id);
+    return if (name.len > 0) name else ui.fmt("{d}", .{id});
+}
+
+/// The width of a workspace cell with the text `t` (the islands and the Dock).
+pub fn wsCellWidth(ui: *Ui, m: Metrics, t: []const u8) f32 {
+    return @max(@round(0.54 * m.icon), @ceil(ui.textWidth(t, m.t1, .bold)) + 14);
+}
+
+/// True: workspace `id` has windows.
+pub fn wsOccupied(snap: comp_mod.Snapshot, id: i64) bool {
+    return if (snap.workspace(id)) |ws| ws.windows > 0 else false;
+}
+
+/// Draw the marks of the workspace cell `r` (the islands and the Dock): the accent
+/// pill of the active workspace, else the dot of a workspace with windows. The pill
+/// moves with the tag `tag`. `o` is the top left corner of the first cell. Returns
+/// the color of the text.
+pub fn wsCellMarks(
+    ui: *Ui,
+    m: Metrics,
+    r: Rect,
+    o: [2]f32,
+    tag: zui.Tag,
+    on: bool,
+    occupied: bool,
+) zui.Color {
+    if (on) {
+        const ph = @round(0.6 * m.icon);
+        const fill = theme.alpha(theme.accent, if (theme.is_light) 0.18 else 0.28);
+        // The pill is in a group at the first cell. When the cells move (a panel
+        // moves, the Dock zooms), the group moves the pill at once with the numbers.
+        // The pill glides only from cell to cell. A glide in panel coordinates fell
+        // behind the numbers.
+        ui.push(0, .{ .transform = .{ 1, 0, 0, 1, o[0], o[1] } });
+        const local: Rect = .{ .x = r.x - o[0], .y = r.y - o[1], .w = r.w, .h = r.h };
+        ui.glide(tag, ui_mod.centered(local, r.w - 2, ph), theme.controlRadius(ph), fill);
+        ui.pop();
+        return theme.accent;
+    }
+    if (occupied) {
+        const dot: Rect = .{ .x = r.x + (r.w - 4) / 2, .y = r.y + r.h - 6, .w = 4, .h = 2.5 };
+        ui.box(0, dot, 1.25, theme.alpha(theme.accent, 0.72));
+        return theme.text_secondary;
+    }
+    return theme.text_tertiary;
+}
 
 /// The sizes of the content. They follow the icon size of the Dock.
 pub const Metrics = struct {
@@ -135,6 +195,14 @@ const Side = struct {
     unit_n: usize = 0,
     panels: [24]Panel = undefined,
     panel_n: usize = 0,
+    /// The largest width of the system monitor cell of this side (fit).
+    sysmon_cap: f32 = no_cap,
+    /// The side fills its room: its inner panel flows into the Dock body.
+    full: bool = false,
+    /// The open items. They leave the side last (dropOne).
+    keep: [2]?Applet = .{ null, null },
+    /// The room that the side needs beyond its room next to a full Dock (fit).
+    need: f32 = 0,
     /// The room at the two ends of a panel.
     end: f32 = pad_x,
 
@@ -142,6 +210,18 @@ const Side = struct {
         if (u.w <= 0 or s.unit_n == s.units.len) return;
         s.units[s.unit_n] = u;
         s.unit_n += 1;
+    }
+
+    /// The width of the system monitor cell of the side, if it has one.
+    fn sysmonWidth(s: *const Side) ?f32 {
+        for (s.units[0..s.unit_n]) |u| {
+            const k = u.kind orelse if (u.plugin == null and u.applet == .resources)
+                config.AppletKind.resources
+            else
+                continue;
+            if (k == .resources) return u.w;
+        }
+        return null;
     }
 
     fn has(s: *const Side, a: Applet) bool {
@@ -152,12 +232,17 @@ const Side = struct {
     /// Remove one unit for a side with too little room: the last plugin, or else the
     /// first applet of `drop_order` that the side has. False: the side has no unit.
     fn dropOne(s: *Side) bool {
+        // The last unit stays: a side never goes away. A panel with too little
+        // room flows into the Dock body instead (drawSide, island_bridge.zig).
+        if (s.unit_n <= 1) return false;
         var at: ?usize = null;
         for (s.units[0..s.unit_n], 0..) |u, i| if (u.plugin != null) {
             at = i;
         };
+        // An open item (the tray, the power arrow) leaves last: the user opened it.
         if (at == null) find: for (drop_order) |a| {
-            for (s.units[0..s.unit_n], 0..) |u, i| if (u.applet == a) {
+            if (a == s.keep[0] or a == s.keep[1]) continue;
+            for (s.units[0..s.unit_n], 0..) |u, i| if (u.applet == a and u.plugin == null) {
                 at = i;
                 break :find;
             };
@@ -198,6 +283,14 @@ fn cellTag(id: u32) zui.Tag {
     return ui_mod.tag("bar.cell", id << 1);
 }
 
+/// True when the cell of this hit id is the system monitor.
+fn isSysmon(b: *const Bar, id: u32) bool {
+    if (id == @backingInt(Id.resources)) return true;
+    const base = bar_mod.id_slot_base;
+    if (id < base or id >= base + config.max_slots) return false;
+    return b.slot_kinds[id - base] == .resources;
+}
+
 /// True when the cell of this hit id has text. Such a cell grows less.
 fn wideCell(b: *const Bar, id: u32) bool {
     const base = bar_mod.id_plugin_base;
@@ -219,7 +312,11 @@ fn wideCell(b: *const Bar, id: u32) bool {
 /// grows, and the content of the cell before goes back.
 pub fn hover(b: *Bar, id: u32) void {
     if (!bar_dock.active(b.shell)) return;
-    const next: u32 = if (id == @intFromEnum(Id.show_desktop)) 0 else id;
+    unfold(b, id);
+    // The system monitor cell counts the time of the pointer on it in its builds.
+    if (isSysmon(b, id) or b.sysmon_cell.hold_ms > 0) b.surface.invalidate();
+    // The system monitor cell grows in width instead (bar_sysmon.zig).
+    const next: u32 = if (id == @backingInt(Id.show_desktop) or isSysmon(b, id)) 0 else id;
     if (next == b.zoom_id) return;
     if (b.zoom_id != 0) b.surface.animate(cellTag(b.zoom_id), .{
         .property = .scale,
@@ -263,6 +360,19 @@ const Ctx = struct {
     snap: bool,
     /// The keys of the panels of this build.
     seen: u32 = 0,
+    /// The panels slide on their own (bar_dock.slidePanel).
+    slides: bool = false,
+    /// The left edge and the width of the Dock body. Null: no Dock body.
+    dock: ?f32 = null,
+    /// The length that the Dock lends to the islands now (Dock.lent).
+    lent: f32 = 0,
+    /// The solid material of the Dock body (Dock.solid), 0 (glass) to 1.
+    solid: f32 = 0,
+    /// The fused ends of the panel that draws now: left, right (body).
+    ext: [2]f32 = .{ 0, 0 },
+    dock_w: f32 = 0,
+    /// The largest width of the system monitor cell in this side (fit).
+    sysmon_cap: f32 = no_cap,
     /// The offset from the corner of the current cell to the origin of its group.
     ox: f32 = 0,
     oy: f32 = 0,
@@ -384,7 +494,10 @@ const Ctx = struct {
                 if (!c.dry) c.noteBadge();
                 return w;
             },
-            .power => return c.glyph(.power, x, .power, ink),
+            .power => return if (c.foldPower())
+                c.powerFold(x)
+            else
+                c.glyph(.power, x, .power, ink),
             .weather => return c.weatherCell(x),
             .battery => return c.batteryCell(x),
         }
@@ -417,36 +530,21 @@ const Ctx = struct {
         const snap = b.shell.comp.snapshot;
         const mon = snap.monitor(b.output.nameText());
         const active: i64 = if (mon) |v| v.activeWorkspace.id else 1;
-        const base_w = @round(0.54 * c.m.icon);
         var x = x0;
-        for (1..bar_mod.workspaceCount(b) + 1) |i| {
-            const id: i64 = @intCast(i);
-            const name = ws_menu.nameOf(b.shell, id);
-            const text = if (name.len > 0) name else ui.fmt("{d}", .{id});
-            const w = @max(base_w, @ceil(ui.textWidth(text, c.m.t1, .bold)) + 14);
-            if (i > 1) x += cell_gap;
+        var o: [2]f32 = .{ x0, 0 };
+        var buf: [16]i64 = undefined;
+        for (bar_mod.workspaceIds(b, &buf), 0..) |id, k| {
+            const text = wsText(ui, b.shell, id);
+            const w = wsCellWidth(ui, c.m, text);
+            if (k > 0) x += cell_gap;
             defer x += w;
             if (c.dry) continue;
-            const hid: u32 = 0x100 + @as(u32, @intCast(i));
+            const hid: u32 = 0x100 + @as(u32, @intCast(id));
             const r = c.plate(hid, x, w);
-            b.ws_rects[i - 1] = r;
-            const occupied = if (snap.workspace(id)) |ws| ws.windows > 0 else false;
+            b.ws_rects[@intCast(id - 1)] = r;
+            o[1] = r.y;
             const on = id == active;
-            if (on) {
-                const ph = @round(0.6 * c.m.icon);
-                const fill = theme.alpha(theme.accent, if (theme.is_light) 0.18 else 0.28);
-                const pr = ui_mod.centered(r, w - 2, ph);
-                ui.glide(bar_mod.tag_active, pr, theme.controlRadius(ph), fill);
-            } else if (occupied) {
-                const dot: Rect = .{ .x = r.x + (w - 4) / 2, .y = r.y + r.h - 6, .w = 4, .h = 2.5 };
-                ui.box(0, dot, 1.25, theme.alpha(theme.accent, 0.72));
-            }
-            const color = if (on)
-                theme.accent
-            else if (occupied)
-                theme.text_secondary
-            else
-                theme.text_tertiary;
+            const color = wsCellMarks(ui, c.m, r, o, bar_mod.tag_active, on, wsOccupied(snap, id));
             c.enter(hid, r);
             ui.label(c.at(0, 0, w, r.h), text, c.m.t1, color, if (on) .bold else .medium, .center);
             ui.pop();
@@ -599,11 +697,12 @@ const Ctx = struct {
         const icon: ui_mod.Icon = if (all) .chevron_right else .chevron_left;
         const cw = c.m.glyph + 10;
         if (!c.dry) {
-            const id = @intFromEnum(Id.tray_more);
+            const id = @backingInt(Id.tray_more);
             const r = c.plate(id, x, cw);
             c.b.anchors[id] = r;
             c.enter(id, r);
-            const g = @round(0.75 * c.m.glyph);
+            // The full glyph size: the same size and stroke as the applet icons.
+            const g = c.m.glyph;
             c.ui.icon(c.mid(g, g), icon, theme.text_primary);
             c.ui.pop();
         }
@@ -637,44 +736,35 @@ const Ctx = struct {
         return x - x0;
     }
 
-    /// One column of the resources: the icon above, the value below, then the usage bar.
-    fn resource(c: *Ctx, x: f32, w: f32, icon: ui_mod.Icon, pct: f32, bars: bool) void {
-        const ui = c.ui;
-        const v = std.math.clamp(pct, 0, 100);
-        const bar_col = theme.usageColor(v);
-        const g = @round(0.8 * c.m.glyph);
-        const th = @round(c.m.t2 * 1.3);
-        const bar_h: f32 = if (bars) 4 else 0;
-        var y = @round((c.m.icon - (g + 1 + th + bar_h)) / 2);
-        const icon_col = if (v >= 70) bar_col else theme.text_primary;
-        ui.icon(c.at(x + @round((w - g) / 2), y, g, g), icon, icon_col);
-        y += g + 1;
-        const txt_col = if (v >= 85) theme.destructive else theme.text_primary;
-        ui.label(c.at(x, y, w, th), ui.fmt("{d:.0}%", .{v}), c.m.t2, txt_col, .medium, .center);
-        if (!bars) return;
-        y += th + 2;
-        const track = c.at(x + 4, y, w - 8, 2);
-        ui.box(0, track, 1, theme.track);
-        const fill: Rect = .{ .x = track.x, .y = track.y, .w = @max(2, track.w * v / 100), .h = 2 };
-        ui.box(0, fill, 1, bar_col);
-    }
-
+    /// The system monitor cell (bar_sysmon.zig): live charts that grow into a
+    /// larger view while the pointer stays on the cell.
     fn resources(c: *Ctx, x0: f32) f32 {
         const ui = c.ui;
         const sh = c.b.shell;
-        const st = bar_mod.readSysStats(sh);
-        const cols: f32 = if (st.gpu_pct != null) 3 else 2;
-        const cw = @max(c.m.glyph + 12, @ceil(ui.textWidth("100%", c.m.t2, .medium)) + 8);
-        const w = cols * cw + 8;
-        if (c.dry) return w;
+        const a = &c.b.sysmon_cell;
+        const m = c.m;
+        const s: bar_sysmon.Sizes = .{
+            .icon = m.icon,
+            .glyph = m.glyph,
+            .t1 = m.t1,
+            .t2 = m.t2,
+            .abs = sh.sysmon.absolute,
+        };
+        if (c.dry) return bar_sysmon.width(a, ui, s, c.sysmon_cap);
         const id = c.b.hitId(.resources);
-        const r = c.plate(id, x0, w);
+        if (bar_sysmon.step(a, &sh.sysmon, ui.hover == id, c.dt_ms, c.snap)) ui.retry = true;
+        const w = bar_sysmon.width(a, ui, s, c.sysmon_cap);
+        // No button plate: the cell draws its own plate, which fades out when it opens.
+        const r = c.plateRect(x0, w);
+        ui.hit(r, id);
         c.b.recordSlot(.resources, r);
-        const bars = sh.config.current.resources.usage_bars;
         c.enter(id, r);
-        c.resource(4, cw, .cpu, st.cpu_pct, bars);
-        c.resource(4 + cw, cw, .memory, st.mem_pct, bars);
-        if (st.gpu_pct) |gp| c.resource(4 + 2 * cw, cw, .monitor, gp, bars);
+        const local = c.at(0, 0, r.w, r.h);
+        const rad = @min(c.radius(), r.h / 2);
+        const hot = ui.hover == id;
+        const cap = c.sysmon_cap;
+        const place: bar_sysmon.Place = .{ .r = local, .rad = rad, .hot = hot, .cap = cap };
+        bar_sysmon.draw(a, ui, &sh.sysmon, s, place);
         ui.pop();
         return w;
     }
@@ -688,7 +778,9 @@ const Ctx = struct {
         const r = c.plate(id, x0, w);
         c.b.recordSlot(.ime, r);
         c.enter(id, r);
-        ui.label(c.at(0, 0, w, r.h), badge, c.m.t1, theme.text_primary, .bold, .center);
+        const g = c.m.glyph;
+        if (!bar_mod.imeLogo(ui, c.b.shell, c.mid(g, g)))
+            ui.label(c.at(0, 0, w, r.h), badge, c.m.t1, theme.text_primary, .bold, .center);
         ui.pop();
         return w;
     }
@@ -717,7 +809,7 @@ const Ctx = struct {
             return w;
         }
         const gs = @round(0.8 * g);
-        const txt = if (p.text.len > 0) p.text.slice() else p.name.slice();
+        const txt = if (p.text.len > 0) p.text.slice() else p.title();
         const tw = @min(@as(f32, 200), @ceil(ui.textWidth(txt, c.m.t2, .medium)) + 2);
         const bw: f32 = if (p.badge.len > 0)
             @ceil(ui.textWidth(p.badge.slice(), 9, .bold)) + 12
@@ -776,6 +868,31 @@ const Ctx = struct {
             (p.zone == .right or p.zone == .center);
     }
 
+    /// True when the power item has no key: it is behind an arrow at the outer
+    /// end of the right side, after the clock.
+    fn foldPower(c: *const Ctx) bool {
+        return c.b.shell.config.current.bar.item_power == null;
+    }
+
+    /// The arrow of the power item. The arrow points right and shows the power
+    /// button. Then it points left and hides the power button again.
+    fn powerFold(c: *Ctx, x0: f32) f32 {
+        const cw = c.m.glyph + 10;
+        if (!c.dry) {
+            const id = @backingInt(Id.power_more);
+            const r = c.plate(id, x0, cw);
+            c.b.anchors[id] = r;
+            c.enter(id, r);
+            const g = @round(0.75 * c.m.glyph);
+            const icon: ui_mod.Icon = if (c.b.power_open) .chevron_left else .chevron_right;
+            c.ui.icon(c.mid(g, g), icon, theme.text_primary);
+            c.ui.pop();
+        }
+        if (!c.b.power_open) return cw;
+        const x = x0 + cw + cell_gap;
+        return x + c.glyph(.power, x, .power, theme.text_primary) - x0;
+    }
+
     /// The chevron has something to show or to hide.
     fn hasMore(c: *const Ctx) bool {
         if (!c.nest) return false;
@@ -797,11 +914,16 @@ const Ctx = struct {
     /// The units and the panels of one side, with their widths.
     fn collect(c: *Ctx, right: bool, nest: bool) Side {
         var s: Side = .{ .end = c.end };
+        if (right) s.keep = .{
+            if (c.b.tray_open) .tray else null,
+            if (c.b.power_open) .power else null,
+        };
         c.dry = true;
         const bar_cfg = &c.b.shell.config.current.bar;
         if (bar_cfg.custom_layout) {
             const lay = bar_cfg.resolvedLayout(true);
             const zones: []const config.BarZone = if (!right) &.{.left} else &.{ .right, .center };
+            var has_power = false;
             for (zones) |z| {
                 for (0..lay.island_count) |ii| {
                     if (lay.islands[ii].zone != z) continue;
@@ -812,6 +934,8 @@ const Ctx = struct {
                         if (sl.island != ii) continue;
                         const w = c.customUnit(sl.kind, @intCast(si), sl.arg.slice(), 0);
                         var u: Unit = .{
+                            // The applet gives the drop order (dropOne).
+                            .applet = bar_slots.kindToApplet(sl.kind) orelse .launcher,
                             .kind = sl.kind,
                             .slot_idx = @intCast(si),
                             .group = grp,
@@ -820,9 +944,18 @@ const Ctx = struct {
                         };
                         u.arg.set(sl.arg.slice());
                         s.add(u);
+                        if (sl.kind == .power) has_power = true;
                     }
                 }
             }
+            // A layout with no power slot: the power item goes behind the
+            // arrow at the outer end, as in the default layout.
+            if (right and !has_power and c.foldPower()) s.add(.{
+                .applet = .power,
+                .group = 200,
+                .key = 29,
+                .w = c.applet(.power, 0),
+            });
             s.group(nest, right);
             return s;
         }
@@ -838,11 +971,18 @@ const Ctx = struct {
             s.add(.{
                 .applet = a,
                 .group = bar_pill.islandGroup(a),
-                .key = @intCast(@intFromEnum(a)),
+                .key = @intCast(@backingInt(a)),
                 .w = c.applet(a, 0),
             });
         }
         if (!center) c.addPlugins(&s, .center);
+        // The power item with no key goes behind an arrow at the outer end.
+        if (right and c.foldPower()) s.add(.{
+            .applet = .power,
+            .group = bar_pill.islandGroup(.power),
+            .key = @intCast(@backingInt(Applet.power)),
+            .w = c.applet(.power, 0),
+        });
         if (!right) c.addPlugins(&s, .left);
         s.group(nest, right);
         return s;
@@ -854,17 +994,43 @@ const Ctx = struct {
     fn fit(c: *Ctx, right: bool, nest: bool, room: f32) Side {
         const nub = c.hasNub(right);
         const span = if (nub) @max(0, room - nub_w) else room;
+        c.sysmon_cap = no_cap;
         var s = c.collect(right, nest);
-        const over = s.width() - span;
+        // The room that this side needs beyond the room of a Dock with its full
+        // length. The Dock lends it first (lendRoom).
+        s.need = @max(0, s.width() - (span - c.lent / 2));
+        // Too little room: the side first becomes one island with the Dock and
+        // takes the gap to the Dock body. Only then units leave it. A side that is
+        // one island already stays one while it is almost as wide (fuse_hold), so
+        // a text that changes its width does not open and close the joint.
+        const was = c.b.fuse[@intFromBool(right)] > 0.5;
+        const crowded = c.dock != null and
+            (s.width() > span or (was and s.width() > span - fuse_hold));
+        const fit_w = if (crowded) span + bar_dock.dock_gap - fuse_gap else span;
+        // An open system monitor cell takes only the free room of the side, so a
+        // long Dock never pushes the panel out (bar_sysmon.width).
+        if (s.width() > fit_w) if (s.sysmonWidth()) |sw| {
+            c.sysmon_cap = @max(0, sw - (s.width() - fit_w));
+            s = c.collect(right, nest);
+        };
+        const over = s.width() - fit_w;
         if (over > 0 and s.has(.apps)) {
             const drop: usize = @intFromFloat(@ceil(over / (c.m.app + 8 + cell_gap)));
             c.apps_max = @min(c.b.app_n, c.apps_max) -| drop;
             s = c.collect(right, nest);
         }
-        while (s.width() > span and s.dropOne()) s.group(nest, right);
+        while (s.width() > fit_w and s.dropOne()) s.group(nest, right);
         // The strip is in the panel at the outer end.
         if (nub and s.panel_n > 0) s.panels[if (right) s.panel_n - 1 else 0].w += nub_w;
+        s.sysmon_cap = c.sysmon_cap;
+        s.full = crowded;
         return s;
+    }
+
+    /// The end of the Dock body on the side `right`, in bar coordinates. Null: no Dock.
+    fn dockEnd(c: *const Ctx, right: bool) ?f32 {
+        const dx = c.dock orelse return null;
+        return if (right) dx + c.dock_w else dx;
     }
 
     fn hasNub(c: *const Ctx, right: bool) bool {
@@ -878,7 +1044,7 @@ const Ctx = struct {
     /// hit region goes to the edge of the panel.
     fn nubStrip(c: *Ctx, glass: Rect, right: bool) void {
         const ui = c.ui;
-        const id = @intFromEnum(Id.show_desktop);
+        const id = @backingInt(Id.show_desktop);
         const room = nub_w + c.end;
         const x = if (right) glass.x + glass.w - room else glass.x;
         const r: Rect = .{ .x = x, .y = glass.y, .w = room, .h = glass.h };
@@ -919,16 +1085,32 @@ const Ctx = struct {
     /// next to it. The shadow stops in the middle of the gap at such a side. Two shadows
     /// that overlap in the gap are dark enough for the blur of the compositor, and the
     /// gap then shows a dark bridge between the two panels.
+    /// A fused end (c.ext): the body reaches past the end and the end cuts it,
+    /// so the end is flat and the body runs on into the Dock body.
     fn body(c: *Ctx, glass: Rect, near: [2]bool) void {
         const ui = c.ui;
+        const e = c.ext;
         const far: f32 = 2 * theme.shadow_margin;
         const x0 = glass.x - (if (near[0]) panel_gap / 2 else far);
         const x1 = glass.x + glass.w + (if (near[1]) panel_gap / 2 else far);
         const room: Rect = .{ .x = x0, .y = glass.y - far, .w = x1 - x0, .h = glass.h + 2 * far };
         const cut = near[0] or near[1];
         if (cut) ui.push(0, .{ .clip = .{ .rect = room } });
-        dock_mod.drawBody(ui, glass, c.cfg);
+        dock_mod.drawBodyFused(ui, glass, c.cfg, c.solid, e);
         if (cut) ui.pop();
+    }
+
+    /// The liquid bridge from the panel `glass` to the Dock body (island_bridge.zig).
+    fn bridge(c: *Ctx, glass: Rect) void {
+        const dx = c.dock orelse return;
+        const all = c.cfg;
+        if (theme.is_liquid or all.dock.style == .minimal or all.dock.style == .full) return;
+        if (dock_mod.hasPolygon(all)) return;
+        const dock_body: Rect = .{ .x = dx, .y = glass.y, .w = c.dock_w, .h = glass.h };
+        const rad = dock_mod.bodyRadius(all, @min(glass.w, glass.h));
+        const fill = dock_mod.solidFill(&all.dock, c.solid);
+        const ext = @max(c.ext[0], c.ext[1]);
+        island_bridge.draw(c.ui, glass, dock_body, rad, ext, fill, c.ui.scale);
     }
 
     /// The panel takes input.
@@ -957,12 +1139,18 @@ const Ctx = struct {
             _ = c.unit(u, x);
             x += u.w;
         }
+        // The value of a plugin goes around the edge of its panel.
+        const plugins = c.b.shell.plugins.items;
+        for (units) |u| if (u.plugin) |pi| if (pi < plugins.len) if (plugins[pi].progress) |pv| {
+            return island_edge.draw(ui, glass, rad, pv);
+        };
     }
 
     /// Draw the panels of one side from the end of the screen to the Dock. A panel that
     /// has no room is not drawn.
     fn drawSide(c: *Ctx, s: *const Side, right: bool, lo: f32, hi: f32) void {
         c.dry = false;
+        c.sysmon_cap = s.sysmon_cap;
         // A side with no panel: the strip has its own small panel.
         if (s.panel_n == 0 and c.hasNub(right) and hi - lo >= 2 * c.end + nub_w) {
             const w = 2 * c.end + nub_w;
@@ -975,9 +1163,24 @@ const Ctx = struct {
         var edge: f32 = if (right) hi else lo;
         for (0..s.panel_n) |i| {
             const p = s.panels[if (right) s.panel_n - 1 - i else i];
-            const w = c.shown(p.key, p.w);
+            // A panel with too little room is cut, not left out. The panel next
+            // to the Dock can also fill the gap: it then flows into the Dock body.
+            const inner = i + 1 == s.panel_n;
+            // The exact end of the Dock body, so the two bodies meet with no seam.
+            const gap = bar_dock.dock_gap;
+            const lo_x = if (right and inner) c.dockEnd(true) orelse lo - gap else lo;
+            const hi_x = if (!right and inner) c.dockEnd(false) orelse hi + gap else hi;
+            const room = if (right) edge - lo_x else hi_x - edge;
+            // A full side: the inner panel fills all the room up to the Dock body
+            // and flows into it, also when units left the side.
+            const want = if (inner and s.full) room - fuse_gap else p.w;
+            const w = @min(c.shown(p.key, want), room);
+            if (w < 2 * c.end) continue;
             const x = if (right) edge - w else edge;
-            if (x < lo - 1 or x + w > hi + 1) continue;
+            // Each panel slides on its own: from the Dock to the screen end.
+            const slot: u6 = @as(u6, @intFromBool(right)) * 32 + p.key;
+            if (c.slides) bar_dock.slidePanel(c.ui, c.b, slot, s.panel_n - 1 - i, s.panel_n);
+            defer if (c.slides) c.ui.pop();
             const glass: Rect = .{ .x = x, .y = c.y, .w = w, .h = c.m.h };
             // The panel before is nearer to the screen end.
             const before = i > 0;
@@ -986,7 +1189,13 @@ const Ctx = struct {
             const nub = i == 0 and c.hasNub(right);
             // The outer end of the panel keeps its place.
             const x0 = if (right) x + w - p.w else x + if (nub) nub_w else 0;
+            // The panel next to the Dock flows into the Dock body: a full side
+            // becomes one island with the Dock (Bar.fuse).
+            const f = c.b.fuse[@intFromBool(right)] * dock_mod.bodyRadius(c.cfg, c.m.h);
+            if (inner) c.ext = if (right) .{ f, 0 } else .{ 0, f };
             c.panel(s, p, glass, x0, near);
+            if (inner) c.bridge(glass);
+            c.ext = .{ 0, 0 };
             if (nub) c.nubStrip(glass, right);
             edge = if (right) x - panel_gap else x + w + panel_gap;
         }
@@ -1023,9 +1232,30 @@ pub fn build(ui: *Ui, b: *Bar) void {
         .nest = nest,
         .dt_ms = ui_mod.frameMs(ui.now_ns, &b.ease_ns),
         .snap = fresh or !ui_mod.animOn(),
+        .slides = how == .group,
+        .dock = if (slot.state == .shown) slot.x else null,
+        .dock_w = slot.w,
+        .lent = if (b.output.dock) |d| d.lent else 0,
+        .solid = if (b.output.dock) |d| d.solid else 0,
     };
+    // The Dock moves the solid material. Build again while it moves.
+    if (b.output.dock) |d| {
+        if (d.solid != @as(f32, if (d.covered) 1 else 0)) ui.retry = true;
+    }
     const left = c.fit(false, nest, z.span(false));
     const right = c.fit(true, nest, z.span(true));
+    // A full side fuses with the Dock (body). The Dock draws its fused ends
+    // from Bar.fuse too, so it builds again while the value moves.
+    const fuse_old = b.fuse;
+    for ([2]bool{ left.full, right.full }, 0..) |full, i| {
+        const want: f32 = if (full and c.dock != null) 100 else 0;
+        const now = ui_mod.approach(b.fuse[i] * 100, want, c.dt_ms, 70);
+        b.fuse[i] = (if (c.snap) want else now) / 100;
+        if (b.fuse[i] * 100 != want) ui.retry = true;
+    }
+    if (!std.meta.eql(fuse_old, b.fuse)) if (b.output.dock) |d| d.surface.invalidate();
+    // Borrow room from the Dock first: its capsule gets short (Dock.askRoom).
+    if (b.output.dock) |d| d.askRoom(@max(left.need, right.need));
     c.drawSide(&left, false, z.left_lo, z.left_hi);
     c.drawSide(&right, true, z.right_lo, z.right_hi);
     c.forget();
@@ -1062,6 +1292,32 @@ fn syncInput(ui: *const Ui, b: *Bar, slot: bar_dock.Slot) void {
 
 fn edgeLine(w: f32, h: f32, top: bool) Rect {
     return .{ .x = 0, .y = if (top) 0 else h - 1, .w = w, .h = 1 };
+}
+
+/// The bar option hover_expand: the tray and the power arrow open while the
+/// pointer is on them. They close when the pointer goes to another cell. A gap
+/// between two cells (id 0) changes nothing.
+fn unfold(b: *Bar, id: u32) void {
+    const sh = b.shell;
+    if (!sh.config.current.bar.hover_expand or id == 0) return;
+    const tray = id == @backingInt(Id.tray_more) or traybar.isTray(id);
+    const power = id == @backingInt(Id.power_more) or id == @backingInt(Id.power);
+    setOpen(b, tray or sh.traymenu.isOpen(), power or sh.popup.openPage() == .power);
+}
+
+/// The pointer left the bar. With hover_expand the tray and the power arrow
+/// close. An open tray menu or power popup keeps its item open.
+pub fn leave(b: *Bar) void {
+    const sh = b.shell;
+    if (!sh.config.current.bar.hover_expand or !bar_dock.active(sh)) return;
+    setOpen(b, sh.traymenu.isOpen(), sh.popup.openPage() == .power);
+}
+
+fn setOpen(b: *Bar, tray: bool, power: bool) void {
+    if (b.tray_open == tray and b.power_open == power) return;
+    b.tray_open = tray;
+    b.power_open = power;
+    b.surface.invalidate();
 }
 
 test "the line at the screen edge has the width of the screen" {
@@ -1127,7 +1383,21 @@ test "the units of a side make panels" {
     try std.testing.expect(s.dropOne() and s.dropOne());
     try eq(@as(usize, 1), s.unit_n);
     try eq(Applet.power, s.units[0].applet);
-    try std.testing.expect(s.dropOne() and !s.dropOne());
+    // The last unit stays: the side never goes away.
+    try std.testing.expect(!s.dropOne());
+    try eq(@as(usize, 1), s.unit_n);
+}
+
+test "an open tray leaves the side last" {
+    var s: Side = .{ .keep = .{ .tray, null } };
+    s.add(.{ .applet = .tray, .group = 6, .key = 5, .w = 100 });
+    s.add(.{ .applet = .network, .group = 8, .key = 10, .w = 40 });
+    s.add(.{ .applet = .clock, .group = 9, .key = 3, .w = 60 });
+    try std.testing.expect(s.dropOne());
+    try std.testing.expect(s.has(.tray));
+    try std.testing.expect(s.dropOne());
+    try std.testing.expect(s.has(.tray));
+    try std.testing.expectEqual(@as(usize, 1), s.unit_n);
 }
 
 test "a panel has the corner radius of the Dock body" {

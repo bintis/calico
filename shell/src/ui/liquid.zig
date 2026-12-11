@@ -100,7 +100,7 @@ fn sample3(c: Curve3, t: f32) f32 {
     return lerp(c[1], c[2], (x - 0.5) * 2);
 }
 
-fn smoothstep(edge0: f32, edge1: f32, x: f32) f32 {
+pub fn smoothstep(edge0: f32, edge1: f32, x: f32) f32 {
     const t = std.math.clamp((x - edge0) / (edge1 - edge0), 0, 1);
     return t * t * (3 - 2 * t);
 }

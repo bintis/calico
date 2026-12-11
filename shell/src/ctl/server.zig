@@ -9,6 +9,7 @@ const std = @import("std");
 const shell_mod = @import("../shell.zig");
 const control = @import("../core/control.zig");
 const config = @import("../core/config.zig");
+const user_cmds = @import("../core/user_cmds.zig");
 const live_config = @import("../core/live_config.zig");
 const files = @import("../core/files.zig");
 const proc = @import("../core/proc.zig");
@@ -20,6 +21,7 @@ const weather = @import("../center/weather.zig");
 pub const table = @import("table.zig");
 const taskmgr = @import("../services/taskmgr.zig");
 pub const reply = @import("reply.zig");
+const stores = @import("stores.zig");
 
 const Shell = shell_mod.Shell;
 const Writer = std.Io.Writer;
@@ -61,7 +63,7 @@ pub fn after(s: *Shell, verb: []const u8, rest: []const u8, w: *Writer) bool {
         themeCommand(s, sub, arg, w);
     } else if (eql(u8, name, "appearance")) {
         if (eql(u8, sub, "state")) {
-            listKeys(s, "appearance", false, w);
+            listKeys(s, "appearance", .list, w);
         } else if (eql(u8, sub, "get")) {
             getKey(s, "appearance", arg, w);
         } else {
@@ -80,13 +82,17 @@ pub fn after(s: *Shell, verb: []const u8, rest: []const u8, w: *Writer) bool {
     } else if (eql(u8, name, "taskmgr")) {
         if (eql(u8, sub, "state")) {
             w.print("taskmgr installed={}\n", .{taskmgr.available()}) catch {};
+        } else if (eql(u8, sub, "set")) {
+            stores.taskmgrSet(s, arg, w);
         } else w.writeAll(if (taskmgr.open(s, null))
             "ok\n"
         else
             "error: cannot start calico-taskmgr\n") catch {};
+    } else if (eql(u8, name, "island")) {
+        s.islands.command(sub, arg, w);
     } else if (eql(u8, name, "settings")) {
         settingsOpen(sub, arg, w);
-    } else return false;
+    } else return stores.command(s, name, sub, arg, w);
     return true;
 }
 
@@ -112,9 +118,11 @@ fn configCommand(s: *Shell, rest: []const u8, w: *Writer) bool {
     const sub = it.next() orelse return false;
     const arg = std.mem.trim(u8, it.rest(), " ");
     if (eql(u8, sub, "list")) {
-        listKeys(s, if (arg.len > 0) arg else null, false, w);
+        listKeys(s, if (arg.len > 0) arg else null, .list, w);
     } else if (eql(u8, sub, "keys")) {
-        listKeys(s, null, true, w);
+        listKeys(s, null, .keys, w);
+    } else if (eql(u8, sub, "describe")) {
+        describeKeys(s, arg, w);
     } else if (eql(u8, sub, "get") or eql(u8, sub, "unset")) {
         const sk = splitKey(arg, w) orelse return true;
         if (eql(u8, sub, "get")) getKey(s, sk[0], sk[1], w) else unsetKey(s, sk[0], sk[1], w);
@@ -146,14 +154,34 @@ fn forKeys(cfg: *const config.Config, sec: ?[]const u8, key: ?[]const u8, ctx: a
         if (is_section and (sec == null or eql(u8, sec.?, sn))) {
             const st = @typeInfo(ST).@"struct";
             inline for (st.field_names) |fname| {
-                if (key == null or eql(u8, key.?, fname)) {
+                const hidden = ST == config.bar_cfg.Bar and comptime isLayoutField(fname);
+                if (!hidden and (key == null or eql(u8, key.?, fname))) {
                     n += 1;
                     try ctx.visit(sn, fname, @field(@field(cfg, sn), fname));
                 }
             }
+            if (ST == config.bar_cfg.Bar and (key == null or eql(u8, key.?, "layout"))) {
+                n += 1;
+                try ctx.visit(sn, "layout", BarLayout{ .bar = &@field(cfg, sn) });
+            }
         }
     }
     return n;
+}
+
+/// The [bar] layout key. Bar keeps it in four fields that are not TOML keys.
+const BarLayout = struct {
+    bar: *const config.bar_cfg.Bar,
+    pub fn literal(l: BarLayout, buf: []u8) ?[]const u8 {
+        return l.bar.formatLayout(buf);
+    }
+};
+
+fn isLayoutField(comptime name: []const u8) bool {
+    for ([_][]const u8{ "islands_def", "island_count", "slots", "slot_count" }) |f| {
+        if (std.mem.eql(u8, f, name)) return true;
+    }
+    return false;
 }
 
 /// Writes a value in the text of the "config get" reply.
@@ -185,6 +213,12 @@ fn writeValue(w: *Writer, a: std.mem.Allocator, value: anytype) !void {
             try w.writeAll(try config.monitorArrayLiteral(a, &value));
         } else if (comptime @hasField(T, "bytes") and @hasDecl(T, "slice")) {
             try w.writeAll(value.slice());
+        } else if (T == user_cmds.List) {
+            const lit = user_cmds.literal(&value, try a.alloc(u8, 16 << 10));
+            try w.writeAll(lit orelse "unsupported");
+        } else if (comptime @hasDecl(T, "literal")) {
+            // The lists of rules and pages, and the bar layout.
+            try w.writeAll(value.literal(try a.alloc(u8, 16 << 10)) orelse "unsupported");
         } else try w.writeAll("unsupported"),
         else => try w.writeAll("unsupported"),
     }
@@ -220,24 +254,29 @@ fn writeChoices(w: *Writer, comptime T: type) !void {
 const ListCtx = struct {
     w: *Writer,
     a: std.mem.Allocator,
-    keys_only: bool,
-    value_only: bool = false,
+    /// list: key=value. keys: key. value: value. describe: the schema line.
+    mode: enum { list, keys, value, describe },
 
     fn visit(ctx: *ListCtx, sec: []const u8, key: []const u8, value: anytype) !void {
-        if (!ctx.value_only) try ctx.w.print("{s}.{s}", .{ sec, key });
-        if (!ctx.keys_only) {
-            if (!ctx.value_only) try ctx.w.writeAll("=");
+        if (ctx.mode == .describe) return describeKey(ctx.w, ctx.a, sec, key, value);
+        if (ctx.mode != .value) try ctx.w.print("{s}.{s}", .{ sec, key });
+        if (ctx.mode != .keys) {
+            if (ctx.mode == .list) try ctx.w.writeAll("=");
             try writeValue(ctx.w, ctx.a, value);
         }
         try ctx.w.writeAll("\n");
     }
 };
 
-fn listKeys(s: *Shell, sec: ?[]const u8, keys_only: bool, w: *Writer) void {
+/// The default values. "config describe" prints them.
+const defaults: config.Config = .{};
+
+fn listKeys(s: *Shell, sec: ?[]const u8, mode: @FieldType(ListCtx, "mode"), w: *Writer) void {
     var arena: std.heap.ArenaAllocator = .init(s.gpa);
     defer arena.deinit();
-    var ctx: ListCtx = .{ .w = w, .a = arena.allocator(), .keys_only = keys_only };
-    const n = forKeys(&s.config.current, sec, null, &ctx) catch return;
+    var ctx: ListCtx = .{ .w = w, .a = arena.allocator(), .mode = mode };
+    const cfg = if (mode == .describe) &defaults else &s.config.current;
+    const n = forKeys(cfg, sec, null, &ctx) catch return;
     if (n > 0) return;
     w.writeAll("error: unknown section \"") catch {};
     w.print("{s}\". Valid: ", .{sec orelse ""}) catch {};
@@ -252,10 +291,80 @@ fn listKeys(s: *Shell, sec: ?[]const u8, keys_only: bool, w: *Writer) void {
     w.print(".\nusage: {s} config list [SECTION]\n", .{prog}) catch {};
 }
 
+/// Writes the schema of all keys, of one SECTION or of one SECTION.KEY.
+fn describeKeys(s: *Shell, arg: []const u8, w: *Writer) void {
+    const dot = std.mem.indexOfScalar(u8, arg, '.') orelse
+        return listKeys(s, if (arg.len > 0) arg else null, .describe, w);
+    var arena: std.heap.ArenaAllocator = .init(s.gpa);
+    defer arena.deinit();
+    var ctx: ListCtx = .{ .w = w, .a = arena.allocator(), .mode = .describe };
+    const n = forKeys(&defaults, arg[0..dot], arg[dot + 1 ..], &ctx) catch return;
+    if (n == 0) unknownKey(s, arg[0..dot], arg[dot + 1 ..], w);
+}
+
+/// Writes one schema line: the type, the valid words, the range and the default.
+fn describeKey(
+    w: *Writer,
+    a: std.mem.Allocator,
+    sec: []const u8,
+    key: []const u8,
+    value: anytype,
+) !void {
+    const T = @TypeOf(value);
+    const C = if (@typeInfo(T) == .optional) @typeInfo(T).optional.child else T;
+    try w.print("{s}.{s} type={s}", .{ sec, key, typeName(C) });
+    if (C != T) try w.writeAll(" optional=true");
+    if (comptime enumOf(C)) |E| {
+        try w.writeAll(" choices=");
+        inline for (@typeInfo(E).@"enum".field_names, 0..) |f, i| {
+            try w.print("{s}{s}", .{ if (i > 0) "," else "", f });
+        }
+    }
+    inline for (@typeInfo(@TypeOf(config.num_ranges)).@"struct".field_names) |sn| {
+        if (eql(u8, sn, sec)) {
+            inline for (@field(config.num_ranges, sn)) |r| {
+                if (eql(u8, r[0], key)) try w.print(" min={d} max={d}", .{ r[1], r[2] });
+            }
+        }
+    }
+    try w.writeAll(" default=");
+    try writeValue(w, a, value);
+    try w.writeAll("\n");
+}
+
+/// The type word of "config describe". It names the syntax of the value.
+fn typeName(comptime T: type) []const u8 {
+    if (T == u24) return "color";
+    if (T == config.Pins) return "strings";
+    if (T == config.WidgetList) return "widgets";
+    if (T == config.MonitorList) return "monitors";
+    if (T == [16]?config.LayoutMode) return "workspace_modes";
+    if (T == BarLayout) return "layout";
+    if (T == user_cmds.List) return "strings";
+    return switch (@typeInfo(T)) {
+        .bool, .int, .float, .@"enum" => @tagName(@typeInfo(T)),
+        .array => "order",
+        .@"struct" => if (@hasField(T, "bytes"))
+            "text"
+        else if (@hasDecl(T, "literal")) "strings" else "other",
+        else => "other",
+    };
+}
+
+/// The enum type of a value, of its array items or of its optional child.
+fn enumOf(comptime T: type) ?type {
+    return switch (@typeInfo(T)) {
+        .@"enum" => T,
+        .array => |arr| enumOf(arr.child),
+        .optional => |o| enumOf(o.child),
+        else => null,
+    };
+}
+
 fn getKey(s: *Shell, sec: []const u8, key: []const u8, w: *Writer) void {
     var arena: std.heap.ArenaAllocator = .init(s.gpa);
     defer arena.deinit();
-    var ctx: ListCtx = .{ .w = w, .a = arena.allocator(), .keys_only = false, .value_only = true };
+    var ctx: ListCtx = .{ .w = w, .a = arena.allocator(), .mode = .value };
     const n = forKeys(&s.config.current, sec, key, &ctx) catch return;
     if (n == 0) unknownKey(s, sec, key, w);
 }

@@ -52,6 +52,7 @@ const Audio = @import("services/audio.zig").Audio;
 const Net = @import("services/net.zig").Net;
 const Media = @import("services/media.zig").Media;
 const SysMon = @import("services/sysmon.zig").SysMon;
+const Islands = @import("services/island_items.zig").Islands;
 const Plugins = @import("services/plugins.zig").Manager;
 const desktop_icons = @import("surfaces/desktop_icons.zig");
 const Notes = @import("services/notes.zig").Notes;
@@ -197,6 +198,8 @@ pub const Shell = struct {
     net: Net = undefined,
     media: Media = undefined,
     sysmon: SysMon = .{},
+    /// The progress items of "calicoctl island" (Dock capsule).
+    islands: Islands = .{},
     plugins: Plugins = .{},
     notes: Notes = undefined,
     apps: Apps = undefined,
@@ -219,6 +222,8 @@ pub const Shell = struct {
     genie: Genie = undefined,
     /// KDE/Glumi-style interactive desktop edit mode (surfaces/editmode.zig).
     edit_mode: EditMode = undefined,
+    /// Floating islands of the bar (surfaces/island_float.zig).
+    floats: @import("surfaces/island_float.zig").Store = .{},
     /// Interactive onboarding & compositor keybindings HUD (surfaces/guide.zig).
     guide: Guide = undefined,
     /// Shared context menu for Dock & Bar running-app right-click actions.
@@ -308,6 +313,7 @@ pub const Shell = struct {
         try s.ws_hover.init(s);
         try s.preview.init(s);
         try s.sysmon.init(s);
+        try s.islands.init(s);
         try s.plugins.init(s);
         try s.osd.init(s);
         try s.ime_switch.init(s);
@@ -324,6 +330,7 @@ pub const Shell = struct {
         try s.clipboard_ui.init(s);
         try s.genie.init(s);
         s.edit_mode.init(s);
+        s.floats.init(s);
         s.guide.init(s);
         try s.context_menu.init(s);
         s.picker.init(gpa, &s.loop, s, onPortalDone);
@@ -476,7 +483,7 @@ pub const Shell = struct {
         s.preview.deinit();
         s.traymenu.deinit(); s.switcher.deinit(); s.launcher.deinit(); s.clipboard_ui.deinit();
         s.clipboard.deinit(); s.genie.deinit(); s.edit_mode.deinit(); s.guide.deinit();
-        s.context_menu.deinit();
+        s.context_menu.deinit(); s.islands.deinit(); s.floats.deinit();
         s.picker.deinit(); s.ime.deinit(); s.power.deinit(); s.config.deinit();
         s.redraw_timer.deinit(&s.loop); s.repeat.deinit(&s.loop); s.textinput.deinit();
         desktop_mod.deinitAll(s);
@@ -559,6 +566,7 @@ pub const Shell = struct {
             s.comp.ime_cursor.changed = false;
             s.ime.cursorMoved();
         }
+        if (s.media.changed or s.notes.changed) @import("surfaces/dock_peek.zig").check(s);
         if (s.audio.changed or s.net.changed or s.media.changed) {
             const relayout = s.audio.changed or s.net.changed;
             s.audio.changed = false;
@@ -1691,6 +1699,7 @@ fn globalRemove(data: ?*anyopaque, _: ?*c.struct_wl_registry, name: u32) callcon
         s.preview.forgetOutput(o);
         s.launcher.forgetOutput(o); s.clipboard_ui.forgetOutput(o); s.genie.forgetOutput(o);
         s.edit_mode.forgetOutput(o); s.guide.forgetOutput(o); s.context_menu.forgetOutput(o);
+        s.floats.forget(o);
         s.ime.forgetOutput(o); s.power.forgetOutput(o);
         if (o.bar) |b| s.barClosed(b);
         if (o.dock) |d| s.dockClosed(d);

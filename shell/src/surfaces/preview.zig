@@ -4,8 +4,10 @@
 //! application icon or on a workspace number opens a panel with one card for
 //! each window: icon, title, live thumbnail (capture.zig) and a close button.
 //! The surface is a strip along the whole screen edge, so the panel can move
-//! from icon to icon without a new surface. The pixels, the glyph pages and
-//! the surface exist only while the panel is open.
+//! from icon to icon without a new surface. The glyph pages and the surface
+//! exist only while the panel is open. The capture starts on the hover, and
+//! Capture keeps the last thumbnail of each window. Thus the panel shows
+//! thumbnails when it opens.
 const std = @import("std");
 const i18n = @import("../core/i18n.zig");
 const zui = @import("zui");
@@ -21,8 +23,10 @@ const shell_mod = @import("../shell.zig");
 const bar_mod = @import("bar.zig");
 const bar_dock = @import("bar_dock.zig");
 const dock_mod = @import("dock.zig");
+const dock_row = @import("dock_row.zig");
 const switcher_mod = @import("switcher.zig");
 const ws_hover = @import("ws_hover.zig");
+const dock_ws = @import("dock_ws.zig");
 const ws_menu = @import("ws_menu.zig");
 
 const Shell = shell_mod.Shell;
@@ -319,9 +323,28 @@ pub const Preview = struct {
     /// The hovered hit id of the Dock changed.
     pub fn dockHover(p: *Preview, d: *const Dock, hid: u32) void {
         if (!p.enabled()) return;
+        if (dock_ws.workspaceOf(hid)) |ws| return p.dockWsHover(d, ws);
         if (hid < 0x100 or hid - 0x100 >= d.item_n) return p.leave();
         const t = dockTarget(d, hid - 0x100);
         if (t.any(p.shell)) p.hover(t) else p.leave();
+    }
+
+    /// The pointer is on the cell of workspace `ws` of the Dock (dock_ws.zig). The
+    /// preview shows the windows of the workspace, as for a workspace of the bar.
+    fn dockWsHover(p: *Preview, d: *const Dock, ws: u32) void {
+        const r = d.ws.cells[ws - 1];
+        const vert = d.position == .left or d.position == .right;
+        // The index is past the items: show() keeps this target.
+        const t: Target = .{
+            .kind = .workspace,
+            .from = .dock,
+            .output = d.output,
+            .index = d.item_n,
+            .ws = ws,
+            .center = if (vert) r.y + r.h / 2 else r.x + r.w / 2,
+        };
+        if (r.w <= 0 or p.blocked() or !t.any(p.shell)) return p.leave();
+        p.hover(t);
     }
 
     /// The hovered hit id of the bar changed. True: the preview shows this
@@ -362,15 +385,37 @@ pub const Preview = struct {
             p.delay.cancel();
             return;
         }
+        if (!p.next.same(&t)) p.prefetch(t);
         p.next = t;
         p.delay.after(if (p.isOpen()) move_ms else open_ms);
+    }
+
+    /// Start the captures of the windows of t before the panel opens. A
+    /// minimized window with a cached thumbnail does not change.
+    fn prefetch(p: *Preview, t: Target) void {
+        const sh = p.shell;
+        const o = t.output orelse return;
+        if (!sh.capture.available() or sh.genie.active() or sh.switcher.isOpen()) return;
+        // Stop the captures of the last icon. The open panel still needs its captures.
+        if (!p.isOpen()) sh.capture.clear();
+        const cells = Cells.of(scaleOf(sh, o));
+        var n: usize = 0;
+        for (sh.comp.snapshot.clients) |cl| {
+            if (n == max_cards) break;
+            if (!t.has(sh, cl)) continue;
+            if (cl.minimized() and sh.capture.cached(cl.address) != null) continue;
+            sh.capture.request(cl.address, cells.w, cells.h);
+            n += 1;
+        }
     }
 
     /// The pointer left the item. The panel stays a short time.
     fn leave(p: *Preview) void {
         p.next = .{};
         if (p.inside) return;
-        if (p.isOpen()) p.delay.after(close_ms) else p.delay.cancel();
+        if (p.isOpen()) return p.delay.after(close_ms);
+        p.delay.cancel();
+        p.stopCaptures();
     }
 
     fn show(p: *Preview, next: Target) void {
@@ -393,10 +438,7 @@ pub const Preview = struct {
             p.n = 0;
             p.snap = true;
         }
-        p.scale = if (sh.comp.snapshot.monitor(o.nameText())) |m|
-            (if (m.scale > 0) @floatCast(m.scale) else 1)
-        else
-            @floatFromInt(@max(1, o.scale));
+        p.scale = scaleOf(sh, o);
         p.place(o);
         p.collect();
         if (p.n == 0) return p.close();
@@ -437,6 +479,8 @@ pub const Preview = struct {
                 p.dist = @as(f32, @floatFromInt(dock_mod.reach(cfg))) + theme.popup_gap;
                 // The large icons come out of the Dock body.
                 if (cfg.magnify) p.dist += if (o.dock) |d| d.g.icon_max - d.g.icon else 0;
+                // The second row of the Dock is farther from the screen edge.
+                if (o.dock) |d| p.dist += dock_row.reach(d);
             },
         }
     }
@@ -500,7 +544,8 @@ pub const Preview = struct {
 
     /// The text of the hover tip is the header of the panel.
     fn hasHead(p: *const Preview) bool {
-        return p.target.from == .bar and p.shell.config.current.bar.hover_hud;
+        const named = p.target.from == .bar or p.target.kind == .workspace;
+        return named and p.shell.config.current.bar.hover_hud;
     }
 
     /// Copy the windows of the target. A window that stays keeps its place
@@ -547,8 +592,10 @@ pub const Preview = struct {
         const cells = Cells.of(p.scale);
         var left: usize = refresh_batch;
         const clients = p.shell.comp.snapshot.clients;
+        // The hover started the captures of the cached cards.
         for (p.cards[0..p.n]) |*c| {
-            if (c.size[0] == 0) cap.request(c.address.slice(), cells.w, cells.h);
+            if (c.size[0] != 0 or p.cached(c.address.slice(), cells)) continue;
+            cap.request(c.address.slice(), cells.w, cells.h);
         }
         for (0..p.n) |step| {
             if (left == 0) break;
@@ -565,11 +612,25 @@ pub const Preview = struct {
     }
 
     pub fn notifyCaptured(p: *Preview) void {
-        if (p.isOpen()) p.surface.?.invalidate();
+        if (p.isOpen()) return p.surface.?.invalidate();
+        // Keep the captures of the hover for the next open.
+        const sh = p.shell;
+        if (sh.genie.active() or sh.switcher.isOpen()) return;
+        for (sh.comp.snapshot.clients) |cl| {
+            const t = sh.capture.take(cl.address) orelse continue;
+            sh.capture.done(t);
+        }
+    }
+
+    /// The cache has a thumbnail of the window that fits the cells.
+    fn cached(p: *Preview, address: []const u8, cells: Cells) bool {
+        const e = p.shell.capture.cached(address) orelse return false;
+        return e.width <= cells.w and e.height <= cells.h;
     }
 
     /// The windows or their titles changed.
     pub fn compChanged(p: *Preview) void {
+        p.shell.capture.prune(p.shell.comp.snapshot.clients);
         if (!p.isOpen()) return;
         const before = p.n;
         p.collect();
@@ -611,6 +672,12 @@ pub const Preview = struct {
         if (p.target.from == .dock or bar_dock.active(sh)) {
             if (p.target.output) |o| if (o.dock) |d| d.previewClosed();
         }
+        p.stopCaptures();
+    }
+
+    /// Stop the captures. The switcher and the Genie use the same queue.
+    fn stopCaptures(p: *Preview) void {
+        const sh = p.shell;
         if (!sh.switcher.isOpen() and !sh.genie.active()) sh.capture.clear();
     }
 
@@ -697,20 +764,32 @@ pub const Preview = struct {
         p.goal = goal;
     }
 
+    /// Upload a fresh capture. A card with no thumbnail uses the cached one
+    /// while the fresh capture loads.
     fn syncThumb(p: *Preview, ui: *Ui, c: *Card) void {
         const sh = p.shell;
         if (p.closing or sh.genie.active() or sh.switcher.isOpen()) return;
-        const t = sh.capture.take(c.address.slice()) orelse return;
-        defer sh.capture.done(t);
-        const px = t.pixels orelse return;
+        const t = sh.capture.take(c.address.slice()) orelse {
+            if (c.size[0] != 0) return;
+            const e = sh.capture.cached(c.address.slice()) orelse return;
+            _ = p.upload(ui, c, e.pixels.?, e.width, e.height);
+            return;
+        };
+        if (t.pixels) |px| _ = p.upload(ui, c, px, t.width, t.height);
+        sh.capture.done(t);
+    }
+
+    /// Copy the pixels into the glyph page of the card. False: no upload.
+    fn upload(p: *Preview, ui: *Ui, c: *Card, px: []u8, w: u32, h: u32) bool {
         const cells = Cells.of(p.scale);
-        if (t.width == 0 or t.height == 0 or t.width > cells.w or t.height > cells.h) return;
+        if (w == 0 or h == 0 or w > cells.w or h > cells.h) return false;
         const at = cells.spot(c.slot);
         const atlas = ui.canvas.atlas;
         if (p.pages[at.page] == null) p.pages[at.page] = atlas.glyphPage(true);
-        const page = p.pages[at.page] orelse return;
-        atlas.glyphUpdate(page, at.x, at.y, t.width, t.height, px, t.width * 4);
-        c.size = .{ t.width, t.height };
+        const page = p.pages[at.page] orelse return false;
+        atlas.glyphUpdate(page, at.x, at.y, w, h, px, w * 4);
+        c.size = .{ w, h };
+        return true;
     }
 
     fn activate(p: *Preview, i: usize) void {
@@ -726,6 +805,13 @@ pub const Preview = struct {
         } else sh.comp.call(.focusWindow, .{address.slice()});
     }
 };
+
+/// The scale of the output: the monitor scale of the compositor, else the
+/// integer scale of the output.
+fn scaleOf(sh: *Shell, o: *Output) f32 {
+    if (sh.comp.snapshot.monitor(o.nameText())) |m| return m.scaleFactor();
+    return @floatFromInt(@max(1, o.scale));
+}
 
 fn clientOf(clients: []const comp_mod.Client, address: []const u8) ?comp_mod.Client {
     for (clients) |cl| if (std.mem.eql(u8, cl.address, address)) return cl;

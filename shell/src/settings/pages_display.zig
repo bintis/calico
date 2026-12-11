@@ -632,6 +632,9 @@ fn drawArrangementCanvas(ds: *DisplayState, f: *Form) void {
         ds.view_off_y = (stage.h - drawn_h) * 0.5 - min_y * ds.view_scale;
     }
 
+    // Clip the tiles to the stage. A dragged tile keeps the frozen fit and can leave it.
+    ui.push(0, .{ .clip = .{ .rect = stage, .radius = theme.r_l } });
+    defer ui.pop();
     for (ds.entries[0..ds.count], 0..) |*e, i| {
         const sz = e.logicalSize();
         const tx = stage.x + ds.view_off_x + @as(f32, @floatFromInt(e.x)) * ds.view_scale;

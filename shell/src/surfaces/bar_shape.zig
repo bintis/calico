@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Calico contributors
 // SPDX-License-Identifier: LicenseRef-Calico
 //! Outlines of the bar body and of the bar islands ([bar] style in shell.toml).
-//! rect, rounded and pill draw a rounded box. The other styles draw a polygon (a zui path).
+//! rect and pill draw a box. The other styles draw a polygon (a zui path).
 //! Text and icons stay upright. inset() gives the room that slanted or pointed ends take,
 //! so the content stays inside the shape.
 const std = @import("std");
@@ -9,6 +9,7 @@ const zui = @import("zui");
 const theme = @import("../theme.zig");
 const config = @import("../core/config.zig");
 const ui_mod = @import("../ui/ui.zig");
+const svg_path = @import("../core/svg_path.zig");
 
 const Ui = ui_mod.Ui;
 const Rect = ui_mod.Rect;
@@ -24,79 +25,40 @@ pub fn isPolygon(style: Style) bool {
 /// Corner radius of a box style for a shape of height h. Polygon styles give 0.
 pub fn radius(style: Style, h: f32) f32 {
     return switch (style) {
-        .rounded => @min(10, h * 0.34),
         .pill => h * 0.5,
         else => 0,
     };
 }
 
 /// Most points of one end and of an outline. Sizes of the clip buffers.
-pub const max_profile = 8;
-pub const max_poly = 2 * max_profile;
+/// Arcs and curves are cut into short lines, so an outline has more points
+/// than the two ends.
+pub const max_profile = svg_path.max_profile;
+pub const max_poly = 2 * svg_path.max_flat;
 const clip_cap = 2 * max_poly;
 const path_cap = clip_cap + 1;
 const edge_cap = 2 * clip_cap;
 /// Largest depth of an end, in units of the shape height.
-pub const max_depth: f32 = 0.6;
+pub const max_depth: f32 = svg_path.max_depth;
 
 pub const End = config.ShapeEnd;
 
-/// The left end of a polygon style. A point is (x, y) in units of the shape
-/// height: x from the left side of the bounding box, y from the top edge.
-/// The points go from the top edge (y = 0) to the bottom edge (y = 1).
-/// `end` gives the right end: a mirror image, a half turn, or the same
-/// line moved to the right (a notch on the left gives a point on the right).
-pub const Profile = struct {
-    pts: [max_profile][2]f32 = @splat(.{ 0, 0 }),
-    n: u8 = 0,
-    end: End = .mirror,
-
-    pub fn of(end: End, pts: []const [2]f32) Profile {
-        var p: Profile = .{ .end = end };
-        for (pts[0..@min(pts.len, max_profile)]) |pt| {
-            p.pts[p.n] = pt;
-            p.n += 1;
-        }
-        return p;
-    }
-
-    pub fn slice(p: *const Profile) []const [2]f32 {
-        return p.pts[0..p.n];
-    }
-
-    /// The largest x: the depth of the end.
-    pub fn depth(p: *const Profile) f32 {
-        var d: f32 = 0;
-        for (p.slice()) |pt| d = @max(d, pt[0]);
-        return d;
-    }
-
-    /// x of the line at the height y (0 ... 1).
-    pub fn at(p: *const Profile, y: f32) f32 {
-        const s = p.slice();
-        if (s.len == 0) return 0;
-        if (y <= s[0][1]) return s[0][0];
-        for (s[0 .. s.len - 1], s[1..]) |a, b| {
-            if (y > b[1]) continue;
-            const span = b[1] - a[1];
-            if (span <= 0) return b[0];
-            return a[0] + (b[0] - a[0]) * (y - a[1]) / span;
-        }
-        return s[s.len - 1][0];
-    }
-};
+/// The left end of a polygon style (see svg_path.Profile). The segments
+/// can be lines, arcs and curves.
+pub const Profile = svg_path.Profile;
 
 // The edges of the slanted end lean 14 degrees from the vertical (tan = 0.249).
 const lean = Profile.of(.rotate, &.{ .{ 0.25, 0 }, .{ 0, 1 } });
 const diamond = Profile.of(.mirror, &.{ .{ 0.36, 0 }, .{ 0, 0.5 }, .{ 0.36, 1 } });
 // An arrow: the left end has a notch, the right end has a point.
 const arrow = Profile.of(.shift, &.{ .{ 0, 0 }, .{ 0.36, 0.5 }, .{ 0, 1 } });
-// Cuts at the top-left and the bottom-right corners.
-const chamfer = Profile.of(.rotate, &.{ .{ 0.3, 0 }, .{ 0, 0.3 }, .{ 0, 1 } });
+// Cuts at the top-left and the bottom-right corners. The cut is deep, so the
+// shape is clearly not a square box at bar size.
+const chamfer = Profile.of(.rotate, &.{ .{ 0.4, 0 }, .{ 0, 0.4 }, .{ 0, 1 } });
 
 /// The profile of the custom style ([bar] custom_shape and custom_end).
 pub var custom: Profile = lean;
-var custom_src: config.FixedText(96) = .{};
+var custom_src: config.FixedText(svg_path.max_text) = .{};
 var custom_set = false;
 
 /// Makes the custom style follow the configuration. A text that is not a
@@ -109,40 +71,16 @@ pub fn useCustom(text: []const u8, end: End) void {
     custom.end = end;
 }
 
-/// Reads "x,y x,y ..." (2 to 8 points, see Profile). The first point gets
-/// y = 0 and the last point gets y = 1. Null when the text is not a profile.
-pub fn parseProfile(text: []const u8) ?Profile {
-    var p: Profile = .{};
-    var it = std.mem.tokenizeAny(u8, text, " ;\t");
-    while (it.next()) |tok| {
-        if (p.n == max_profile) return null;
-        const comma = std.mem.indexOfScalar(u8, tok, ',') orelse return null;
-        const x = std.fmt.parseFloat(f32, tok[0..comma]) catch return null;
-        const y = std.fmt.parseFloat(f32, tok[comma + 1 ..]) catch return null;
-        if (!(x >= 0 and x <= max_depth and y >= 0 and y <= 1)) return null;
-        if (p.n > 0 and y <= p.pts[p.n - 1][1]) return null;
-        p.pts[p.n] = .{ x, y };
-        p.n += 1;
-    }
-    if (p.n < 2) return null;
-    p.pts[0][1] = 0;
-    p.pts[p.n - 1][1] = 1;
-    return p;
-}
+/// Reads custom_shape: SVG path data, or the old "x,y x,y ..." form.
+pub const parseProfile = svg_path.parse;
 
-/// Writes the points of p as "x,y x,y ...".
-pub fn formatProfile(buf: []u8, p: *const Profile) []const u8 {
-    var w: std.Io.Writer = .fixed(buf);
-    for (p.slice(), 0..) |pt, i| {
-        w.print("{s}{d:.2},{d:.2}", .{ if (i > 0) " " else "", pt[0], pt[1] }) catch break;
-    }
-    return w.buffered();
-}
+/// Writes the profile p as SVG path data for custom_shape.
+pub const formatProfile = svg_path.formatProfile;
 
 /// The end line of a polygon style. Null for the box styles.
 pub fn profile(style: Style) ?*const Profile {
     return switch (style) {
-        .rect, .rounded, .pill => null,
+        .rect, .pill => null,
         .parallelogram => &lean,
         .diamond => &diamond,
         .chevron => &arrow,
@@ -184,8 +122,10 @@ pub fn inset(style: Style, h: f32, m: f32) f32 {
     const lo = std.math.clamp(m, 0, h * 0.5);
     const hi = h - lo;
     var best = @max(sideMax(style, h, lo), sideMax(style, h, hi));
-    // An end is widest at a point of its line.
-    for (p.slice()) |pt| {
+    // An end is widest at a point of its line. Arcs and curves are cut
+    // into short lines, so their points are in the flat line.
+    var buf: [svg_path.max_flat][2]f32 = undefined;
+    for (p.flat(&buf)) |pt| {
         for ([_]f32{ pt[1] * h, (1 - pt[1]) * h }) |y| {
             if (y > lo and y < hi) best = @max(best, sideMax(style, h, y));
         }
@@ -198,7 +138,8 @@ pub fn inset(style: Style, h: f32, m: f32) f32 {
 /// Box styles give an empty slice.
 pub fn corners(pts: *[max_poly][2]f32, style: Style, r: Rect) [][2]f32 {
     const p = profile(style) orelse return pts[0..0];
-    const s = p.slice();
+    var flat_buf: [svg_path.max_flat][2]f32 = undefined;
+    const s = p.flat(&flat_buf);
     if (s.len < 2 or r.w <= 0 or r.h <= 0) return pts[0..0];
     const d = p.depth();
     // An end is never deeper than half the width.
@@ -333,7 +274,7 @@ pub fn draw(ui: *Ui, r: Rect, style: Style, fill: zui.Color) void {
         return;
     }
     ui.blur(hitRect(style, r), radius(style, r.h));
-    // A flat fill: the same color as the Rounded and Pill islands (boxEdge
+    // A flat fill: the same color as the Square and Pill islands (boxEdge
     // has no sheen, so a gradient here made the polygon styles lighter).
     bands(ui, r, style, .{ .color = fill }, true);
     if (theme.is_liquid) {
@@ -464,7 +405,7 @@ fn area(pts: []const [2]f32) f32 {
 test "bar_shape edges and insets" {
     const h: f32 = 30;
     // Box styles have no slanted ends.
-    for ([_]Style{ .rect, .rounded, .pill }) |s| {
+    for ([_]Style{ .rect, .pill }) |s| {
         try std.testing.expectEqual(@as(f32, 0), inset(s, h, 3));
         try std.testing.expect(!isPolygon(s));
     }
@@ -483,8 +424,8 @@ test "bar_shape edges and insets" {
     try std.testing.expectApproxEqAbs(endDepth(.chevron, h), edgeX(.chevron, .left, h, 15), 0.001);
     try std.testing.expectEqual(@as(f32, 11), inset(.chevron, h, 3));
     // Notch: content below the corner cut needs no inset.
-    try std.testing.expectEqual(@as(f32, 0), inset(.notch, h, 10));
-    try std.testing.expectEqual(@as(f32, 6), inset(.notch, h, 3));
+    try std.testing.expectEqual(@as(f32, 0), inset(.notch, h, 13));
+    try std.testing.expectEqual(@as(f32, 9), inset(.notch, h, 3));
     // A larger margin never needs more room.
     for ([_]Style{ .parallelogram, .diamond, .chevron, .notch }) |s| {
         try std.testing.expect(inset(s, h, 8) <= inset(s, h, 2));
@@ -548,8 +489,8 @@ test "bar_shape outlines are closed polygons inside the box" {
 test "bar_shape custom profile" {
     const p = parseProfile("0.30,0 0.00,0.50 0.30,1").?;
     try std.testing.expectEqual(@as(u8, 3), p.n);
-    var text: [96]u8 = undefined;
-    try std.testing.expectEqualStrings("0.30,0.00 0.00,0.50 0.30,1.00", formatProfile(&text, &p));
+    var text: [svg_path.max_text]u8 = undefined;
+    try std.testing.expectEqualStrings("M0.3 0 L0 0.5 L0.3 1", formatProfile(&text, &p));
     // The end points go to the top and the bottom edge.
     const q = parseProfile("0.2,0.1 0.1,0.9").?;
     try std.testing.expectEqual(@as(f32, 0), q.pts[0][1]);
@@ -568,4 +509,10 @@ test "bar_shape custom profile" {
     var buf: [max_poly][2]f32 = undefined;
     const pts = corners(&buf, .custom, .{ .x = 0, .y = 0, .w = 120, .h = h });
     try std.testing.expectEqual(@as(usize, 6), pts.len);
+    // An arc end is cut into short lines. A half circle of radius 0.5 is 0.5 deep.
+    custom = parseProfile("M0 0 A0.5 0.5 0 0 1 0 1").?;
+    try std.testing.expectApproxEqAbs(@as(f32, 15), endDepth(.custom, h), 0.001);
+    try std.testing.expectApproxEqAbs(@as(f32, 15), edgeX(.custom, .left, h, 15), 0.001);
+    const arc_pts = corners(&buf, .custom, .{ .x = 0, .y = 0, .w = 120, .h = h });
+    try std.testing.expectEqual(@as(usize, 2 * (svg_path.steps + 1)), arc_pts.len);
 }
