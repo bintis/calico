@@ -62,8 +62,6 @@ jobs:
   build-ubuntu:
     needs: meta
     runs-on: ubuntu-26.04
-    outputs:
-      liuguang_sha: ${{ steps.liuguang.outputs.sha }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -112,13 +110,6 @@ jobs:
       - name: Package calico-shell, plugins, and addons (.deb & .tar.gz)
         run: bash .github/scripts/package-calico-deb-tar.sh
 
-      - name: Checkout upstream liuguang (main) & package (.deb & .tar.gz)
-        id: liuguang
-        run: |
-          git clone --branch main --single-branch https://github.com/suluoMISS/liuguang.git "$RUNNER_TEMP/liuguang"
-          echo "sha=$(git -C "$RUNNER_TEMP/liuguang" rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          bash .github/scripts/package-liuguang.sh --mode deb-tar --src "$RUNNER_TEMP/liuguang" --out "$PWD/dist"
-
       - name: Upload Ubuntu/Debian & generic Linux artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -132,7 +123,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Fetch Zig 0.17.1, protocols, zui, and upstream liuguang (main)
+      - name: Fetch Zig 0.17.1, protocols, and zui
         run: |
           mkdir -p "$RUNNER_TEMP/zig" "$RUNNER_TEMP/protocols" dist
           curl -fsSL "https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz" \
@@ -146,7 +137,6 @@ jobs:
           git clone --filter=blob:none https://github.com/bintis/zui.git shell/deps/zui
           git -C shell/deps/zui checkout "$ZUI_REV"
 
-          git clone --branch main --single-branch https://github.com/suluoMISS/liuguang.git "$RUNNER_TEMP/liuguang"
 
       - name: Build Arch Linux (.pkg.tar.zst) packages in archlinux container
         run: |
@@ -154,13 +144,10 @@ jobs:
             -v "$PWD:/work" \
             -v "$RUNNER_TEMP/zig:/opt/zig:ro" \
             -v "$RUNNER_TEMP/protocols:/opt/protocols:ro" \
-            -v "$RUNNER_TEMP/liuguang:/opt/liuguang" \
             -e "CALICO_WAYLAND_PROTOCOLS=/opt/protocols/wayland-protocols" \
             -e "CALICO_WLR_PROTOCOLS=/opt/protocols/wlr-protocols" \
             -e "CALICO_HYPRLAND_PROTOCOLS=/opt/protocols/hyprland-protocols" \
             -e "CALICO_COSMIC_PROTOCOLS=/opt/protocols/cosmic-protocols" \
-            -e "LIUGUANG_WAYLAND_PROTOCOLS=/opt/protocols/wayland-protocols" \
-            -e "LIUGUANG_WLR_PROTOCOLS=/opt/protocols/wlr-protocols" \
             -w /work \
             archlinux:latest \
             bash -euo pipefail -c '
@@ -175,7 +162,6 @@ jobs:
               bash .github/scripts/build-plutosvg.sh
               export PATH="/opt/zig:$PATH"
               bash .github/scripts/package-calico-arch.sh
-              bash .github/scripts/package-liuguang.sh --mode arch --src /opt/liuguang --out /work/dist
             '
 
       - name: Upload Arch Linux artifacts
@@ -197,6 +183,22 @@ jobs:
           path: release-assets
           merge-multiple: true
 
+      # liuguang is not built here: the packages come from the upstream release.
+      # v0.4.1 is the last release without the WPE WebKit dependency.
+      - name: Download upstream liuguang packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LIUGUANG_TAG: v0.4.1
+        run: |
+          mkdir -p "$RUNNER_TEMP/liuguang"
+          gh release download "$LIUGUANG_TAG" -R suluoMISS/liuguang -D "$RUNNER_TEMP/liuguang" \
+            -p 'liuguang_*_amd64.deb' -p 'liuguangctl_*_amd64.deb' \
+            -p 'liuguang-[0-9]*-x86_64.pkg.tar.zst' -p 'liuguang-*-linux-x86_64.tar.gz' \
+            -p "SHA256SUMS-${LIUGUANG_TAG#v}.txt"
+          (cd "$RUNNER_TEMP/liuguang" && sha256sum -c "SHA256SUMS-${LIUGUANG_TAG#v}.txt" --ignore-missing)
+          cp "$RUNNER_TEMP/liuguang"/*.deb "$RUNNER_TEMP/liuguang"/*.pkg.tar.zst \
+            "$RUNNER_TEMP/liuguang"/*.tar.gz release-assets/
+
       - name: Generate SHA256SUMS.txt
         working-directory: release-assets
         run: |
@@ -207,7 +209,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.meta.outputs.tag }}
-          LIUGUANG_SHA: ${{ needs.build-ubuntu.outputs.liuguang_sha }}
         run: |
           NOTES_FILE="$RUNNER_TEMP/release-notes.md"
           cat > "$NOTES_FILE" <<EOF
@@ -222,8 +223,8 @@ jobs:
             - \`calico-plugin-ghostty-*.tar.gz\`, \`calico-plugin-looking-glass-*.tar.gz\`, \`calico-plugin-qqtui-*.tar.gz\`, \`calico-plugins-optional-*.tar.gz\`
           - **Addons & Login1 Shim**:
             - \`calico-fcitx5-grid\` (\`.pkg.tar.zst\`, \`.deb\`), \`calico-hypr-ime-cursor\` (\`.pkg.tar.zst\`), \`calico-login1-shim\` (\`.pkg.tar.zst\`, \`.deb\`), \`calico-addons-*-x86_64-linux.tar.gz\`
-          - **Upstream \`liuguang\`** (tracked from [\`suluoMISS/liuguang\`](https://github.com/suluoMISS/liuguang) \`main\` @ \`${LIUGUANG_SHA}\`):
-            - \`liuguang-*-x86_64.pkg.tar.zst\`, \`liuguang_*_amd64.deb\`, \`liuguang-*-x86_64-linux.tar.gz\`
+          - **Upstream \`liuguang\`** (prebuilt by [\`suluoMISS/liuguang\`](https://github.com/suluoMISS/liuguang/releases/tag/v0.4.1) release \`v0.4.1\`):
+            - \`liuguang-*-x86_64.pkg.tar.zst\`, \`liuguang_*_amd64.deb\`, \`liuguangctl_*_amd64.deb\`, \`liuguang-*-linux-x86_64.tar.gz\`
           EOF
 
           if gh release view "$TAG" >/dev/null 2>&1; then
